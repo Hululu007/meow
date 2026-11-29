@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { focusCurrentOption } from '@/utils/dropdownFocus'
 
 /**
  * 磁贴样式的下拉选择。
@@ -57,6 +58,9 @@ async function toggle() {
       : { top: `${r.bottom + 6}px`, bottom: 'auto' }),
     left: `${Math.max(8, Math.min(r.left, window.innerWidth - r.width - 8))}px`,
   }
+  /* 打开后焦点+滚动落到当前项（2026-11-29 用户要求，见 dropdownFocus） */
+  await nextTick()
+  focusCurrentOption(menu.value)
 }
 
 function pick(v: string | number) {

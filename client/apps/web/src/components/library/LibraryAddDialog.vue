@@ -19,6 +19,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { backendIsLocal, isDesktop } from '@/api'
 import { browseLibrary, fetchLibrary, fetchLibraryRoots, listLibraryRoot, saveLibrary, testLibrary, type LibraryInfo, type LibraryRoot } from '@/api/library'
+import { tvInputDelegate } from '@/api/nativeBridge'
 
 const props = withDefaults(defineProps<{ editId?: string }>(), { editId: '' })
 const emit = defineEmits<{
@@ -659,6 +660,7 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         class="max-h-dialog-lg glass-panel flex w-full max-w-[34rem] flex-col overflow-hidden rounded-panel"
+        @click="tvInputDelegate"
       >
       <div class="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
         <h2 class="text-sm font-medium text-ink">{{ isEdit ? '编辑片库' : '添加片库' }}</h2>
@@ -718,6 +720,7 @@ onBeforeUnmount(() => {
           <input
             ref="firstEl"
             v-model="form.name"
+            data-tv-input-owner
             data-tv-first
             placeholder="NAS 影视"
             class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
@@ -728,6 +731,7 @@ onBeforeUnmount(() => {
           <span class="text-xs text-ink-3">地址</span>
           <input
             v-model="form.base"
+            data-tv-input-owner
             :placeholder="basePlaceholder"
             class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 font-mono text-sm outline-none focus:border-accent/60"
           />
@@ -768,6 +772,7 @@ onBeforeUnmount(() => {
           <span class="text-xs text-ink-3">根路径</span>
           <input
             v-model="form.root"
+            data-tv-input-owner
             placeholder="/视频（留空 = 地址根）"
             class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 font-mono text-sm outline-none focus:border-accent/60"
           />
@@ -805,6 +810,7 @@ onBeforeUnmount(() => {
             <span class="text-xs text-ink-3">用户名</span>
             <input
               v-model="form.user"
+              data-tv-input-owner
               class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
             />
           </label>
@@ -812,6 +818,7 @@ onBeforeUnmount(() => {
             <span class="text-xs text-ink-3">密码</span>
             <input
               v-model="form.pass"
+              data-tv-input-owner
               type="password"
               :placeholder="isEdit ? '留空 = 不修改' : ''"
               class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
@@ -824,6 +831,7 @@ onBeforeUnmount(() => {
           <span class="text-xs text-ink-3">域（可留空）</span>
           <input
             v-model="form.domain"
+            data-tv-input-owner
             placeholder="WORKGROUP"
             class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
           />

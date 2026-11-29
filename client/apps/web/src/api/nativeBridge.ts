@@ -261,6 +261,37 @@ export function tvInlineInput(ev: MouseEvent): boolean {
 }
 
 /**
+ * TV 壳里 text / password 输入框的**事件委托版**统一处理。
+ *
+ * <p><b>为什么是委托</b>：片库添加、Git 加速这类表单一屏 6 个输入框，
+ * 每个都挂 `@click` 会到处重复四行判据；挂在容器上一次覆盖全部。
+ * 输入框仍要标 `data-tv-input-owner`（让 tv-nav 只 click、别自己抢），
+ * 实际输入由这里接管，与搜索页同一套两分支：
+ *   · 会被输入法遮住 → 原生对话框，结果写回 + dispatch input（同步 v-model）
+ *   · 不会被遮 → 就地聚焦 + 原生补一次 showIme
+ *
+ * @returns 是否已经由 TV 分支处理（false = 非 TV / 无桥 / 点的不是文本输入框）
+ */
+export function tvInputDelegate(ev: MouseEvent): boolean {
+  if (!isTvEnv()) return false
+  if (!hasNativeInput()) return false
+  const el = ev.target as HTMLInputElement | null
+  if (!el || el.tagName !== 'INPUT') return false
+  const type = (el.getAttribute('type') || 'text').toLowerCase()
+  if (type !== 'text' && type !== 'password' && type !== 'search' && type !== 'url') return false
+  if (shouldUseNativeInput(el)) {
+    const v = nativeInputText(el.placeholder || '输入', el.value, type === 'password')
+    if (v == null) return true
+    el.value = v
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    return true
+  }
+  beginInlineInput(el)
+  ev.preventDefault()
+  return true
+}
+
+/**
  * 就地输入：聚焦页面上的输入框 + 让原生补一次系统输入法。
  * * 为什么必须由原生补：WebView 只对**真实触摸**弹输入法，遥控器 OK 不会。
  * 少了这一步，用户看到的是"有焦点框但打不了字"（这正是把输入框

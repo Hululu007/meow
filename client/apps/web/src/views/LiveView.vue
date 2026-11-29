@@ -48,10 +48,14 @@ import Hls from 'hls.js'
 import { addLiveSource, fetchLive, fetchLivePlaylist, proxyStream, type LiveChannel, type LiveGroup } from '@/api'
 import { isTvEnv } from '@/composables/useCardCols'
 import {
+  beginInlineInput,
+  hasNativeInput,
+  nativeInputText,
   setIosNavGesture,
   setIosVolumeHud,
   setSystemBrightness,
   setSystemVolume,
+  shouldUseNativeInput,
   systemBrightness,
   systemVolume,
 } from '@/api/nativeBridge'
@@ -1117,6 +1121,27 @@ function rememberLast() {
     /* 存不了就算了：下次进页面播第一个台 */
   }
 }
+/*
+ * TV：直播源地址输入框被点（data-tv-input-owner → tv-nav 只 click）。
+ * 与搜索页同一套两分支：这个框在页面顶部、不会被输入法遮 → 就地聚焦 +
+ * 原生补一次 showIme；保险起见仍按几何判据走 shouldUseNativeInput。
+ * 以前没挂处理，遥控器 OK 后焦点框在但打不了字（与弹幕搜索框同病，2026-11-29）。
+ */
+function onLiveUrlClick(ev: MouseEvent) {
+  if (!isTvEnv()) return
+  if (!hasNativeInput()) return
+  const el = ev.currentTarget as HTMLElement | null
+  if (shouldUseNativeInput(el)) {
+    const v = nativeInputText('直播源地址（m3u / txt）', addUrl.value, false)
+    if (v == null) return
+    addUrl.value = v
+    void doAddLive()
+    return
+  }
+  beginInlineInput(el)
+  ev.preventDefault()
+}
+
 /** 页内添加直播源：校验通过就落盘（config.lives），然后直接打开它。 */
 async function doAddLive() {
   const url = addUrl.value.trim()
@@ -2777,7 +2802,9 @@ onBeforeUnmount(() => {
         <input
           v-model="addUrl"
           placeholder="https://example.com/live.m3u"
+          data-tv-input-owner
           class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-field px-2.5 py-1.5 font-mono text-xs text-ink outline-none transition focus:border-accent/50"
+          @click="onLiveUrlClick"
           @keyup.enter="doAddLive"
         />
         <button

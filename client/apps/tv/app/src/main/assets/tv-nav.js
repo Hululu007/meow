@@ -445,6 +445,14 @@
     var marked = currentFocus()
     // 已经在弹层里就别动（比如弹层内容刷新触发了 observer）
     if (marked && scope.contains(marked)) return
+    /*
+     * ★ 真实 DOM 焦点在弹层里的输入框上 → 不动（2026-11-29 同款守卫）。
+     * 输入法推起/收起会改变弹层几何、触发 observer → 本函数被反复调用；
+     * 不设这道门就会把正在输入的焦点搬去 data-tv-first 的按钮。
+     */
+    var ae = document.activeElement
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')
+        && scope.contains(ae) && visible(ae) && usable(ae)) return
     var candidates = Array.prototype.slice
       .call(scope.querySelectorAll(FOCUSABLE))
       .filter(visible)
@@ -2039,6 +2047,24 @@
        *   `data-tv-first` / 当前值全跳过，落到弹层 DOM 第一个元素上。
        *   用户要求的"下拉框打开聚焦当前值"就是这么丢的。
        */
+      /*
+       * ★ 用户正在弹层里的输入框上输入 → 本回调一律不动焦点。
+       *
+       * 2026-11-29 用户实报「TV 弹幕搜索框无法聚焦输入」，实测事件序列定死：
+       *   pointerdown → focusin INPUT → click(我们的 handler 设 data-tv-ime)
+       *   → **focusout INPUT → focusin BUTTON**（本回调 300ms 后干的）
+       * 机理：`currentFocus()` 看的还是 `.meow-tv-focus` 标记（面板打开时
+       * 画在「搜索」按钮上），touch/OK 聚焦 input 并不会搬这个标记；
+       * 于是这里判"焦点框不在弹层里有效位置" → focusIntoScope 把 DOM
+       * 焦点搬回 `data-tv-first` 的搜索按钮 → 输入框闪一下焦点就丢。
+       * 软键盘推起本身也会触发 mutation，输入法一弹焦点就被搬走。
+       * 判据取 document.activeElement（真实输入焦点），不看标记。
+       */
+      var aeNow = document.activeElement
+      if (aeNow && (aeNow.tagName === 'INPUT' || aeNow.tagName === 'TEXTAREA')
+          && visible(aeNow) && usable(aeNow)) {
+        return
+      }
       var scope = scopeNow
       if (scope) {
         var marked = currentFocus()
@@ -2205,6 +2231,15 @@
      */
     if (pinUntil && Date.now() < pinUntil) return
     if (userMoved) return
+    /*
+     * ★ 真实 DOM 焦点已经在输入框上 → 不动焦点（2026-11-29）。
+     * 与 MutationObserver 回调里的同款守卫：用户/触摸/原生对话框刚把焦点
+     * 交给输入框，此时按"页面级默认落点"纠正会把焦点搬去内容区第一个，
+     * 输入框等于没聚焦（弹幕搜索框"无法输入"的另一半根因）。
+     */
+    var ae = document.activeElement
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')
+        && visible(ae) && usable(ae)) return
     var all = items()
     if (!all.length) return
     var el = preferredItem(all) || firstContentItem(all) || all[0]

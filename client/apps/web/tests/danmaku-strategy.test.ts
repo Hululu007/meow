@@ -105,7 +105,8 @@ describe('腾讯时长校验', () => {
 
 describe('手选源跨集沿用', () => {
   it('后端 prefer 排到降级链最前', () => {
-    expect(backend).toContain('fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year)')
+    // 2026-11-29：末尾多了上/下分段参数 dmPart（综艺一期拆两集）
+    expect(backend).toContain('fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year, dmPart)')
     expect(backend).toContain('reordered.add(p)')
   })
 

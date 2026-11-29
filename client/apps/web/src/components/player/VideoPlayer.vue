@@ -23,6 +23,10 @@ import { panelMediaLine, type MediaSourceInfo } from '@/utils/mediaInfo'
 import { reportPlayerEvent } from '@/api/playerEvents'
 import { assToVtt, srtToVtt, subtitleFormat, type MiddleSegment, type SubTrack } from '@/api/playExtras'
 import {
+  beginInlineInput,
+  hasNativeInput,
+  nativeInputText,
+  shouldUseNativeInput,
   desktopQuit,
   hasSystemVolume,
   iosNativeCmd,
@@ -1194,6 +1198,9 @@ function focusSkipBar(which: 'intro' | 'outro') {
   // 等一帧：提示条是 v-if，同一帧里 DOM 还没出来
   void nextTick(() => {
     window.setTimeout(() => {
+      // ★ 用户正停在输入框上 → 不抢（2026-11-29，与 focusPlayPauseButton 同款守卫）
+      const ae = document.activeElement as HTMLElement | null
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return
       const bar = document.querySelector(`[data-skip-bar="${which}"]`)
       if (!bar) return
       const btn = bar.querySelector<HTMLElement>(`[data-skip-cancel="${which}"]`)
@@ -1273,7 +1280,17 @@ watch(playing, (p) => {
 })
 
 function skipIntroNow() {
-  seekBy(skipIntro.value - currentTime.value)
+  /*
+   * ★ 绝对定位，不要算相对增量（2026-11-29 用户实测「片头标记 2:03，偶发
+   *   跳到 4:06」—— 246 恰好是 123 的两倍）：
+   *   seekBy 是相对加法（currentTime + sec），而 delta 里的 currentTime ref
+   *   要等 timeupdate 才刷新。「跳过前倒计时 = 立即跳」档 + 起播 playing 翻转
+   *   会各触发一次 doSkipIntro，第二发读到的还是旧值 → 同一个 123 又加一遍，
+   *   123 + 123 = 246。改成 seekTo（绝对、带转码 ahead 钳制）后重复触发是
+   *   no-op；跳完到区间出口前的那几帧里也禁止再次自动跳。
+   */
+  seekTo(skipIntro.value)
+  introDismissed.value = true
 }
 
 // ---------------------------------------------------------------- 无声检测
@@ -5500,6 +5517,50 @@ async function runDmSearch() {
   }
 }
 
+/*
+ * TV：弹幕搜索输入框被点（tv-nav 对标了 data-tv-input-owner 的元素只 click，
+ * 聚焦/输入法由页面全权处理 —— 与搜索页 onSearchClick 同一套判据）。
+ *
+ * 为什么页面必须自己管：WebView 只对**真实触摸**弹输入法，遥控器 OK 的
+ * 合成 click 不会。以前这个框没挂任何处理，tv-nav click 之后焦点在框上、
+ * 输入法不弹 —— 用户看到的就是"剧名输入框无法聚焦输入"（2026-11-29 报）。
+ * 两分支与搜索页对齐：框会被输入法遮住（弹框居中靠下）→ 原生对话框；
+ * 不被遮 → 就地聚焦 + 原生补一次 showIme。
+ */
+function onDmInputClick(ev: MouseEvent) {
+  if (!isTvEnv()) return
+  if (!hasNativeInput()) return
+  const el = ev.currentTarget as HTMLElement | null
+  if (shouldUseNativeInput(el)) {
+    const v = nativeInputText('搜索弹幕', dmKeyword.value, false)
+    if (v == null) return
+    dmKeyword.value = v
+    void runDmSearch()
+    return
+  }
+  beginInlineInput(el)
+  ev.preventDefault()
+}
+
+/*
+ * TV：跳转弹框的时间输入框，同一套两分支。这里输完直接应用
+ * （12:34 / 1234 两种写法 parseClock 都认），不多一步确认。
+ */
+function onSeekInputClick(ev: MouseEvent) {
+  if (!isTvEnv()) return
+  if (!hasNativeInput()) return
+  const el = ev.currentTarget as HTMLElement | null
+  if (shouldUseNativeInput(el)) {
+    const v = nativeInputText('跳转到（12:34 或 1234）', seekText.value, false)
+    if (v == null) return
+    seekText.value = v
+    applySeekDialog()
+    return
+  }
+  beginInlineInput(el)
+  ev.preventDefault()
+}
+
 /** 选中某一条：加载它的弹幕，并从当前进度接着放 */
 async function pickDm(item: DanmakuCandidate) {
   dmOverrideUrl.value = item.url
@@ -5907,6 +5968,15 @@ function clearTvFocus() {
 function focusPlayPauseButton() {
   if (!isTvEnv()) return
   /*
+   * ★ 用户正停在输入框上 → 不许抢焦点（2026-11-29 用户实报「TV 弹幕搜索框
+   *   无法聚焦输入」，事件日志与调用栈定死）：触摸/点按输入框会先合成一次
+   *   mousemove → 播放器根的 @mousemove="wake" → wasHidden 翻转 → 60ms 后
+   *   本函数把焦点搬到播放键（[data-tv-primary]）。用户看到的是输入框闪一下
+   *   焦点就丢了、打字不进。判据取 document.activeElement（真实输入焦点）。
+   */
+  const ae = document.activeElement as HTMLElement | null
+  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return
+  /*
    * ★ 用 `[data-tv-primary]` 直接定位，不要经过 `[data-tv-scope="ctrl"]`。
    *
    * 踩过（2026-11-02 复查）：控制栏曾经打过 `data-tv-scope="ctrl"`，后来因为
@@ -5966,6 +6036,9 @@ function offTvFocusListener() {
  */
 function focusFirstCtrlButton() {
   if (!isTvEnv()) return
+  // ★ 用户正停在输入框上 → 不抢（与 focusPlayPauseButton 同一道守卫，2026-11-29）
+  const aeInput = document.activeElement as HTMLElement | null
+  if (aeInput && (aeInput.tagName === 'INPUT' || aeInput.tagName === 'TEXTAREA')) return
   // ★ 面板优先：面板开着时，"下键唤栏"的意图其实是"我要在面板里选"。
   //   原来一律找底栏按钮，于是面板开着按 down 会把焦点抢回底栏，
   //   面板里上下选不动（实测反馈"更多弹框无法上下选中"）。
@@ -8370,8 +8443,10 @@ defineExpose({
           ref="seekInputEl"
           v-model="seekText"
           enterkeyhint="go"
+          data-tv-input-owner
           class="mt-2 w-full rounded-lg border border-white/15 bg-white/10 px-3 py-2.5 text-center font-mono text-lg text-white outline-none focus:border-player"
           placeholder="12:34"
+          @click="onSeekInputClick"
           @keyup.enter="applySeekDialog"
         />
         <p class="mt-1.5 text-[11px] leading-relaxed text-white/45">
@@ -9924,7 +9999,9 @@ defineExpose({
             ref="dmInputEl"
             v-model="dmKeyword"
             placeholder="片名，例如 庆余年"
+            data-tv-input-owner
             class="min-w-0 flex-1 rounded-md border border-white/10 bg-black/40 px-3 py-1.5 text-sm outline-none focus:border-accent/50"
+            @click="onDmInputClick"
           />
           <button
             ref="dmSubmitEl"

@@ -23,6 +23,7 @@ import {
   type LogsFetchState,
 } from '@/api/logs'
 import { confirmDialog } from '@/composables/useConfirm'
+import { tvInputDelegate } from '@/api/nativeBridge'
 import { uaText } from '@/compat/ua'
 import PillSelect from '@/components/common/PillSelect.vue'
 
@@ -494,8 +495,10 @@ onBeforeUnmount(() => {
       <PillSelect v-model="tagFilter" :options="tagOptions" aria-label="按模块筛选" />
       <input
         v-model="keyword"
+        data-tv-input-owner
         class="min-w-0 flex-1 rounded-md border border-line bg-field px-2 py-1 text-[11px] text-ink outline-none focus:border-accent"
         placeholder="搜索关键词（如 401、cache、失败）"
+        @click="tvInputDelegate"
       />
       <label class="flex items-center gap-1 text-[11px] text-ink-3" title="暂停轮询（不再拉新日志），滚动仍可自由使用">
         <input v-model="paused" type="checkbox" @change="schedule()" />

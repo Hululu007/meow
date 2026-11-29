@@ -11,6 +11,7 @@
  * 这个是筛选条里的一枚小胶囊，只显示当前值。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { focusCurrentOption } from '@/utils/dropdownFocus'
 
 interface Option {
   value: string | number
@@ -95,8 +96,15 @@ onBeforeUnmount(() => {
 })
 
 watch(open, (v) => {
+  /*
+   * 打开 → 焦点和滚动都落到当前选中项（2026-11-29 用户要求）。
+   * 选项多时当前值可能在滚动区外，只靠 tv-nav 的 data-tv-first 不保证可见。
+   */
+  if (v) {
+    void nextTick(() => focusCurrentOption(menu.value))
+    return
+  }
   // 关闭 → 焦点还给触发按钮（遥控器按返回后焦点不该落到背景卡片上）
-  if (v) return
   const w = window as unknown as { __meowTvScopeClosed?: () => boolean }
   if (typeof w.__meowTvScopeClosed === 'function') w.__meowTvScopeClosed()
 })

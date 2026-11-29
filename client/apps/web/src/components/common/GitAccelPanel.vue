@@ -19,6 +19,7 @@ import {
   type GitProxy,
 } from '@/api/gitAccel'
 import { getPrefs, savePrefs } from '@/stores/prefs'
+import { tvInputDelegate } from '@/api/nativeBridge'
 import { getUpdateToken, setUpdateToken } from '@/api/appUpdate'
 
 const props = withDefaults(defineProps<{ showToken?: boolean }>(), { showToken: true })
@@ -169,7 +170,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="mt-3 border-t border-line pt-3 text-[11px] text-ink-2" data-git-accel>
+  <div class="mt-3 border-t border-line pt-3 text-[11px] text-ink-2" data-git-accel
+    @click="tvInputDelegate">
     <div class="flex flex-wrap items-center gap-2">
       <span class="font-medium text-ink-2">GitHub 加速</span>
       <span class="text-[11px] text-ink-3">公开 GitHub 地址的备用线路</span>
@@ -191,6 +193,7 @@ onMounted(() => {
       <span class="w-16 shrink-0 text-[11px] text-ink-3">访问令牌</span>
       <input
         v-model="tokenInput"
+        data-tv-input-owner
         type="password"
         class="min-w-0 flex-1 rounded-md bg-card px-2 py-1 font-mono text-[11px]"
         placeholder="私有仓才需要；公开源留空"
@@ -222,9 +225,10 @@ onMounted(() => {
     >
       <input v-model="p.enabled" type="checkbox" :disabled="!accel.enabled" @change="persist()" />
       <template v-if="editingId === p.id">
-        <input v-model="editName" class="w-24 rounded-md border border-line bg-card-sunken px-2 py-0.5 text-[11px]" placeholder="名称" />
+        <input v-model="editName" data-tv-input-owner class="w-24 rounded-md border border-line bg-card-sunken px-2 py-0.5 text-[11px]" placeholder="名称" />
         <input
           v-model="editPrefix"
+          data-tv-input-owner
           class="min-w-0 flex-1 rounded-md border border-line bg-card-sunken px-2 py-0.5 font-mono text-[11px]"
           placeholder="https://example.com/ 或 https://example.com/{url}"
         />
@@ -277,11 +281,13 @@ onMounted(() => {
     <div class="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-field px-2.5 py-1.5">
       <input
         v-model="newName"
+        data-tv-input-owner
         class="w-28 rounded-md border border-line bg-card-sunken px-2 py-1 text-[11px]"
         placeholder="名称（可选）"
       />
       <input
         v-model="newPrefix"
+        data-tv-input-owner
         class="min-w-0 flex-1 rounded-md border border-line bg-card-sunken px-2 py-1 font-mono text-[11px]"
         placeholder="https://example.com/ 或 https://example.com/{url}"
       />

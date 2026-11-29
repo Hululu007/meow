@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { focusCurrentOption } from '@/utils/dropdownFocus'
 
 /**
  * 播放器控制栏用的小下拉。
@@ -83,11 +84,12 @@ function close() {
   if (typeof w.__meowTvScopeClosed === 'function') w.__meowTvScopeClosed()
 }
 
-/** 打开后把 TV 焦点搬进菜单第一项（否则焦点还留在触发按钮上，方向键选不动） */
+/**
+ * 打开后把焦点搬到**当前倍速**上（2026-11-29 用户要求：打开下拉即聚焦到所选处）。
+ * 原来落"菜单第一项"，用户每次都要自己找到当前档；倍速档位多时尤其烦。
+ */
 function focusMenu() {
-  if (document.documentElement.dataset.tv !== '1') return
-  const w = window as unknown as { __meowTvFocus?: (el: unknown, pin?: boolean) => boolean }
-  if (typeof w.__meowTvFocus === 'function' && menu.value) w.__meowTvFocus(menu.value, true)
+  focusCurrentOption(menu.value)
 }
 
 watch(
@@ -157,6 +159,7 @@ onBeforeUnmount(() => {
         v-for="o in options"
         :key="o.value"
         type="button"
+        :data-tv-current="o.value === modelValue ? '' : undefined"
         class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-xs transition"
         :class="
           o.value === modelValue

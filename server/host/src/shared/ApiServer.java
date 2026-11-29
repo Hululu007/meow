@@ -7904,6 +7904,9 @@ public class ApiServer {
                     .put("source", src)
                     .put("label", danmakuLabel(src))
                     .put("episode", parseEpisodeFromName(n))
+                    // 上/中/下分段（综艺一期拆两集）：去重键与自动匹配都要用它，
+                    // 否则「第1期 上」和「第1期 下」会被当成同一集只剩一条（2026-11-29）
+                    .put("part", parseEpisodePart(n))
                     .put("host", host));
         }
         return out;
@@ -7942,6 +7945,52 @@ public class ApiServer {
             }
         }
         return 9999;
+    }
+
+    /**
+     * 从集名里解析「上/中/下」分段（综艺一期拆两集的形态）。
+     *
+     * <p>为什么需要：一期拆两集时，两个候选的集号完全一样（都是第 N 期），
+     * 只靠集号会把「下」当成「上」的重复去重掉、自动抓取也永远命中的是同一条。
+     * 分段是集号的**第二维**。认三种写法：「第X期 下」「第X期（下）」「第X期【下】」、
+     * 结尾孤立的「上/中/下」，以及「上期/下期」这种前置写法；不认句子中间
+     * 出现的单字（"上线"这类会误伤）。
+     */
+    static String parseEpisodePart(String name) {
+        if (name == null) return "";
+        String s = name.trim();
+        /*
+         * ★ 「期X」紧贴形态（2026-11-29 用户实操「后会友期」）：
+         *   「【imgo】 第3期上：话需讲清楚 2026-10-29期」——上下字样紧贴期号、
+         *   后面还有副标题和日期，末尾/括号规则都命不中 → part 全空 →
+         *   同一个第 N 期 的上/下解析成同一条去重键，「下」被当重复吃掉，
+         *   用户看到的就是"每期只有上集弹幕"。这条规则只对「期」放宽
+         *   （「集/话」保持严格，避免「第5集：上京城」这类副标题误伤）。
+         *
+         * ★ 前瞻排除 CJK 汉字（2026-11-29 收紧）：分段字后面必须是分隔符/
+         *   结束/数字（如「期上：」「期下 2026-…」「期上」结尾）。否则
+         *   「暑期上映」「学期中」这类普通词语会被误判成分段，去重键被污染
+         *   （多留候选，不丢内容——方向安全，但没必要）。英文/数字后缀不排
+         *    （「期上EP1」这类写法要认）。
+         */
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("期\\s*([上中下])(?![上下中\\u4e00-\\u9fff])").matcher(s);
+        if (m.find()) return m.group(1);
+        // 「期」后面跟分段且在末尾：「第X期 下」「第X期：下」
+        m = java.util.regex.Pattern
+                .compile("期\\s*[:\\-—]?\\s*([上中下])\\s*$").matcher(s);
+        if (m.find()) return m.group(1);
+        // 括号/方括号里的分段：「第X期（下）」「第X期[下]」「（下）」
+        m = java.util.regex.Pattern
+                .compile("[（(【\\[](上|中|下)[）)】\\]]").matcher(s);
+        if (m.find()) return m.group(1);
+        // 前置写法：「上期」「下期」
+        m = java.util.regex.Pattern.compile("^([上中下])期").matcher(s);
+        if (m.find()) return m.group(1);
+        // 结尾孤立的分段：「… 第1期 下」以外的「… 下」结尾（前面是空格/分隔符）
+        m = java.util.regex.Pattern.compile("[\\s._\\-—]([上中下])\\s*$").matcher(s);
+        if (m.find()) return m.group(1);
+        return "";
     }
 
     /**
@@ -8085,8 +8134,12 @@ public class ApiServer {
         Map<String, JSONObject> best = new java.util.LinkedHashMap<>();
         Map<String, Integer> ranks = new java.util.HashMap<>();
         for (JSONObject o : items) {
+            // ★ 分段（上/中/下）必须进键（2026-11-29）：综艺一期拆两集时
+            //   「第N期 上」「第N期 下」集号相同、平台相同，旧键会把「下」
+            //   当成重复丢掉 —— 用户看到的就是"每期只有上期弹幕"。
             String key = normDanmakuPlatform(o.optString("source"), o.optString("platform"))
-                    + "|" + o.optInt("episode", 9999);
+                    + "|" + o.optInt("episode", 9999)
+                    + "|" + o.optString("part", "");
             int rank = danmakuCandidateRank(o);
             Integer prevRank = ranks.get(key);
             if (prevRank == null) {
@@ -9010,7 +9063,8 @@ public class ApiServer {
         }
 
         // 自动抓取路径：优先直连，拿到 XML 后包装成一条候选，让 Fongmi 走第二段
-        String xml = fetchDanmakuAuto(clean, ep);
+        // 上/下分段从原始集名里带下去（综艺一期拆两集，2026-11-29）
+        String xml = fetchDanmakuAuto(clean, ep, parseEpisodePart(episode));
         JSONArray arr = new JSONArray();
         if (xml != null && xml.contains("<d ")) {
             arr.put(new JSONObject()
@@ -9424,6 +9478,15 @@ public class ApiServer {
     }
 
     /**
+     * 带上/中下分段的重载：综艺一期拆两集时，同集号的上/下是**两个不同的弹幕集**
+     * （缓存键、danmu_api 的 episode 列表匹配都靠它区分，2026-11-29）。
+     * {@code part} 取 {@link #parseEpisodePart} 的结果；空串 = 未指定，行为同旧。
+     */
+    private static String fetchDanmakuAuto(String clean, int ep, String part) {
+        return fetchDanmakuAuto(clean, ep, null, false, null, 0, part);
+    }
+
+    /**
      * 预取专用入口：低优先级。
      *
      * <p>已经有主请求在抓这一集 → 直接放弃（主请求会写缓存，预取再做一遍没意义）；
@@ -9470,10 +9533,19 @@ public class ApiServer {
      * @param prefer 用户上一集手选的平台（iqiyi/tencent/...），排在降级链最前。
      *               只影响官方源顺序；没有对应内置实现的平台（youku/mango）
      *               保持原顺序，由聚合源覆盖。
+     * @param part   上/中/下分段（综艺一期拆两集，2026-11-29）。**进缓存键**——
+     *               同集号的两段是不同的弹幕集；空串 = 未指定，键与旧版一致。
      */
     private static String fetchDanmakuAuto(
             String clean, int ep, String[] sourceOut, boolean fresh, String prefer, int year) {
-        String cacheKey = "dm|" + clean + "|" + ep;
+        return fetchDanmakuAuto(clean, ep, sourceOut, fresh, prefer, year, "");
+    }
+
+    private static String fetchDanmakuAuto(
+            String clean, int ep, String[] sourceOut, boolean fresh, String prefer, int year,
+            String part) {
+        String cacheKey = "dm|" + clean + "|" + ep
+                + (part == null || part.isEmpty() ? "" : "|" + part);
         // 只有真正 add 成功的那次请求才有权在 finally 里删标记
         boolean registered = false;
         if (!fresh) {
@@ -9537,7 +9609,7 @@ public class ApiServer {
             }
         }
         try {
-            return fetchDanmakuAuto0(clean, ep, cacheKey, sourceOut, fresh, prefer, year);
+            return fetchDanmakuAuto0(clean, ep, cacheKey, sourceOut, fresh, prefer, year, part);
         } finally {
             /*
              * 只删自己登记的标记。
@@ -9626,7 +9698,7 @@ public class ApiServer {
      */
     private static String fetchDanmakuAuto0(
             String clean, int ep, String cacheKey, String[] sourceOut, boolean skipCacheWrite,
-            String prefer, int year) {
+            String prefer, int year, String part) {
         String[] order = danmakuOrder();
         /*
          * 手选源跨集沿用：上一集用户点了腾讯，这一集就把腾讯排到最前。
@@ -9654,7 +9726,7 @@ public class ApiServer {
         // 单源不必起线程：少一层调度，也让日志更直白
         if (order.length == 1) {
             String only = order[0];
-            String r = runDanmakuSource(only, clean, ep, year);
+            String r = runDanmakuSource(only, clean, ep, year, part);
             if (skipCacheWrite) {
                 if (sourceOut != null) {
                     sourceOut[0] = (r == null || r.isEmpty()) ? "none" : sourceTagOf(only);
@@ -9688,7 +9760,7 @@ public class ApiServer {
                         Thread.currentThread().interrupt();
                     }
                 }
-                return runDanmakuSource(src, clean, ep, year);
+                return runDanmakuSource(src, clean, ep, year, part);
             }));
         }
         /*
@@ -9900,7 +9972,7 @@ public class ApiServer {
     }
 
     /** 执行单个源。异常一律吞成空串，让并发抢先不会因一个源炸掉整条链。 */
-    private static String runDanmakuSource(String src, String clean, int ep, int year) {
+    private static String runDanmakuSource(String src, String clean, int ep, int year, String part) {
         String r = "";
         /*
          * 入口先清空：底层解析函数（fetchTencentXml / fetchIqiyiBulletXml）还有
@@ -9912,7 +9984,7 @@ public class ApiServer {
         DANMAKU_TOTAL_TL.remove();
         try {
             if ("aggregator".equals(src)) {
-                r = fetchDanmakuFromAggregators(clean, ep, year);
+                r = fetchDanmakuFromAggregators(clean, ep, year, part);
             } else if ("iqiyi".equals(src)) {
                 r = fetchIqiyiByTitle(clean, ep, year);
                 if (r.isEmpty()) {
@@ -9922,6 +9994,7 @@ public class ApiServer {
                             + " (" + r.length() + "B)");
                 }
             } else if ("tencent".equals(src)) {
+                // part 暂不参与腾讯选集（其列表内部是位置下标），行为与旧版一致
                 r = fetchDanmakuFromTencent(clean, ep, year);
             }
         } catch (Throwable t) {
@@ -9935,7 +10008,10 @@ public class ApiServer {
         int[] trueTotal = DANMAKU_TOTAL_TL.get();
         DANMAKU_TOTAL_TL.remove();
         if (trueTotal != null && r != null && !r.isEmpty()) {
-            DANMAKU_TOTAL.merge(clean + "|" + ep, trueTotal[0], Math::max);
+            // 分段进键：上/下两段并发抓时总数不能互相覆盖（2026-11-29）
+            DANMAKU_TOTAL.merge(clean + "|" + ep
+                    + (part == null || part.isEmpty() ? "" : "|" + part),
+                    trueTotal[0], Math::max);
         }
         return r == null ? "" : r;
     }
@@ -10115,7 +10191,7 @@ public class ApiServer {
      *   <li>简单聚合接口兜底（直接返回 XML）</li>
      * </ol>
      */
-    private static String fetchDanmakuFromAggregators(String clean, int ep, int year) {
+    private static String fetchDanmakuFromAggregators(String clean, int ep, int year, String part) {
         String[] hosts = danmakuHosts();
         if (hosts.length == 0) {
             // 全部在冷却期：直接跳过这一档，别白等 9 秒预算
@@ -10159,7 +10235,7 @@ public class ApiServer {
                 // 不是弹弹play 三段式，必须走模板替换后直接取
                 String b = isDanmakuTemplate(h)
                         ? fetchDanmakuByTemplate(h, clean, ep)
-                        : fetchDanmakuByProtocol(h, clean, ep, year);
+                        : fetchDanmakuByProtocol(h, clean, ep, year, part);
                 boolean ok = b != null && b.contains("<d ");
                 markDanmakuHost(h, ok);
                 if (ok) {
@@ -10184,7 +10260,7 @@ public class ApiServer {
                     // 不能一律按弹弹play 三段式处理。
                     String b = isDanmakuTemplate(h)
                             ? fetchDanmakuByTemplate(h, clean, epf)
-                            : fetchDanmakuByProtocol(h, clean, epf, year);
+                            : fetchDanmakuByProtocol(h, clean, epf, year, part);
                     boolean ok = b != null && b.contains("<d ");
                     // 只记"被调用过且失败"。成功也记（清掉旧的失败标记）。
                     // 注意这里不区分"站挂了"和"这站没这部剧"——两者都是
@@ -10781,8 +10857,24 @@ public class ApiServer {
                 }
             }
             if (best == null || bestVids == null) return "";
-            int idx = Math.max(0, Math.min(ep - 1, bestVids.length() - 1));
-            JSONObject v = bestVids.optJSONObject(idx);
+            /*
+             * ★ 优先按 itemNumber 匹配（2026-11-29）：综艺一期拆两集、合集里混花絮时
+             *   列表下标 ≠ 集号 —— 位置下标会拿到上一期的「下」或花絮条目。
+             *   itemNumber 是爱奇艺自己的集号；没有一条相符才退回位置下标
+             *   （普通剧集 itemNumber 顺序 == 下标，结果一致）。
+             */
+            JSONObject v = null;
+            for (int k = 0; k < bestVids.length(); k++) {
+                JSONObject cand = bestVids.optJSONObject(k);
+                if (cand != null && cand.optInt("itemNumber", -1) == ep) {
+                    v = cand;
+                    break;
+                }
+            }
+            if (v == null) {
+                int idx = Math.max(0, Math.min(ep - 1, bestVids.length() - 1));
+                v = bestVids.optJSONObject(idx);
+            }
             if (v == null) return "";
             String tvId = String.valueOf(v.optLong("tvId", 0));
             if (tvId.length() < 8) return "";
@@ -11391,8 +11483,14 @@ public class ApiServer {
          */
         int year = parseIntSafe(q.getOrDefault("year", "").trim(), 0);
         if (year <= 0) year = parseYearOf(name);
+        /*
+         * 上/中下分段：episode 参数是**原始集名**（"第3期 下"），分段就藏在里面。
+         * 前端 proxyDanmaku 传的是 epName（播放列表里的集名），所以这里一定拿得到；
+         * 解不出（普通剧集名）就是空串，链路行为与旧版一致（2026-11-29）。
+         */
+        String dmPart = parseEpisodePart(episode);
         String[] src = new String[1];
-        String xml = fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year);
+        String xml = fetchDanmakuAuto(clean, epNo, src, fresh, prefer, year, dmPart);
         String from = src[0] == null ? "unknown" : src[0];
 
         /*
@@ -11451,7 +11549,7 @@ public class ApiServer {
 
         // 方案 A（肥猫主路径）：弹弹play 三段式协议，带 Referer。
         for (String host : xml.isEmpty() ? danmakuHosts() : new String[0]) {
-            String body = fetchDanmakuByProtocol(host, clean, epNo, 0);
+            String body = fetchDanmakuByProtocol(host, clean, epNo, 0, "");
             if (body != null && body.contains("<d ")) {
                 xml = body;
                 break;
@@ -12213,7 +12311,8 @@ public class ApiServer {
         }
     }
 
-    private static String fetchDanmakuByProtocol(String host, String name, int episode, int year) {
+    private static String fetchDanmakuByProtocol(String host, String name, int episode, int year,
+            String part) {
         try {
             // 1) 搜动画，关键词做几种归一化后逐个试（去括号年份 / 去第N季 / 去括号内容）
             //    命中结果缓存 30 分钟：同一部剧切集时省掉这次请求（见 DM_ANIME_CACHE 注释）
@@ -12275,7 +12374,7 @@ public class ApiServer {
                 if (o == null) continue;
                 String animeId = o.optString("animeId", "");
                 if (animeId.isEmpty()) continue;
-                String xml = fetchDanmakuForAnime(host, animeId, episode);
+                String xml = fetchDanmakuForAnime(host, animeId, episode, part);
                 if (xml != null) return xml;
             }
             return null;
@@ -12285,7 +12384,7 @@ public class ApiServer {
     }
 
     /** 取某部番的某一集弹幕（弹弹play 三段的后两段）。 */
-    private static String fetchDanmakuForAnime(String host, String animeId, int episode) {
+    private static String fetchDanmakuForAnime(String host, String animeId, int episode, String part) {
         try {
             // bangumi（episodes 列表）同样缓存：它对同一 animeId 是稳定的，
             // 缓存后切集只需打 comment 一次，避免撞 danmu_api 的 3 次/分钟限流。
@@ -12308,13 +12407,38 @@ public class ApiServer {
              * 静默返回**第 15 集**的弹幕 —— 表现为"弹幕有，但一条都对不上画面"，
              * 比"没有弹幕"更难排查（用户以为是我们时间轴错）。
              * 现在越界直接失败，让上层换下一个候选（下一个候选可能是集数够的正片）。
+             *
+             * ★ 位置下标只对"一集一条"的番剧成立（2026-11-29 修）：综艺一期拆
+             *   两集时，episodes 里是 [第1期上, 第1期下, 第2期上, …]，位置下标
+             *   会整体错位 —— 想要第 1 期拿到的永远可能是「上」，要第 2 期拿到
+             *   的却是「第 1 期下」。改为**先按集名里的集号 + 上/下分段匹配**，
+             *   匹配不到才退回位置下标（普通番剧集名就是 第N集，结果一致）。
              */
-            if (episode < 1 || episode > eps.length()) {
-                System.err.println("[danmaku] anime " + animeId + " has " + eps.length()
-                        + " eps, want " + episode + " → skip candidate");
-                return null;
+            int idx = -1;
+            for (int i = 0; i < eps.length(); i++) {
+                JSONObject e = eps.optJSONObject(i);
+                if (e == null) continue;
+                String title = e.optString("episodeTitle", "");
+                if (title.isEmpty()) continue;
+                int n = parseEpisodeNo(title);
+                if (n != episode) continue;
+                String p = parseEpisodePart(title);
+                // 分段都未知 → 第一条集号相符的；都已知 → 必须相等
+                if (part == null || part.isEmpty() || p.isEmpty() || p.equals(part)) {
+                    idx = i;
+                    break;
+                }
             }
-            int idx = episode - 1;
+            if (idx < 0) {
+                if (episode < 1 || episode > eps.length()) {
+                    System.err.println("[danmaku] anime " + animeId + " has " + eps.length()
+                            + " eps, want " + episode
+                            + (part == null || part.isEmpty() ? "" : part)
+                            + " → skip candidate");
+                    return null;
+                }
+                idx = episode - 1;
+            }
             int epId = eps.optJSONObject(idx).optInt("episodeId", -1);
             if (epId < 0) return null;
             String xml = fetchText(host + "/api/v2/comment/" + epId

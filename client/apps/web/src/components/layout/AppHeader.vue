@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { focusCurrentOption } from '@/utils/dropdownFocus'
 import { useRouter, useRoute } from 'vue-router'
 import { useReducedMotion } from '@/composables/useReducedMotion'
 import { useAppStore } from '@/stores/app'
@@ -19,6 +20,8 @@ const store = useAppStore()
 const router = useRouter()
 const route = useRoute()
 const showSites = ref(false)
+/** 站点菜单容器：打开时把焦点/滚动落到当前站点（见 watch(showSites)） */
+const siteMenu = ref<HTMLElement>()
 /** 窄屏「更多」菜单；宽屏被 sm:hidden 藏起来，状态留着无害 */
 const showMore = ref(false)
 
@@ -186,7 +189,15 @@ watch(
  *       内容区卡片上。
  */
 watch(showSites, (v) => {
-  if (v) return
+  if (v) {
+    /*
+     * 打开 → 焦点和滚动落到当前站点（2026-11-29 用户要求）。
+     * 站点动辄上百个，当前源可能在第 80 项：只靠 tv-nav 的 aria-selected
+     * 入场落焦不滚动，用户打开菜单看到的还是前十个。
+     */
+    void nextTick(() => focusCurrentOption(siteMenu.value))
+    return
+  }
   const w = window as unknown as { __meowTvScopeClosed?: () => boolean }
   if (typeof w.__meowTvScopeClosed === 'function') w.__meowTvScopeClosed()
 })
@@ -297,6 +308,7 @@ function pickSite(key: string) {
       -->
       <div
         v-if="showSites"
+        ref="siteMenu"
         data-tv-scope
         class="glass-panel absolute left-0 top-full mt-2 max-h-[70vh] w-64 overflow-y-auto rounded-panel p-1.5 max-sm:max-h-[60vh] max-sm:w-[15rem] max-sm:p-2"
         @mouseleave="showSites = false"
