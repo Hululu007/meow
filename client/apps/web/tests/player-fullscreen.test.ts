@@ -59,9 +59,14 @@ describe('播放页换集保持全屏', () => {
 
   it('换集/换线前先暂停旧视频', () => {
     const switchEp = play.slice(play.indexOf('function switchEpisode'))
-    expect(switchEp.slice(0, 900)).toContain('player.value?.pause()')
+    // ★ 必须是 pauseSilent 而不是 pause（2026-11-29）：pause() 会写 userPausedAt
+    //   （"用户想暂停"的时间戳），play 事件里 2.5 秒窗口据此把新集的自动起播
+    //   压回暂停 —— 用户看到的就是换集/换线后停在第一帧。
+    expect(switchEp.slice(0, 900)).toContain('player.value?.pauseSilent?.()')
+    expect(switchEp.slice(0, 900)).not.toContain('player.value?.pause()')
     const switchLine = play.slice(play.indexOf('function switchLine'))
-    expect(switchLine.slice(0, 900)).toContain('player.value?.pause()')
+    expect(switchLine.slice(0, 900)).toContain('player.value?.pauseSilent?.()')
+    expect(switchLine.slice(0, 900)).not.toContain('player.value?.pause()')
   })
 
   it('src 只前进不回退，出错时才清空', () => {

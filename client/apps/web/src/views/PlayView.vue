@@ -1133,7 +1133,7 @@ function switchEpisode(i: number) {
   //
   // 端内原生渲染例外：声音在 VLC 那边，pause() 打不到它；让旧片继续放到
   // 新地址到达、由原生 open 直接换片，比先黑屏等地址更连续。
-  if (!iosNativeLayer.value) player.value?.pause()
+  if (!iosNativeLayer.value) player.value?.pauseSilent?.()
   /*
    * ★ 换集要清掉"这一集试过的线路"（2026-10-31 修"偶现无法播放"）。
    *
@@ -2166,7 +2166,7 @@ function onNoAudio(zeroAudio = false) {
         : route
   if (effective === 'native') {
     transcodeTried = true
-    player.value?.pause()
+    player.value?.pauseSilent?.()
     switchToNativePlayer()
     return
   }
@@ -2300,7 +2300,7 @@ function useNativeFromHint() {
   // 记住选择：下集不再重复问（设备能力不会变）
   setPref('silentAction', 'native')
   if (isLibraryPlay.value) libraryNoDirect.value = true
-  player.value?.pause()
+  player.value?.pauseSilent?.()
   switchToNativePlayer()
 }
 
@@ -2325,7 +2325,7 @@ function useTranscodeFromHint() {
   // 记住选择：下集直接转码，不再弹提示（设备没有 Dolby 时这就是最优路径）
   setPref('silentAction', 'transcode')
   libraryNoDirect.value = true
-  player.value?.pause()
+  player.value?.pauseSilent?.()
   void ensureTranscodeProbe().then((ok) => {
     if (!ok) {
       transcodeTried = false
@@ -3276,7 +3276,7 @@ async function castTo(dev: CastDev) {
     const ok = await pushCast(u, 0, text)
     if (ok) {
       // 投上去了本地就暂停，避免两边同时放
-      player.value?.pause?.()
+      player.value?.pauseSilent?.()
       castMsg.value = ''
       showCastToast(`已投到「${dev.name}」`)
       // 成功后面板自动收起，别继续盖着画面；遥控条仍在左上角
@@ -3960,7 +3960,7 @@ function switchLine(name: string, opts: { auto?: boolean } = {}) {
   if (!line || !ep) return
   // 与换集同因：播放器保持挂载，换线期间必须先把旧视频停下来。
   // 端内原生渲染例外（声音在 VLC 那边，pause() 打不到它），交给 open 换片。
-  if (!iosNativeLayer.value) player.value?.pause()
+  if (!iosNativeLayer.value) player.value?.pauseSilent?.()
   if (!opts.auto) {
     // 手动换线路：用户主动选择，清掉自动换源的失败记录重新计
     try {

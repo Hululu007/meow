@@ -1509,7 +1509,8 @@ public class ApiServer {
         h.add("Access-Control-Allow-Headers", "Content-Type,Range,X-Meow-Token");
         h.add("Access-Control-Expose-Headers",
                 "Content-Length,Content-Range,Accept-Ranges,"
-                        + "X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty");
+                        + "X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty,"
+                        + "X-Danmaku-Params");
 
         String method = ex.getRequestMethod();
         String path = ex.getRequestURI().getPath();
@@ -11513,6 +11514,21 @@ public class ApiServer {
         // 而响应头对播放器透明，前端却能在 fetch 后读到。
         ex.getResponseHeaders().set("X-Danmaku-Source", from);
         ex.getResponseHeaders().set("X-Danmaku-Count", String.valueOf(countTags(xml)));
+        /*
+         * 触发本次抓取用到的参数，原样回给前端（2026-11-29 用户要求：
+         * 「补充弹幕来源、触发弹幕搜索所用的参数，便于定位弹幕对齐问题」）。
+         *
+         * 为什么走响应头而不是新增接口：播放器已经在这一条响应里拿到了
+         * 来源/条数/空态，诊断信息跟着同一份数据走，不存在"面板读的和
+         * 播放的不是同一次抓取"这种错位。头值必须是 ISO-8859-1，
+         * 片名与分段都是中文，统一 URL 编码后交给前端 decode。
+         */
+        ex.getResponseHeaders().set("X-Danmaku-Params",
+                "q=" + urlEnc(clean) + "&ep=" + epNo
+                        + "&part=" + urlEnc(dmPart)
+                        + "&year=" + year
+                        + "&prefer=" + urlEnc(prefer)
+                        + "&fresh=" + (fresh ? 1 : 0));
         // 触顶截断时告诉前端"真实总数"（前端据此把数字显示成 60000+）
         Integer trueTotal = DANMAKU_TOTAL.remove(clean + "|" + epNo);
         if (trueTotal != null && trueTotal > countTags(xml)) {
@@ -11527,6 +11543,19 @@ public class ApiServer {
 
     /** 空弹幕的标准回包。抽成常量：要能被"是不是空"的判断按值比较。 */
     private static final String EMPTY_DANMAKU_XML = "<?xml version=\"1.0\"?><i></i>";
+
+    /**
+     * 响应头用的 URL 编码：头值只允许 ISO-8859-1，中文必须转义。
+     * 编码失败按空串处理 —— 诊断信息缺失不能影响弹幕本身。
+     */
+    private static String urlEnc(String s) {
+        if (s == null || s.isEmpty()) return "";
+        try {
+            return java.net.URLEncoder.encode(s, "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
 
     /** 数 `<d ` 出现次数——不解析 XML，仅用于给前端一个总条数（省得它自己数 DOM）。 */
     private static int countTags(String xml) {
@@ -13858,7 +13887,8 @@ public class ApiServer {
         applyCors(ex);
         out.set("Access-Control-Expose-Headers",
                 "Content-Length,Content-Range,Accept-Ranges,"
-                        + "X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty");
+                        + "X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty,"
+                        + "X-Danmaku-Params");
         if (ct != null) out.set("Content-Type", ct);
         /*
          * DLNA 严格端（实测 Windows Media Player 类 DMR）会先看这两个头再决定

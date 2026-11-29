@@ -671,6 +671,48 @@ const dmLoading = ref(false)
  * 是源本来就没弹幕，还是抓取失败了？空态还有 `dmEmpty` 兜底提示。
  */
 const dmSource = ref('')
+/**
+ * 触发本次弹幕抓取的参数（后端 `X-Danmaku-Params` 解出来的一行可读文本）。
+ *
+ * <p>用户报「弹幕对不齐 / 明明有弹幕却空」时需要判断的其实是：
+ * 后端拿去搜的片名/集号/分段/年份是什么？和后端来源平台对不对得上？
+ * 这几个值以前只能看日志，现在跟着响应头回到面板上（2026-11-29）。
+ */
+const dmDiag = ref('')
+
+/**
+ * `q=后会友期&ep=3&part=%E4%B8%8A&year=2026&prefer=&fresh=0`
+ * → `片名 后会友期 · 第3集 · 段 上 · 年 2026`（空值不显示）。
+ */
+function decodeDmParams(raw: string): string {
+  if (!raw) return ''
+  const kv = new Map<string, string>()
+  for (const part of raw.split('&')) {
+    const i = part.indexOf('=')
+    if (i <= 0) continue
+    const k = part.slice(0, i)
+    let v = part.slice(i + 1)
+    try {
+      v = decodeURIComponent(v)
+    } catch {
+      /* 编码坏了就按原样显示，诊断信息不该因为一个字段变空 */
+    }
+    if (v && v !== '0') kv.set(k, v)
+  }
+  const out: string[] = []
+  const q = kv.get('q')
+  if (q) out.push(`片名 ${q}`)
+  const ep = kv.get('ep')
+  if (ep) out.push(`第${ep}集`)
+  const part = kv.get('part')
+  if (part) out.push(`段 ${part}`)
+  const year = kv.get('year')
+  if (year) out.push(`年 ${year}`)
+  const prefer = kv.get('prefer')
+  if (prefer) out.push(`优先 ${prefer}`)
+  if (raw.includes('fresh=1')) out.push('强制重抓')
+  return out.join(' · ')
+}
 /** 所有源都没拿到弹幕（后端 X-Danmaku-Empty=1） */
 const dmEmpty = ref(false)
 /**
@@ -6623,6 +6665,9 @@ async function loadDanmaku(
     // 读头而不解析 body 判断：XML 的 <i></i> 空壳在两种情况下都长一样，
     // 分不清"这集本来没弹幕"和"所有源都失败了"。
     const src = res.headers.get('X-Danmaku-Source') || ''
+    // 触发这次抓取用到的参数（片名/集/分段/年份/优先平台/fresh），
+    // 后端 URL 编码后放在头里；面板上给一行可读的诊断，定位"弹幕对不齐"用
+    dmDiag.value = decodeDmParams(res.headers.get('X-Danmaku-Params') || '')
     const empty = res.headers.get('X-Danmaku-Empty') === '1'
     // 后端裁到上限时给出截断前的真实条数（X-Danmaku-Total），用于显示 "N+"
     const totalHeader = Number(res.headers.get('X-Danmaku-Total') || 0) || 0
@@ -6755,6 +6800,8 @@ async function loadDanmaku(
     dmHeatBucketSec.value = 0
     dmQuality.value = null
       dmSource.value = ''
+      // 诊断参数跟着同一份弹幕走：换了集就作废，不能把上一集的片名留在面板上
+      dmDiag.value = ''
     }
   } finally {
     // pick 虽然带 fresh（绕过缓存），但它是用户点出来的请求，必须收掉 loading
@@ -7120,7 +7167,12 @@ onMounted(() => {
     // ★ 同理清掉"起播后 800ms 补播"的欠账。注释一直说 pause 会清，
     //   实际代码没有清——起播 800ms 内用户暂停时，定时器到点会把它
     //   拉回播放（偶发，取决于 hls 时序）。
-    autoPlayPending = false
+    //
+    // ★ 只清「用户暂停」那一种（2026-11-29）。内核在换源/hls 重载/seek
+    //   重载期间也会派 pause，那不是用户意图；一律清掉的话，补播欠账
+    //   提前作废，新集被打回 paused 后就停在第一帧。判据 userPausedAt
+    //   只有 toggle()/对外 pause() 会写，程序性暂停（pauseSilent）不写。
+    if (userPausedAt && Date.now() - userPausedAt < 2500) autoPlayPending = false
     /*
      * iOS 切后台的一瞬，WebKit 会先派一次 pause（不是用户点的）。
      * 只要"继续播"的意图还在，就把媒体拉回来（见 maybeKeepPlayingInBackground）；
@@ -7187,10 +7239,19 @@ onMounted(() => {
   v?.addEventListener('seeking', () => {
     dm.value?.sync(v.currentTime)
     buffering.value = true
-    // 用播放态标志而不是 v.paused：内核可能在派发 seeking 之前
-    // 就已经把 paused 置成 true，那时读 v.paused 会得到假值，
-    // 守卫就永远不触发（实测踩过：按键后画面停住不恢复）。
-    resumeAfterSeek = playing.value
+    /*
+     * 用播放态标志而不是 v.paused：内核可能在派发 seeking 之前
+     * 就已经把 paused 置成 true，那时读 v.paused 会得到假值，
+     * 守卫就永远不触发（实测踩过：按键后画面停住不恢复）。
+     *
+     * ★ 再补一个 `!v.paused`（2026-11-29）：起播瞬间就跳（片头自动跳过、
+     *   续播恢复）时 `playing` 还是 false（play 事件要等首帧），
+     *   但元素其实没停 —— 只认 playing 会把这次 seek 记成"本来就没在播"，
+     *   之后 hls 重载把内核打回 paused 就再也没人恢复，表现为
+     *   "跳过片头后画面停住"。两个信号取并集，宁多恢复一次
+     *   （用户真暂停时 paused=true，不会误判）。
+     */
+    resumeAfterSeek = playing.value || !v.paused
   })
   /*
    * 缓冲期间必须**冻结弹幕引擎**。
@@ -8074,6 +8135,31 @@ watch(
   },
 )
 
+/*
+ * 同地址切集也要重新起播（2026-11-29 用户报「切集后直接暂停」的另一半）。
+ *
+ * 26 集共用一个 mp4 的本地/聚合站、以及少数"整片一个清单"的源，切集时
+ * `props.src` 前后完全相同 → 上面的 watch 不触发 → 没人碰 `<video>`，
+ * 元素还停在上一集播完的位置且 paused=true，看起来就是"切了集不播"。
+ *
+ * 判据写成 `next.url === props.src`：地址变了就交给上面那个 watch（它会
+ * 做完整复位并重新加载），这里只补"地址没变、但确实是另一集"的缺口。
+ */
+watch(
+  () => props.currentIndex,
+  (n, o) => {
+    if (n === o) return
+    // currentIndex 的声明是可选的（undefined 表示"还没定位到集"），先收窄再取
+    if (typeof n !== 'number') return
+    const next = props.episodes?.[n]
+    if (!next?.url || next.url !== props.src) return
+    flushProgress(true)
+    loadingSrc.value = true
+    lastSent = -1
+    setupSource(props.src)
+  },
+)
+
 watch(
   () => dmOffsetKey.value,
   () => {
@@ -8208,11 +8294,38 @@ function pause() {
   if (v && !v.paused) v.pause()
 }
 
+/**
+ * 程序性暂停：换集/换线/切原生播放器/转码这类"播放器自己要先停下来"的场合。
+ *
+ * <p>与 {@link pause} 的区别只有一条，但那条会毁掉自动起播：
+ * **不写 `userPausedAt`**。
+ *
+ * <p>为什么重要（2026-11-29 用户报「切集后直接暂停」）：`userPausedAt` 是
+ * "用户想暂停"的时间戳，play 事件里有一道 2.5 秒窗口把它压回暂停
+ * （见 play 监听里的 `EV play suppressed`）。换集时父组件必须先停下旧片，
+ * 若走 {@link pause}，这个时间戳就等于"用户刚暂停过"——
+ * 新集地址回来、`loadedmetadata` 自动 `play()` 之后，play 事件在 2.5 秒内
+ * 被这道守卫打回 `v.pause()`，用户看到的就是切集/换线后画面停在第一帧。
+ *
+ * <p>同理不清 `bgKeepPlaying`/续播定时器：那些是"回前台要不要继续"的意图，
+ * 换集不该把它记成"用户不想看了"。
+ */
+function pauseSilent() {
+  if (iosNative) {
+    iosNativeCmd('pause')
+    return
+  }
+  const v = video.value
+  if (v && !v.paused) v.pause()
+}
+
 defineExpose({
   restart,
   seekTo,
   getTime,
   pause,
+  /** 程序性暂停（换集/换线）：不标记"用户想暂停"，不压制随后的自动起播 */
+  pauseSilent,
   play,
   isPaused,
   getDuration,
@@ -9754,6 +9867,24 @@ defineExpose({
       <div class="mb-3 flex items-center justify-between">
         <span class="text-sm font-medium">弹幕设置</span>
         <button class="text-ink-3 hover:text-ink" @click="showDmPanel = false">✕</button>
+      </div>
+
+      <!--
+        本次弹幕的取数诊断：来源平台 + 触发抓取用的参数（2026-11-29 用户要求）。
+        用户看到的现象是"整体偏几秒"或"这集明显少"，但根因常常在
+        "后端拿去搜的片名/集号/分段/年份和这里放的不是一回事"。
+        这几个值以前只在服务端日志里，面板上看不到，对不齐时无从下手。
+        数据来自同一条弹幕响应的 X-Danmaku-Source / X-Danmaku-Params，
+        所以它描述的一定是"正在播的这份"，不会和别的集串。
+      -->
+      <div
+        v-if="dmSourceLabel || dmDiag"
+        class="mb-2.5 rounded-md bg-white/6 px-2 py-1.5 text-[10px] leading-relaxed text-ink-3"
+      >
+        <div v-if="dmSourceLabel">
+          来源 <span class="text-ink-2">{{ dmSourceLabel }}</span>
+        </div>
+        <div v-if="dmDiag">{{ dmDiag }}</div>
       </div>
 
       <label class="mb-2.5 flex items-center justify-between text-xs text-ink-2">
