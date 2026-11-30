@@ -154,6 +154,14 @@ static jboolean meowNativeDownload(JNIEnv *env, jclass cls, jstring jurl, jstrin
 
 @implementation JvmBridge
 
++ (BOOL)isRunning {
+#if TARGET_OS_SIMULATOR || defined(MEOW_NO_JVM)
+    return NO;
+#else
+    return gJavaVM != NULL;
+#endif
+}
+
 + (BOOL)isAvailable {
 #if TARGET_OS_SIMULATOR
     return NO;

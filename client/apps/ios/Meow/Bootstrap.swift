@@ -153,6 +153,8 @@ final class Bootstrap: ObservableObject {
         webURL = URL(string: "http://127.0.0.1:9979/")
         LaunchLog.write("web url set (base=\(base.isEmpty ? "none" : base))")
         startStaticWatchdog()
+        // 运行时观测/指针修正：15s 一轮 + 回前台立刻一轮（挂起期间 Timer 不跑）
+        RuntimeSupervisor.shared.start()
         // 内存诊断：写 gateway/mem.json，宿主 /api/health 与 AI 工具直接读
         MemoryProbe.start()
 
@@ -189,21 +191,22 @@ final class Bootstrap: ObservableObject {
         }
     }
 
-    /// 回前台：立刻补一次静态服务探活 + 唤醒 Java 看门狗 + node 弹幕服务探活。
+    /// 回前台：唤醒 Java 看门狗 + 统一刷一轮运行时状态 + 补静态服务探活。
     func appBecameActive() {
-        LaunchLog.write("scene active; ensure static server + kick watchdog")
-        JvmBridge.kickWatchdog()
-        // node 的监听 socket 也会被挂起回收：探活失败就摘掉 danmaku-host.txt，
-        // 让后端回退内置弹幕源（见 NodeBridge.ensureServing 的注释）。
-        NodeBridge.ensureServing()
+        LaunchLog.write("scene active; refresh runtimes + static server")
         /*
-         * 回前台再对齐一次 `policy.jsRuntime`（2026-11-27 真机）：
-         * 挂起会回收 node 的监听，policy 里的地址不会自己失效 —— 不对齐的话
-         * `.js` 源会一直打一个死端口（每源等满 8 秒），设置页也显示「Node 不可用」。
+         * 1) JVM：踢一下它的看门狗，让它立刻探 /api/_hb（挂起期间线程冻结，
+         *    不踢要干等 5 秒；监听被收走时由 Java 侧 rebindListener 重建）。
+         * 2) Python / Node：**不在壳里重启它们**。pyrt 由自己的 supervisor
+         *    重建监听（PYRT_SELF_HEAL=1），node 由 meow-entry.cjs 的 supervisor
+         *    在同一事件循环里 close+listen。这里只观测与修指针。
          */
-        NodeBridge.alignJsRuntime()
-        // pyrt 同理：挂起会回收监听 socket/线程，探活失败就在已初始化的
-        // 解释器里重跑 pyrt.py；配置里没有 .py 站点时这里直接返回。
+        JvmBridge.kickWatchdog()
+        RuntimeSupervisor.shared.refresh(reason: "resume")
+        /*
+         * Python 解释器只在「配置中途导入 .py 站点、还没起过」时需要补起；
+         * 已经在跑的情况它内部自愈，这里直接返回。
+         */
         #if !targetEnvironment(simulator)
         PythonRuntime.ensureRunning()
         #endif
@@ -276,10 +279,10 @@ final class Bootstrap: ObservableObject {
      *
      * <p>这里做三件事（都是幂等/带探活）：
      *   1. `startIfPossible()`：node 没起过就起（起过的这里什么都不做）；
-     *   2. `PythonRuntime.ensureRunning()`：有 .py 站点且 pyrt 死了，在已初始化的
-     *      解释器里重跑 pyrt.py（这条能真正救回 CPython）；
+     *   2. `PythonRuntime.ensureRunning()`：有 .py 站点但解释器还没初始化时补起
+     *      （已经在跑的由 pyrt 内部 supervisor 自愈，壳不再重跑脚本）；
      *   3. `alignJsRuntime(waitSeconds: 6)`：给刚唤醒的 drpy 最多 6 秒复活时间，
-     *      然后按真实活体重写 `jsRuntime`。
+     *      然后按真实活体重写 `jsRuntime`；再让 RuntimeSupervisor 统一刷一次。
      * 对齐完成后再 reload，页面首次查询就会拿到（`?probe=1` 强制重探的）真实状态。
      */
     static func restoreEmbeddedRuntimeThenReload() {
@@ -289,6 +292,7 @@ final class Bootstrap: ObservableObject {
             PythonRuntime.ensureRunning()
             #endif
             NodeBridge.alignJsRuntime(waitSeconds: 6)
+            RuntimeSupervisor.shared.refresh(reason: "backend")
             Task { @MainActor in reloadWebWithCurrentBackend() }
         }
     }
