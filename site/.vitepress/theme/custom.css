@@ -217,45 +217,10 @@ body {
 }
 
 
-/* ── 架构图：悬停某个端时点亮它的连线，其余变淡 ─────────────── */
-.kw-diagram .kw-node,
-.kw-diagram .kw-wire {
-  transition:
-    opacity 0.25s ease,
-    stroke-width 0.25s ease;
-}
-
-.kw-diagram:has(.kw-node:hover) .kw-node:not(:hover) {
-  opacity: 0.45;
-}
-
-.kw-diagram:has(.kw-node:hover) .kw-wire {
-  opacity: 0.12;
-}
-
-.kw-diagram:has(.kw-node-web:hover) .kw-wire-web,
-.kw-diagram:has(.kw-node-pc:hover) .kw-wire-pc,
-.kw-diagram:has(.kw-node-tv:hover) .kw-wire-tv {
-  opacity: 1;
-  stroke-width: 2.6;
-  filter: drop-shadow(0 0 7px rgba(3, 218, 197, 0.55));
-}
-
-.kw-diagram:has(.kw-node:hover) .kw-core rect {
-  stroke-width: 2;
-}
-
-.kw-node:hover rect {
-  stroke: var(--mw-line-strong);
-  stroke-width: 1.5;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .kw-diagram .kw-node,
-  .kw-diagram .kw-wire {
-    transition: none;
-  }
-}
+/* 架构图的悬停聚焦、配色、流光都已收在 KernelDiagram.vue 的 scoped 样式里。
+   这里不要再写 :has() 全局规则——旧的 kw-wire-web/pc/tv 类已不存在，
+   且那条 `.kw-diagram:has(.kw-node:hover) .kw-wire { opacity:.12 }` 会把
+   当前聚焦链路的底虚线也一起压暗，与新组件的 is-dim 逻辑打架。 */
 
 
 /* 右下角留给了背景音乐播放器，把 VitePress 的「返回顶部」抬上去 */
