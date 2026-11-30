@@ -39,6 +39,8 @@ public final class Api {
     }
 
     public static void sendText(HttpExchange ex, int code, String body, String type) throws IOException {
+        // 链路状态码回填：HttpExchange 没有 getResponseCode，只能在写响应处记
+        core.Trace.noteStatus(code);
         byte[] data = body.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", type);
         ex.sendResponseHeaders(code, data.length);
@@ -59,6 +61,7 @@ public final class Api {
 
     /** 二进制响应（分片、图片）。调用方自己保证 data 完整。 */
     public static void sendBytes(HttpExchange ex, int code, byte[] data, String contentType) throws IOException {
+        core.Trace.noteStatus(code);
         ex.getResponseHeaders().set("Content-Type", contentType);
         ex.sendResponseHeaders(code, data.length);
         try (OutputStream os = ex.getResponseBody()) {

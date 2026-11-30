@@ -92,6 +92,9 @@ export const TOOL_LABEL: Record<string, string> = {
   meow_library: '片库',
   meow_danmaku: '弹幕',
   meow_live: '直播',
+  meow_trace: '链路',
+  meow_doctor: '体检',
+  meow_act: '执行动作',
 }
 
 /** 工具名 → 中文；未知名字原样返回（不能显示空白） */

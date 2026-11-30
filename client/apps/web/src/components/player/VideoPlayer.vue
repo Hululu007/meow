@@ -19,6 +19,7 @@ import { isIosPhone } from '@/compat/ua'
 import { hasFinePointer, isFnosAppWebView, isIosShell, isTvShell } from '@/compat/shell'
 import { cleanDmTitle, epBadgeOf } from '@/utils/dmTitle'
 import { seekOutsideProduced } from '@/utils/transcodeSeek'
+import { addSpan } from '@/trace'
 import { panelMediaLine, type MediaSourceInfo } from '@/utils/mediaInfo'
 import { reportPlayerEvent } from '@/api/playerEvents'
 import { assToVtt, srtToVtt, subtitleFormat, type MiddleSegment, type SubTrack } from '@/api/playExtras'
@@ -2465,9 +2466,17 @@ function setupSource(url: string) {
       }
       if (!data.fatal && httpCode >= 400 && httpCode < 500 && httpCode !== 403
           && fragLoadedCount === 0) {
+        // 先记 span 再 failPlay：emit error 会让父组件同步 endTrace，
+        // 放后面会写进已收尾的链路（403/404 这条最重要的证据就丢了）
+        noteHlsSpan(data)
         failPlay(`无法播放：${data.details} (${httpCode})\n（源站返回 ${httpCode}，地址可能已失效）`, 'http')
         return
       }
+      /*
+       * 其余错误（含 403 重试、致命网络/解码）在进入分支前记录。
+       * 4xx 判死那条已在分支内先记，不在这里重复。
+       */
+      noteHlsSpan(data)
       if (!data.fatal) {
         /*
          * bufferStalledError 是非致命的：hls.js 只是"发现播放点不动了"，
@@ -2592,6 +2601,26 @@ function classifyHlsDetail(detail: string): PlayErrorKind {
  * <p>必须带 `kind`：父组件据此决定"换线还是转码"。只传一句话的话，
  * 一次网络抖动也会被当成"浏览器解不了这个格式"送去转码。
  */
+/**
+ * 把 hls.js 的错误记进当前链路（没有链路时 addSpan 自己会 no-op）。
+ *
+ * 抽成一行调用而不是内联：`h.on(Hls.Events.ERROR` 后面的源码被测试按字符窗口
+ * 断言过（403 不快速判死等），内联十几行会把窗口里的关键判据挤出去。
+ */
+function noteHlsSpan(data: {
+  details?: string
+  fatal?: boolean
+  response?: { code?: number }
+}): void {
+  if (!data.fatal && !data.response?.code && !/LoadError|TimeOut/.test(String(data.details))) {
+    return
+  }
+  addSpan('stream.frag', false, 0, String(data.details || 'FRAG_FAIL'), {
+    status: Number(data.response?.code || 0),
+    level: Number(data.fatal ? 1 : 0),
+  })
+}
+
 function failPlay(detail: string, kind: PlayErrorKind = 'unknown') {
   /*
    * ★ 已缓冲播放中，迟到的网络类错误不打断（2026-11-15 修3）。

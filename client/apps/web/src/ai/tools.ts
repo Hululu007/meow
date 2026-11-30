@@ -13,7 +13,20 @@
 import { apiBase, fetchSearchAllWait, fetchSites } from '@/api'
 import { rankGroups } from '@/api/searchRank'
 import { siteAffinity } from '@/api/searchAffinity'
-import { fetchServerLogs } from '@/api/logs'
+import { fetchServerLogs, readClientLogs, readEvents } from '@/api/logs'
+import { recentFails } from '@/trace'
+import {
+  meowAct,
+  meowDoctor,
+  meowTrace,
+  type ActInput,
+  type DoctorCheck,
+  type TraceQuery,
+} from './traceTools'
+
+// 注册表统一从 tools.ts 出去（orchestrate/bridge/MCP 只认这一份）
+export { meowTrace, meowDoctor, meowAct }
+export type { TraceQuery, DoctorCheck, ActInput }
 import { fetchHealthState } from '@/api/health'
 import { fetchLibrary, listCache, listCacheGrouped, type CachedVod } from '@/api/library'
 import { getPrefs } from '@/stores/prefs'
@@ -123,6 +136,12 @@ export interface MeowState {
     searchQueue: number
     lastSearchMs: number
   }
+  /** 脚本运行时（jsRuntime/pyRuntime）—— 最近三个月最高频的故障域 */
+  runtime?: { url: string; ok: boolean; py: string; breaker: string; fails: number }
+  /** 阶段指标摘要（只给有调用的前 8 个阶段） */
+  metrics?: Record<string, { calls: number; fails: number; failRate: number; p95: number }>
+  /** 本会话最近失败的链路（AI 的"记忆"入口） */
+  lastFails?: Array<{ traceId: string; scene: string; code?: string; at: number; topStage?: string }>
   route: string
 }
 
@@ -134,7 +153,7 @@ export interface MeowState {
  */
 export async function meowState(): Promise<ToolResult<MeowState>> {
   try {
-    const [health, hs, logs] = await Promise.all([
+    const [health, hs, logs, runtime, metrics] = await Promise.all([
       getJson<any>('/api/health'),
       fetchHealthState().catch(() => null),
       /*
@@ -148,6 +167,9 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
        * 具体日志让模型自己按需调 meow_logs（行数/级别/模块由它决定）。
        */
       fetchServerLogs({ limit: 200 }).catch(() => null),
+      // 运行时状态是"源能用吗"的上游依赖；旧后端没有这个端点 → null
+      getJson<any>('/api/runtime/status').catch(() => null),
+      getJson<any>('/api/metrics').catch(() => null),
     ])
     if (!health) return fail('后端不可达（/api/health 无响应）')
     const allLogs: LogEntry[] =
@@ -218,6 +240,36 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
             lastSearchMs: Number(health.lastSearchMs ?? 0),
           }
         : undefined
+    const runtimeInfo = runtime
+      ? {
+          url: String(runtime.url || ''),
+          ok: !!runtime.ok,
+          py: String(runtime.py || 'unknown'),
+          breaker: String(runtime.breaker || 'closed'),
+          fails: Number(runtime.fails || 0),
+        }
+      : undefined
+    const metricInfo: Record<string, { calls: number; fails: number; failRate: number; p95: number }> = {}
+    if (metrics && metrics.stages) {
+      // 按"有失败的优先、调用量次之"挑 8 个，避免 http 这种大基数把故障阶段挤掉
+      const keys = Object.keys(metrics.stages)
+        .sort((a, b) => {
+          const av = metrics.stages[a] || {}
+          const bv = metrics.stages[b] || {}
+          return (Number(bv.fails || 0) - Number(av.fails || 0))
+            || (Number(bv.calls || 0) - Number(av.calls || 0))
+        })
+        .slice(0, 8)
+      keys.forEach((k) => {
+        const v = metrics.stages[k] || {}
+        metricInfo[k] = {
+          calls: Number(v.calls || 0),
+          fails: Number(v.fails || 0),
+          failRate: Number(v.failRate || 0),
+          p95: Number(v.p95 || 0),
+        }
+      })
+    }
     return ok(
       {
         version: String(health.version || ''),
@@ -235,6 +287,15 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
         logFile,
         memory,
         pool,
+        runtime: runtimeInfo,
+        metrics: Object.keys(metricInfo).length ? metricInfo : undefined,
+        lastFails: recentFails(3).map((t) => ({
+          traceId: t.traceId,
+          scene: t.scene,
+          code: t.code,
+          at: t.endedAt || t.startedAt,
+          topStage: t.spans.find((sp) => !sp.ok)?.stage,
+        })),
         route: location.hash || '',
       },
       `后端 ${health.version}，${health.sites} 源，${degradedList.length} 个降级`
@@ -808,7 +869,7 @@ export interface LogsInput {
    * ★ 什么时候用 file：用户说"刚才/之前/重启以后就不对了"，而环形缓冲里没有
    *   那段时间的记录 —— 落盘文件才有（2MB 轮转 ×2）。
    */
-  source?: 'ring' | 'file'
+  source?: 'ring' | 'file' | 'client'
   /**
    * 只看 id 比它大的（增量）。
    *
@@ -890,6 +951,26 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
   availableTags?: string[]
 }>> {
   try {
+    // 客户端日志：JS 错误 / 网络记录 / 页面事件。服务端看不到"点了没反应"，
+    // 而这类报障占真实反馈的多数。
+    if (input.source === 'client') {
+      const allCli: LogEntry[] = [...readClientLogs(), ...readEvents()]
+        .map((i) => ({
+          at: Number(i.at) || 0,
+          level: String(i.level || 'info'),
+          tag: String(i.tag || 'ui'),
+          text: String(i.text || ''),
+          count: typeof i.count === 'number' && i.count > 1 ? i.count : undefined,
+        }))
+        .sort((a, b) => a.at - b.at)
+      const { items, matched, scanned } = filterLogs(allCli, input)
+      return ok(
+        { items, matched, scanned, dropped: 0, file: '' },
+        items.length
+          ? `${items.length} 条客户端日志（扫描 ${scanned} 条，匹配 ${matched} 条）`
+          : '客户端日志为空（页面刷新会清空，且只保留最近 300 条事件）',
+      )
+    }
     // 2000 = 后端环形缓冲容量，也是它单次能给的上限
     const fromFile = input.source === 'file'
     const since = Math.max(0, Math.trunc(input.sinceId || 0))
@@ -1039,6 +1120,9 @@ export const TOOL_DEFS = [
   { name: 'meow_library', desc: '本地/NAS 片库概览。', args: [] },
   { name: 'meow_danmaku', desc: '弹幕源诊断：这部为什么没弹幕。', args: ['name?', 'episode?'] },
   { name: 'meow_live', desc: '直播频道与坏台情况。', args: [] },
+  { name: 'meow_trace', desc: '查链路（一次用户动作的完整树：搜索→源→详情→线路→解析→拉流→起播，每段带耗时/成功/失败码）。用户问「刚才那次为什么失败/卡在哪/换了几次线」，或 meow_diagnose 说不清时用它。不传 traceId 就列最近链路；stage 可按阶段过滤（如 stream.frag）。', args: ['traceId?', 'scene?', 'stage?', 'failedOnly?', 'limit?', 'detail?'] },
+  { name: 'meow_doctor', desc: '体检：后端/请求池/内存/源健康/脚本运行时/转码/弹幕能力/日志/链路，一次给出 pass/fail。用户问「整体是不是坏了/帮我检查一下/为什么都用不了」时先用它。', args: [] },
+  { name: 'meow_act', desc: '执行界面动作（唯一写工具，仅限可逆动作）：不传 action 列出当前可用动作；传 action 执行。播放页支持 play.switch_line（换线）、play.retry（重试）、play.switch_episode（切集）。带 verify 的动作会复测是否真的起播；不得把 needsConfirm 当成功。', args: ['action?', 'args?'] },
 ] as const
 
 export const TOOL_IMPL = {
@@ -1054,4 +1138,7 @@ export const TOOL_IMPL = {
   meow_library: meowLibrary,
   meow_danmaku: meowDanmaku,
   meow_live: meowLive,
+  meow_trace: meowTrace,
+  meow_doctor: meowDoctor,
+  meow_act: meowAct,
 } as const

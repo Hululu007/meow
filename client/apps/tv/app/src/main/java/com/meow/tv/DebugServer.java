@@ -1130,6 +1130,18 @@ final class DebugServer {
         tools.put(meowTool("meow_danmaku", "查某部片的弹幕源。",
                 objOf(prop("name", "string", "片名"), prop("episode", "string", "集数"))));
         tools.put(meowTool("meow_cache", "本地缓存/下载概览。只支持查询。", obj()));
+        tools.put(meowTool("meow_trace",
+                "查链路：一次用户动作的完整树（搜索→源→详情→线路→解析→拉流→起播），"
+                        + "每段带耗时与失败码。用户问“刚才为什么失败/卡在哪一步”时用它。",
+                objOf(
+                        prop("traceId", "string", "链路 id；不填则列最近几条"),
+                        prop("scene", "string", "play / search / detail 等"),
+                        prop("stage", "string", "只看包含该阶段的链路，如 stream.frag"),
+                        prop("failedOnly", "string", "传 1 只看失败"),
+                        prop("limit", "number", "最多几条（默认 10）"))));
+        tools.put(meowTool("meow_doctor",
+                "体检：后端/请求池/内存/源健康/脚本运行时/转码/弹幕能力/日志/链路。",
+                obj()));
         return tools;
     }
 

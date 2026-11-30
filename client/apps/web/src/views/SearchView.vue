@@ -10,6 +10,7 @@ import {
   reportClientLog,
   startSearch,
 } from '@/api'
+import { beginTrace, endTrace } from '@/trace'
 import type { VodItem } from '@/api/types'
 import { rankGroups } from '@/api/searchRank'
 import { siteAffinity } from '@/api/searchAffinity'
@@ -308,6 +309,8 @@ async function run(force = false, retry = 0) {
   noiseDowngraded.value = 0
   try {
     if (scope.value === 'current' && store.current) {
+      // 单源搜索也建树：失败时至少能看到"请求发了、后端回了什么码"
+      beginTrace('search', 'search')
       const r = await fetchSearch(store.current, k, 1)
       if (runId !== runSeq) return
       list.value = r.list || []
@@ -321,6 +324,7 @@ async function run(force = false, retry = 0) {
             : 1
       if (!list.value.length) error.value = '该站点没有找到结果'
       else maybeRevealResults()
+      endTrace(list.value.length > 0, list.value.length ? undefined : 'SEARCH_EMPTY')
     } else {
       /*
        * 聚合搜索走「启动任务 → 轮询快照」：
@@ -333,6 +337,8 @@ async function run(force = false, retry = 0) {
        * ★ 轮询周期 500ms 是实测定出来的：首批结果 0.3~1.0 秒就回来，
        *   3 秒轮询会错过"边出边看"的最佳时机；300ms 又多花一半请求量。
        */
+      // 聚合搜索的链路：后端会把每个源的 search.site span 追加到这条树上
+      beginTrace('search', 'search')
       const task = await startSearch(k, getPrefs().searchThreads, force)
       if (runId !== runSeq) return
       searchTaskId.value = task.taskId
@@ -363,6 +369,7 @@ async function run(force = false, retry = 0) {
           groups.value = rankGroups(groupsNow, k, await siteAffinity())
           lastError = snapshot.error || ''
           searchTaskId.value = ''
+          endTrace(!lastError, lastError ? 'SEARCH_FAIL' : undefined)
           break
         }
         await new Promise((r) => setTimeout(r, SEARCH_POLL_MS))
@@ -378,6 +385,7 @@ async function run(force = false, retry = 0) {
           pollFailures++
           if (pollFailures >= 5) {
             lastError = e?.message || String(e)
+            endTrace(false, 'SEARCH_POLL_FAIL')
             break
           }
         }
@@ -440,6 +448,8 @@ async function run(force = false, retry = 0) {
  * <p>为什么不只是前端停：后端还会继续打源站/占并发槽，用户下次搜索会变慢。
  */
 function stopSearch() {
+  // 用户主动停止：链路按"正常收尾"记，不能算失败
+  endTrace(true, undefined)
   const id = searchTaskId.value
   searchTaskId.value = ''
   searchStopped.value = true

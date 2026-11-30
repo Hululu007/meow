@@ -82,6 +82,9 @@ server/host/src/shared/core/Library.java
 server/host/src/shared/core/LibraryRoots.java
 server/host/src/shared/core/LogBuffer.java
 server/host/src/shared/core/MemoryExchange.java
+server/host/src/shared/core/MetricStore.java
+server/host/src/shared/core/Trace.java
+server/host/src/shared/core/TraceStore.java
 server/host/src/shared/core/PosterStore.java
 server/host/src/shared/core/Scrape.java
 server/host/src/shared/core/Transcode.java
@@ -100,6 +103,7 @@ server/host/src/shared/routes/LibraryRoutes.java
 server/host/src/shared/routes/LlmRelay.java
 server/host/src/shared/routes/LogRoutes.java
 server/host/src/shared/routes/StateRoutes.java
+server/host/src/shared/routes/TraceRoutes.java
 server/host/src/shared/sources/CmsSource.java
 server/host/src/shared/sources/DoubanSource.java
 server/host/src/shared/sources/NativeSource.java

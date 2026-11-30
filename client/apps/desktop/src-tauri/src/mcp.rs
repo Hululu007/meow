@@ -624,6 +624,26 @@ fn tool_defs() -> Vec<Value> {
             "本地缓存/离线下载概览（已缓存多少、占用、有无进行中任务）。只支持查询，不能开始下载。",
             json!({"type": "object", "properties": {}}),
         ),
+        meow_tool_def(
+            "meow_trace",
+            "查链路：一次用户动作的完整树（搜索→源→详情→线路→解析→拉流→起播），每段带耗时与失败码。用户问“刚才为什么失败/卡在哪一步/换了几次线”时用它。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "traceId": {"type": "string", "description": "链路 id；不填则列最近几条"},
+                    "scene": {"type": "string", "description": "play / search / detail 等"},
+                    "stage": {"type": "string", "description": "只看包含该阶段的链路，如 stream.frag"},
+                    "failedOnly": {"type": "string", "description": "传 1 只看失败"},
+                    "limit": {"type": "number", "description": "最多几条（默认 10）"},
+                    "detail": {"type": "string", "description": "summary / full"}
+                }
+            }),
+        ),
+        meow_tool_def(
+            "meow_doctor",
+            "体检：后端/请求池/内存/源健康/脚本运行时/转码/弹幕能力/日志/链路，一次给出每项 pass/fail。",
+            json!({"type": "object", "properties": {}}),
+        ),
     ]
 }
 
@@ -807,7 +827,8 @@ fn call_tool(name: &str, args: &Value, state: &Arc<McpState>) -> Result<String, 
         // 逐个 match 是刻意的——未知的 meow_* 名字会落到最后的兜底分支报错，
         // 而不是被一个 starts_with("meow_") 通配掉（那样打错工具名不会提示）。
         "meow_state" | "meow_logs" | "meow_diagnose" | "meow_search" | "meow_play"
-        | "meow_sources" | "meow_library" | "meow_live" | "meow_danmaku" | "meow_cache" => {
+        | "meow_sources" | "meow_library" | "meow_live" | "meow_danmaku" | "meow_cache"
+        | "meow_trace" | "meow_doctor" => {
             call_meow_tool(name, args, state)
         }
         _ => Err(format!("未知工具: {name}")),

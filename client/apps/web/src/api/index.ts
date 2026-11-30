@@ -13,6 +13,15 @@ import { isLoopbackUrl } from '@/utils/loopback'
 import { getPrefs } from '../stores/prefs'
 import { enabledProxyPrefixes } from './gitAccel'
 import { isDesktopShell, isIosShell, iosShellInfo, isTvShell } from '@/compat/shell'
+import {
+  activeTrace,
+  currentTraceId,
+  hostOf,
+  noteHttp,
+  setTraceSink,
+  spanStart,
+  type TraceRecord,
+} from '@/trace'
 
 export { isLoopbackUrl }
 
@@ -134,6 +143,36 @@ function readManualForDesktop(): string {
 function base(): string {
   return resolveBase()
 }
+
+/*
+ * 链路上报通道。
+ *
+ * 刻意不走 request()：那条路径会再记一个 http span、也会在失败时触发
+ * noteNetFailure，把"上报链路"本身变成新的故障源。这里用原生 fetch，
+ * 失败静默，keepalive 保证关窗前也能发出去。
+ */
+function uploadTrace(t: TraceRecord): void {
+  try {
+    const token =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('meow.authToken') : null
+    const body = JSON.stringify(t)
+    // 64KB 是后端 ingest 的硬上限；超了说明 meta 失控，宁可丢也不发坏包
+    if (body.length > 60_000) return
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (token) headers['X-Meow-Token'] = token
+    void fetch(`${base()}/api/trace/ingest`, {
+      method: 'POST',
+      headers,
+      body,
+      keepalive: true,
+    }).catch(() => {
+      /* 上报失败不影响业务 */
+    })
+  } catch {
+    /* 同上 */
+  }
+}
+setTraceSink(uploadTrace)
 
 /**
  * 桌面端后端地址是否已确定。
@@ -533,6 +572,16 @@ async function requestUncached<T>(
     const headers: Record<string, string> = {}
     if (body) headers['Content-Type'] = 'application/json'
     if (token) headers['X-Meow-Token'] = token
+    // 只有业务动作进行中才带链路头：健康检查/轮询不能把 trace 存储打满
+    const traceId = currentTraceId()
+    if (traceId) {
+      headers['X-Meow-Trace'] = traceId
+      // 场景/目标随请求带过去：成功链路不一定上报（10% 采样），
+      // 后端自建的 trace 也要有正确的 scene，而不是全叫 backend。
+      const at = activeTrace()
+      if (at?.scene) headers['X-Meow-Scene'] = at.scene
+      if (at?.goal) headers['X-Meow-Goal'] = at.goal
+    }
     const res = await fetch(base() + path, {
       method,
       headers: Object.keys(headers).length ? headers : undefined,
@@ -544,6 +593,7 @@ async function requestUncached<T>(
       ...(keepalive ? { keepalive: true } : {}),
     })
     gotResponse = true
+    noteHttp(method, path, res.status, Date.now() - startedAt, res.ok)
     if (!res.ok) {
       const text = await res.text().catch(() => '')
       // 后端异常时可能返回非 JSON（空响应 / HTML 错误页），
@@ -575,6 +625,14 @@ async function requestUncached<T>(
      */
     if (!gotResponse) {
       const name = (e as { name?: string })?.name || ''
+      noteHttp(
+        method,
+        path,
+        0,
+        Date.now() - startedAt,
+        false,
+        name === 'AbortError' ? 'TIMEOUT' : 'NET_FAIL',
+      )
       const why =
         name === 'AbortError'
           ? `timeout ${timeout}ms`
@@ -646,10 +704,18 @@ export async function fetchCategory(
 }
 
 export async function fetchDetail(site: string, id: string): Promise<DetailResult> {
-  return request<DetailResult>(`/api/${encodeURIComponent(site)}/detail`, {
-    method: 'POST',
-    body: { id },
-  })
+  const done = spanStart('detail', { site })
+  try {
+    const r = await request<DetailResult>(`/api/${encodeURIComponent(site)}/detail`, {
+      method: 'POST',
+      body: { id },
+    })
+    done(true)
+    return r
+  } catch (e) {
+    done(false, 'DETAIL_FAIL')
+    throw e
+  }
 }
 
 export async function fetchSearch(
@@ -688,10 +754,18 @@ export async function startSearch(
   threads?: number,
   refresh = false,
 ): Promise<{ taskId: string; total: number; done: boolean }> {
-  return request('/api/search', {
-    method: 'POST',
-    body: { wd, threads, async: true, refresh },
-  })
+  const done = spanStart('search.group')
+  try {
+    const r = await request<{ taskId: string; total: number; done: boolean }>('/api/search', {
+      method: 'POST',
+      body: { wd, threads, async: true, refresh },
+    })
+    done(true, undefined, { count: r.total || 0 })
+    return r
+  } catch (e) {
+    done(false, 'SEARCH_FAIL')
+    throw e
+  }
 }
 
 /** 搜索结果缓存统计（设置页展示用）。 */
@@ -796,10 +870,18 @@ export async function fetchPlay(
   flag: string,
   id: string,
 ): Promise<PlayResult> {
-  return request<PlayResult>(`/api/${encodeURIComponent(site)}/play`, {
-    method: 'POST',
-    body: { flag, id },
-  })
+  const done = spanStart('play.resolve', { site, line: flag })
+  try {
+    const r = await request<PlayResult>(`/api/${encodeURIComponent(site)}/play`, {
+      method: 'POST',
+      body: { flag, id },
+    })
+    done(true)
+    return r
+  } catch (e) {
+    done(false, 'PLAY_FAIL')
+    throw e
+  }
 }
 
 /**
@@ -920,12 +1002,16 @@ export async function fetchParse(
   flag = '',
   name = '',
 ): Promise<ParseResponse> {
+  const done = spanStart('parse', { line: flag })
   try {
-    return await request<ParseResponse>('/api/parse', {
+    const r = await request<ParseResponse>('/api/parse', {
       method: 'POST',
       body: { url, flag, name },
     })
+    done(!!r.ok, r.ok ? undefined : 'PARSE_FAIL', { host: hostOf(url) })
+    return r
   } catch (e: any) {
+    done(false, 'PARSE_FAIL')
     return { ok: false, msg: e?.message || '解析请求失败' }
   }
 }
@@ -1141,12 +1227,19 @@ export async function searchDanmaku(
   fixed: string[]
 }> {
   const q = new URLSearchParams({ name })
-  const r = await request<{
-    items: DanmakuCandidate[]
-    sources?: DanmakuSourceGroup[]
-    fixed?: string[]
-  }>(`/api/proxy/danmaku/search?${q.toString()}`)
-  return { items: r.items || [], sources: r.sources || [], fixed: r.fixed || [] }
+  const done = spanStart('danmaku.search')
+  try {
+    const r = await request<{
+      items: DanmakuCandidate[]
+      sources?: DanmakuSourceGroup[]
+      fixed?: string[]
+    }>(`/api/proxy/danmaku/search?${q.toString()}`)
+    done(true, undefined, { count: (r.items || []).length })
+    return { items: r.items || [], sources: r.sources || [], fixed: r.fixed || [] }
+  } catch (e) {
+    done(false, 'DANMAKU_SEARCH_FAIL')
+    throw e
+  }
 }
 
 /**

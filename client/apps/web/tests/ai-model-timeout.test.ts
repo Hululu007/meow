@@ -38,7 +38,8 @@ describe('内层 abort 必须比外层竞速宽松', () => {
   })
 
   it('chatWithTools 接受并转发 timeoutMs', () => {
-    expect(LLM).toMatch(/opts:\s*\{\s*timeoutMs\?:\s*number;\s*minTokens\?:\s*number\s*\}/)
+    // opts 可能还带 stream/onDelta（2026-11-30 流式），这里只锁两个必转字段的声明
+    expect(LLM).toMatch(/opts:\s*\{\s*timeoutMs\?:\s*number;[\s\S]*?minTokens\?:\s*number/)
     expect(LLM).toMatch(/timeoutMs:\s*opts\.timeoutMs/)
     expect(LLM).toMatch(/minTokens:\s*opts\.minTokens/)
   })

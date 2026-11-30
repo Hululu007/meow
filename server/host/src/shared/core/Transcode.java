@@ -2423,7 +2423,9 @@ public final class Transcode {
             }
             composeMerged(j.id);
             markDone(j.id);
-            j.state = "ready";
+            j.state = "ready";            j.state = "ready";
+            core.MetricStore.inc("transcode.job", true,
+                    j.startedAt > 0 ? System.currentTimeMillis() - j.startedAt : 0, null);
             j.phase = "ready";
             return;
         }
@@ -2503,6 +2505,8 @@ public final class Transcode {
      */
     private static void noteFail(Job j, String code, String msg) {
         try {
+            // 指标：转码失败率是"日志里一条没有"的重灾区，必须结构化留痕
+            core.MetricStore.inc("transcode.job", false, 0, code == null ? "TRANSCODE_FAIL" : code);
             String src = j == null ? "" : j.source;
             if (src != null && src.length() > 100) src = src.substring(0, 100) + "…";
             core.LogBuffer.error("transcode", "[" + (code == null ? "failed" : code) + "] "
