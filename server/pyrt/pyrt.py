@@ -478,12 +478,18 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, data, ctype="application/json; charset=utf-8"):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(data)
+        except (ConnectionResetError, BrokenPipeError, OSError):
+            # 探活只读首字节就断开（宿主自愈探针、curl -o /dev/null 都是这样），
+            # 写响应时对端已关闭是正常现象。不吞掉的话 socketserver 会把整段
+            # traceback 打进 py.log，真机排障时把真正的错误埋掉。
+            pass
 
     def _serve_proxy(self):
         """图片/流代理（vbox 同形：?do=py&key=<site>&type=img|video&u=<url>&r=<referer>）。
@@ -616,6 +622,137 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, text.encode("utf-8"))
 
 
+# ---------------------------------------------------------------------------
+# 运行期自愈（只有端内壳显式打开时才生效）
+#
+# 为什么需要：iOS 切后台会挂起进程，回前台后监听 socket 可能已被系统收走。
+# 原来的 `ThreadingHTTPServer(...).serve_forever()` 只有一次绑定：
+#   · fd 失效时 select 抛 OSError → serve 线程直接死，端口再也不会回来；
+#   · 或 accept 的 OSError 被 socketserver 内部吞掉 → 忙等，端口"在接受
+#     但永远不回包"。
+# 两种都没有重建路径，表现都是「后台放一会儿回来，.py 源全报 jsRuntime 错」。
+#
+# 做法（与宿主 ApiServer 的看门狗同构，判据同源）：
+#   1) 外层循环负责「起服务 → 挂了就关掉 → 重绑」，而不是一次绑定；
+#   2) 内部 supervisor 每 3s 三态自探：up 清零、busy 绝不动、连续 2 次 down
+#      才踢掉监听让外层重绑（≈6 秒恢复，与宿主 JVM 看门狗同量级）。
+# 「busy 不动」是硬约束：连得上但没响应说明源脚本在忙，重绑会掐掉在途请求
+# （宿主那边 2026-11-24 真机踩过同一个坑）。
+#
+# 默认关闭：PC 插件 / TV / Docker 上 serve() 抛错要让上层看见并重启，不能被
+# 这个循环吞掉；只有 iOS 壳 setenv("PYRT_SELF_HEAL","1") 才启用。
+# ---------------------------------------------------------------------------
+_HEAL_ENABLED = os.environ.get("PYRT_SELF_HEAL", "") not in ("", "0", "false", "False")
+_HEAL_INTERVAL = float(os.environ.get("PYRT_HEAL_INTERVAL", "3"))
+_HEAL_FAILS = int(os.environ.get("PYRT_HEAL_FAILS", "2"))
+
+
+def _probe_hosts(host):
+    """自探目标地址：通配绑定要收回环，否则连不上自己。"""
+    if host in ("", "0.0.0.0"):
+        return ["127.0.0.1"]
+    if host in ("::", "::0", "[::]"):
+        return ["::1", "127.0.0.1"]
+    return [host]
+
+
+def _probe_once(host, port, timeout):
+    """三态：1=有 HTTP 响应；0=连上了但没响应（忙）；-1=连不上（监听没了）。"""
+    import socket
+    try:
+        s = socket.create_connection((host, port), timeout=1.2)
+    except Exception:
+        return -1
+    try:
+        s.settimeout(timeout)
+        s.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        return 1 if s.recv(1) == b"H" else 0
+    except Exception:
+        # 连上了但读超时 = 忙，不是死（与 ApiServer.probeState 同判据）
+        return 0
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def _probe_bound(host, port, timeout=2.5):
+    best = -1
+    for h in _probe_hosts(host):
+        st = _probe_once(h, port, timeout)
+        if st > best:
+            best = st
+        if best == 1:
+            break
+    return best
+
+
+def _force_stop(server):
+    """把 serve_forever 从阻塞里踢出来。
+
+    shutdown() 是文档给的跨线程停法，但它会等到 serve_forever 退出；某些失效
+    状态下（select 不返回）只能靠关 fd 才能唤醒。两条都做，shutdown 放后台
+    线程，避免它卡住 supervisor 自己。
+    """
+    try:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+    except Exception:
+        pass
+    try:
+        server.server_close()
+    except Exception:
+        pass
+
+
+def _supervise(server, host, port, stop):
+    fails = 0
+    while not stop.is_set():
+        stop.wait(max(1.0, _HEAL_INTERVAL))
+        if stop.is_set():
+            break
+        st = _probe_bound(host, port)
+        if st >= 0:
+            if st == 0:
+                log("self-heal: busy (connected, no reply); leave listener alone")
+            fails = 0
+            continue
+        fails += 1
+        log("self-heal: probe down %d/%d" % (fails, _HEAL_FAILS))
+        if fails >= _HEAL_FAILS:
+            log("self-heal: listener dead; forcing rebind")
+            _force_stop(server)
+            return
+
+
+def _serve_with_supervisor():
+    """外层重建循环：serve_forever 返回或抛错都重建，直到进程结束。"""
+    attempt = 0
+    while True:
+        attempt += 1
+        server = None
+        stop = threading.Event()
+        try:
+            server = ThreadingHTTPServer((BIND, PORT), Handler)
+            # 在途请求不阻塞重绑：每个请求独立线程，长脚本不会卡住 accept
+            server.daemon_threads = True
+            threading.Thread(target=_supervise, args=(server, BIND, PORT, stop),
+                             daemon=True).start()
+            server.serve_forever(poll_interval=0.5)
+            log("serve_forever returned; rebinding (#%d)" % attempt)
+        except KeyboardInterrupt:
+            stop.set()
+            raise
+        except BaseException as e:
+            log("serve loop error: %s: %s" % (type(e).__name__, e))
+        finally:
+            stop.set()
+            if server is not None:
+                _force_stop(server)
+        # 绑定失败（端口被另一个活实例占着）时不要打爆日志
+        time.sleep(1.0 if attempt < 5 else 5.0)
+
+
 def serve(port=None, scripts_dir=None, drpy_upstream=None):
     """启动 HTTP 服务（阻塞）。
 
@@ -648,6 +785,9 @@ def serve(port=None, scripts_dir=None, drpy_upstream=None):
     _resolve_drpy(force=True)
     log("serve on %s:%d, scripts=%s, drpy=%s (js=%s)"
         % (BIND, PORT, PY_DIR, DRPY_UPSTREAM, _drpy_ok))
+    if _HEAL_ENABLED:
+        _serve_with_supervisor()
+        return
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
 
 

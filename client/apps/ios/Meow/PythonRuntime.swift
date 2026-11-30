@@ -25,9 +25,6 @@ enum PythonRuntime {
     private static let lock = NSLock()
     /** 后台启动被推迟时挂的回前台观察者（只挂一次） */
     private static var foregroundObserver: NSObjectProtocol?
-    /** 最近一次启动用的脚本/日志路径：看门狗重跑 pyrt 要用 */
-    private static var scriptPath = ""
-    private static var logPath = ""
     /** ensureRunning 节流（回前台 + 20s 定时器都会打它） */
     private static var lastEnsureAt: TimeInterval = 0
 
@@ -46,6 +43,22 @@ enum PythonRuntime {
             startIfPossible()
         }
         LaunchLog.write("[py] start deferred until foreground")
+    }
+
+    /// 解释器是否已经初始化过（RuntimeSupervisor 用它决定要不要探 19331）。
+    static func isStarted() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return started
+    }
+
+    /// 探活确认 pyrt 已经在正常应答：把 `policy.pyRuntime` 的 state 拉回 running。
+    ///
+    /// <p>为什么需要：自愈是 pyrt 内部完成的，它不会自己改 policy；如果启动期
+    /// 曾记成 `failed`（例如首启太慢），自愈成功后设置页会一直显示红字。
+    static func markHealthy() {
+        guard isStarted() else { return }
+        record("running", "")
     }
 
     /// 启动一次（幂等）。由 NodeBridge 在 drpy 起来后调用。
@@ -117,6 +130,18 @@ enum PythonRuntime {
         setenv("MEOW_PY_LOG", pyLogPath.path, 1)
         // 标记裁剪版运行时：pyrt 遇到 lxml/pyquery ImportError 时给出准确提示
         setenv("MEOW_PY_TRIM", "1", 1)
+        /*
+         * ★ 运行期自愈（2026-11-30）：iOS 挂起会收走监听 socket，而 pyrt 原来
+         * 只绑定一次 —— 回前台后 .py 源全部打一个死端口。打开这个开关后由
+         * pyrt 自己的 supervisor 做「三态自探 → 关掉旧监听 → 外层重绑」，
+         * 全程在解释器内部完成，不需要从 Swift/C 层再戳一次（那条路没有 GIL，
+         * 且旧 serve 线程活着时必然 EADDRINUSE）。
+         * 只有端内壳打开；PC/TV/Docker 保持原来的「抛错让上层重启」语义。
+         */
+        setenv("PYRT_SELF_HEAL", "1", 1)
+        /* 自探间隔与连续判死次数：3s × 2 ≈ 6 秒恢复，与 JVM 看门狗同量级。 */
+        setenv("PYRT_HEAL_INTERVAL", "3", 1)
+        setenv("PYRT_HEAL_FAILS", "2", 1)
 
         // 每次启动保留上一轮的回溯（追加写），但别无限长：超过 64KB 直接重开
         if let attrs = try? fm.attributesOfItem(atPath: pyLogPath.path),
@@ -124,8 +149,6 @@ enum PythonRuntime {
             try? fm.removeItem(at: pyLogPath)
         }
         record("starting", "")
-        scriptPath = script.path
-        Self.logPath = pyLogPath.path
         started = meow_py_start(script.path, pyLogPath.path) == 0
         LaunchLog.write("[py] start \(started ? "ok" : "failed") home=\(home.lastPathComponent)")
         if !started {
@@ -169,11 +192,18 @@ enum PythonRuntime {
         return false
     }
 
-    /// 回前台 / 20s 定时看门狗：有 `.py` 站点时保证 pyrt 活着。
+    /// 回前台 / 20s 定时看门狗：有 `.py` 站点且**还没起过**时补起一次。
     ///
-    /// <p>与 Node 的 `ensureServing` 对齐。iOS 挂起会回收监听 socket 与线程，
-    /// 原实现只在启动时拉起一次 —— 之后死了没有任何恢复路径，表现是
-    /// 「后台放一会儿回来，.py 源全报 jsRuntime 错」。
+    /// <p>★ 2026-11-30 起职责变化：挂起后的「监听被收走」由 **pyrt 自己的
+    /// supervisor** 负责重建（`PYRT_SELF_HEAL=1`，见 server/pyrt/pyrt.py 的
+    /// `_serve_with_supervisor`）。这里只负责「配置中途导入 .py 站点 → 解释器
+    /// 还没初始化」这一件事。
+    ///
+    /// <p>为什么删掉原来的「重跑 pyrt.py」：`meow_py_start` 会新开 pthread，
+    /// 而 `Py_Initialize` 对已初始化的解释器是 no-op —— 那条路径上的
+    /// `PyRun_FileExFlags` 没有持有 GIL（C 桥没有 PyGILState_Ensure），
+    /// 属于未定义行为；而且旧 serve 线程还活着时重绑必然 EADDRINUSE。
+    /// 重生应该发生在解释器内部，而不是从 C 层再戳一次。
     static func ensureRunning() {
         let now = Date().timeIntervalSince1970
         guard now - lastEnsureAt > 8 else { return }
@@ -182,38 +212,12 @@ enum PythonRuntime {
             guard hasPySites() else { return }
             lock.lock()
             let running = started
-            let sp = scriptPath
-            let lp = logPath
             lock.unlock()
-            if !running {
-                startIfPossible()
-                if waitHealthy(timeout: 12) {
-                    NodeBridge.writeJsRuntime(url: "http://127.0.0.1:\(port)")
-                }
-                return
-            }
-            if healthOK(timeout: 3) { return }
-            guard !sp.isEmpty, !lp.isEmpty else { return }
-            LaunchLog.write("[py] health dead after resume; rerun pyrt")
-            if meow_py_start(sp, lp) == 0, waitHealthy(timeout: 15) {
-                NodeBridge.writeJsRuntime(url: "http://127.0.0.1:\(port)")
-            }
+            // 已经在跑：自愈交给 pyrt 内部 supervisor；探活/指针由 RuntimeSupervisor 统一做
+            if running { return }
+            startIfPossible()
+            _ = waitHealthy(timeout: 12)
         }
-    }
-
-    /// 不写 policy 的轻量探活（看门狗用；避免每次前台探测都改 pyRuntime.at）。
-    private static func healthOK(timeout: TimeInterval) -> Bool {
-        guard let url = URL(string: "http://127.0.0.1:\(port)/health") else { return false }
-        var ok = false
-        var req = URLRequest(url: url)
-        req.timeoutInterval = timeout
-        let sem = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { _, resp, _ in
-            if let http = resp as? HTTPURLResponse { ok = http.statusCode == 200 }
-            sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + timeout + 1)
-        return ok
     }
 
     /// 当前配置里有没有 `.py` 站点（决定要不要启动/保活 CPython）。

@@ -233,3 +233,50 @@ CPython→WASM（[pyodide/pyodide](https://github.com/pyodide/pyodide)）理论�
 - **冲突面**：loader-probe 与 iOS 分支交叠 `client/apps/web/src/api/nativeBridge.ts`、`client/apps/web/src/views/SettingsView.vue`；
   iOS 侧新增文件（`PythonRuntime.swift`、`prepare-python-runtime.sh`、pyrt 薄壳）不与任何分支交叠。
 - **不碰**：`origin/updates`、`origin/fpk-updates`（CI 写的数据分支）、`private-main`、`feat/public-auth`（另开窗口）。
+
+---
+
+## 9. 挂起恢复：三运行时统一契约（2026-11-30）
+
+iOS 切后台 = 进程挂起，回前台后**监听 socket 可能已被系统收走**。JVM 早就有
+「探活 → 同端口重建监听」的看门狗；Node / CPython 原来没有，表现是「后台放一会儿
+回来，`.js` / `.py` 源全报 jsRuntime 错」。
+
+现在三者统一成同一套契约 —— **重生必须发生在运行时内部，壳只观测和修指针**：
+
+| 运行时 | 谁探测 | 谁重生 | 壳的职责 |
+|---|---|---|---|
+| JVM | Java daemon 线程每 5s 打 `/api/_hb`（`ApiServer.startHostKeeper`） | 同线程 `rebindListener()`（同端口重建） | `kickWatchdog()` + 修指针 |
+| CPython | pyrt 内 supervisor 每 3s 自探 `/health` | 同线程关掉旧监听，外层循环重建 `ThreadingHTTPServer` | 只在「解释器还没起」时启动 |
+| Node | `meow-entry.cjs` 的 `setInterval` 每 3s 探 `/health` | 同一事件循环 `close()` + `listen()` 重绑 | 只修指针 |
+
+三条硬规则（改任何一端都要守住）：
+
+1. **三态探活**：`1=有 HTTP 响应` / `0=连上了但没响应（忙）` / `-1=连不上`。
+   **`busy` 绝不当死** —— 按死处理会重绑并把在途请求掐掉（宿主 2026-11-24 真机踩过）。
+2. **连续 N 次 down 才动手**：JVM 1.2s 复核一次；pyrt / node 都是 3s × 2 ≈ 6 秒。
+   一次连接失败不触发（避免瞬断误伤）。
+3. **壳不重入运行时**：`node_start` 一进程只能一次（二次调用带走 App）；
+   `meow_py_start` 二次调用没有 GIL（C 桥没有 `PyGILState_Ensure`）且旧监听活着时
+   必然 EADDRINUSE。所以壳只做观测，不在外面重启。
+
+两个指针**只有一个写者**（`RuntimeSupervisor.swift`，15s + 回前台）：
+
+| 指针 | 含义 | 写规则 |
+|---|---|---|
+| `policy.json` 的 `jsRuntime` | 宿主把 `.js`/`.py` 请求发给谁 | pyrt 通 → 19331；否则 drpy 通 → 19330；都不通保持原值（不翻动用户自定义地址） |
+| `gateway/danmaku-host.txt` | 端内弹幕聚合地址 | node `/health` 通 → 写；不通 → 删（宿主回退内置弹幕源；上次进程留下的旧文件也要删） |
+
+开关：`PYRT_SELF_HEAL=1`（只有 iOS 壳设；PC/TV/Docker 保持「抛错让上层重启」的语义）。
+node 侧间隔/次数可用 `MEOW_NODE_HEAL_MS` / `MEOW_NODE_HEAL_FAILS` 覆盖（测试用）。
+
+回归（不依赖真机）：
+
+```bash
+python -m unittest discover -s server/pyrt/tests -v          # pyrt：down 重绑 / fd 丢失重绑 / busy 不动
+python client/apps/ios/scripts/test-node-entry-heal.py       # 从 Swift 源码抽 JS，实测 close → rebind
+```
+
+真机验收：后台 30 秒 / 5 分钟两档回来，`Documents/launch.log` 应出现
+`[rt] jvm=up py=up drpy=up danmu=up`，且 `[api] runtime/status?probe=1`
+的 `jsRuntimeBreaker` 为 `closed`、`pyRuntimeAddr` 指回 19331/19330。

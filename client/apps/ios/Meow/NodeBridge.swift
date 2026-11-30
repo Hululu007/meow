@@ -15,6 +15,8 @@ import Foundation
 enum NodeBridge {
     /// 固定端口：TV 的 manifest 默认 9321，这里挪到 19321 避免与 PC 插件/别的壳撞。
     private static let port = 19321
+    /// 弹幕端口（RuntimeSupervisor 探活用；仍是同一个值，只是不再私有）
+    static var danmuPort: Int { port }
 
     private static let lock = NSLock()
     private static var started = false
@@ -30,6 +32,13 @@ enum NodeBridge {
     /// JS 源运行时（drpy）端口。与弹幕端口分开：宿主用 `GET {jsRuntime}/health`
     /// 探活（见 ApiServer 的 scriptRuntimeUsable），不能和弹幕的根路径混用。
     static let drpyPort = 19330
+
+    /// node 是否已经尝试启动过（RuntimeSupervisor 用它决定要不要探 19321/19330）。
+    static func isStarted() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return started
+    }
 
     /// 在后台起 node；只生效一次。
     static func startIfPossible() {
@@ -190,6 +199,152 @@ enum NodeBridge {
         if (typeof process.reallyExit === 'function') {
           process.reallyExit = (code) => { LOG('blocked reallyExit(' + code + ')'); };
         }
+
+        /*
+         * ── 运行期自愈（2026-11-30）──────────────────────────────────────────
+         * iOS 挂起会收走监听 socket，而 node 进程里既没有"重新 listen"的业务
+         * 代码，Swift 侧也没有任何入口能进来执行 JS（node_start 一进程只能一次）。
+         * 唯一可行的位置就是这里：在同一事件循环里登记每个 http.Server，
+         * 每 3s 三态自探，连续 2 次 down 才 close + listen 重绑（≈6 秒恢复）。
+         *
+         * 判据与宿主 ApiServer.probeState 同源：
+         *   1 = 收到 HTTP 响应（up）      → 清零
+         *   0 = 连上了但没响应（busy）    → 绝不动（重绑会掐掉在途请求）
+         *  -1 = 连不上（监听没了）        → 计数，满 HEAL_FAILS 次重绑
+         *
+         * 不改上游载荷：hook createServer/listen 拿到实例与原始参数即可。
+         */
+        const http = require('http');
+        const net = require('net');
+        const servers = [];
+        let suppressHook = false;
+        // 默认 3s × 2 次（约 6 秒恢复，与 JVM 看门狗同量级）；
+        // 测试用 env 压到毫秒级（真机上不要设）
+        const HEAL_MS = Number(process.env.MEOW_NODE_HEAL_MS || 3000);
+        const HEAL_FAILS = Number(process.env.MEOW_NODE_HEAL_FAILS || 2);
+        try {
+          const origCreate = http.createServer;
+          http.createServer = function () {
+            const srv = origCreate.apply(http, arguments);
+            if (!suppressHook) {
+              servers.push({ server: srv, handler: arguments[0] || null, args: null, fails: 0, healing: false });
+            }
+            return srv;
+          };
+          const origListen = http.Server.prototype.listen;
+          http.Server.prototype.listen = function () {
+            for (let i = 0; i < servers.length; i++) {
+              if (servers[i].server === this) servers[i].args = Array.prototype.slice.call(arguments);
+            }
+            return origListen.apply(this, arguments);
+          };
+          LOG('listen hooks installed');
+        } catch (e) {
+          LOG('listen hooks failed', e);
+        }
+
+        function portOf(rec) {
+          try {
+            const a = rec.server.address();
+            if (a && typeof a === 'object' && a.port) return a.port;
+          } catch (_) {}
+          const args = rec.args || [];
+          for (let i = 0; i < args.length; i++) {
+            const x = args[i];
+            if (typeof x === 'number') return x;
+            if (x && typeof x === 'object' && typeof x.port === 'number') return x.port;
+          }
+          return 0;
+        }
+
+        // 裸 TCP 探活：拿到首字节 'H' 才算 up。读超时算 busy，连接失败算 down。
+        function probe(port) {
+          return new Promise((resolve) => {
+            let done = false;
+            let sock = null;
+            const fin = (v) => { if (done) return; done = true; try { if (sock) sock.destroy(); } catch (_) {} resolve(v); };
+            try { sock = net.connect({ host: '127.0.0.1', port: port }); } catch (e) { return resolve(-1); }
+            sock.setTimeout(2500);
+            sock.on('connect', () => {
+              try { sock.write('GET /health HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n'); }
+              catch (e) { fin(-1); }
+            });
+            sock.on('data', (b) => fin(b && b[0] === 72 ? 1 : 0));
+            sock.on('end', () => fin(0));
+            sock.on('timeout', () => fin(0));
+            sock.on('error', () => fin(-1));
+          });
+        }
+
+        function doListen(srv, args) {
+          return new Promise((resolve, reject) => {
+            const onErr = (e) => reject(e);
+            srv.once('error', onErr);
+            try {
+              srv.listen.apply(srv, args.concat([function () { srv.removeListener('error', onErr); resolve(); }]));
+            } catch (e) {
+              srv.removeListener('error', onErr);
+              reject(e);
+            }
+          });
+        }
+
+        async function heal(rec) {
+          if (rec.healing) return;
+          rec.healing = true;
+          const port = portOf(rec);
+          LOG('heal start ' + port);
+          // 先关旧监听；close 在 fd 已失效时可能不回调，2s 兜底
+          await new Promise((res) => {
+            let done = false;
+            const fin = () => { if (done) return; done = true; res(); };
+            try { rec.server.close(fin); } catch (e) { fin(); }
+            setTimeout(fin, 2000);
+          });
+          const args = (rec.args || []).filter((x) => typeof x !== 'function');
+          try {
+            await doListen(rec.server, args);
+            LOG('rebound ' + port);
+            rec.fails = 0; rec.healing = false; rec.cooldownUntil = 0;
+            return;
+          } catch (e) {
+            LOG('reuse failed ' + port + ' (' + (e && e.code) + '); fresh server');
+          }
+          try {
+            // 旧 handle 还挂着时，同端口 listen 会 EADDRINUSE；先强关它
+            try { if (rec.server._handle) { rec.server._handle.close(); rec.server._handle = null; } } catch (_) {}
+            const h = rec.handler || function (req, res) { res.statusCode = 503; res.end('meow: rebinding'); };
+            suppressHook = true;
+            let fresh;
+            try { fresh = http.createServer(h); } finally { suppressHook = false; }
+            rec.server = fresh;   // 同一记录改挂新实例，supervisor 继续盯这个端口
+            await doListen(fresh, args);
+            LOG('rebound ' + port + ' (fresh)');
+            rec.fails = 0;
+          } catch (e2) {
+            // 两条路都失败（端口被别的进程占着等）：退避 15s 再试，别每 3s 刷日志
+            LOG('rebind failed ' + port, e2);
+            rec.cooldownUntil = Date.now() + 15000;
+          }
+          rec.healing = false;
+        }
+
+        setInterval(() => {
+          for (let i = 0; i < servers.length; i++) {
+            const rec = servers[i];
+            if (rec.healing) continue;
+            if (rec.cooldownUntil && Date.now() < rec.cooldownUntil) continue;
+            const port = portOf(rec);
+            if (!port) continue;
+            probe(port).then((st) => {
+              if (st >= 0) { rec.fails = 0; return; }
+              rec.fails = (rec.fails || 0) + 1;
+              LOG('probe ' + port + ' down ' + rec.fails + '/' + HEAL_FAILS);
+              if (rec.fails >= HEAL_FAILS) { rec.fails = 0; heal(rec); }
+            }).catch(() => {});
+          }
+        }, HEAL_MS);
+
         (async () => {
           try {
             const m = await import('node-fetch');
@@ -437,30 +592,39 @@ enum NodeBridge {
     }
 
     /**
-     回前台哨兵（2026-11-25 日志 A2）。
+     写/摘弹幕指针（`gateway/danmaku-host.txt`），幂等。
 
-     <p>iOS 挂起会回收监听 socket：进程还在、端口没了，宿主每次弹幕请求都打
-     一个死端口（`Connection refused`，还会把本机 host 打进失败冷却）。
+     <p>宿主每次弹幕请求都重读这个文件，所以「摘掉」= 立刻回退内置弹幕源。
+     这个函数只反映**真实探活结果**（由 RuntimeSupervisor 统一探测后调用），
+     不做自己的 HTTP 探测；重复调用不会重复写盘。
 
-     <p>处置：探活失败就**摘掉 danmaku-host.txt**，让 ApiServer 回退内置弹幕源；
-     探活成功则补写（文件可能被清过）。**不在进程内重启 node** ——
-     nodejs-mobile 的 `node_start` 只支持调用一次，二次调用会把 App 一起带走；
-     下次冷启动自然恢复。
+     <p>★ 仍然不在进程内重启 node：nodejs-mobile 的 `node_start` 一进程只能
+     一次，二次调用会把 App 一起带走。监听被系统收走后由 `meow-entry.cjs` 里
+     的 supervisor 在同一事件循环内 close+listen 重绑（2026-11-30）。
      */
-    static func ensureServing() {
-        DispatchQueue.global(qos: .utility).async {
-            lock.lock()
-            let wasStarted = started
-            lock.unlock()
+    static func setDanmakuAvailable(_ on: Bool) {
+        lock.lock()
+        let wasStarted = started
+        lock.unlock()
+
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let pointer = docs.appendingPathComponent("gateway/danmaku-host.txt")
+        if on {
+            // 只在 node 真的起过时写；没起过就写等于给宿主一个死端口
             guard wasStarted else { return }
-            if httpAlive("http://127.0.0.1:\(port)/") {
-                writeHostFile()
-                return
-            }
-            LaunchLog.write("[node] service dead after resume; drop danmaku host (built-in fallback)")
-            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            try? FileManager.default.removeItem(
-                at: docs.appendingPathComponent("gateway/danmaku-host.txt"))
+            // 已经写过就不重复写（每轮 15s 探活都会调到这里）
+            if FileManager.default.fileExists(atPath: pointer.path) { return }
+            writeHostFile()
+            return
+        }
+        /*
+         * 关：**即使 node 从没起过也要执行**。`danmaku-host.txt` 是持久文件，
+         * 上次进程留下的指针指向本进程根本不存在的端口 —— 宿主会每个弹幕请求
+         * 都打它（每次 8 秒超时）。文件不存在时 removeItem 就是 no-op。
+         */
+        if FileManager.default.fileExists(atPath: pointer.path) {
+            try? FileManager.default.removeItem(at: pointer)
+            LaunchLog.write("[node] danmaku host dropped (built-in fallback)")
         }
     }
 
