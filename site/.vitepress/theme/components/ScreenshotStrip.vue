@@ -10,23 +10,24 @@ import { withBase } from 'vitepress'
  * 悬停暂停自动轮播，离开继续。
  */
 const shots = [
-  { src: '/screenshots/player-danmaku.png', cap: '播放页 · 弹幕与选集' },
-  { src: '/screenshots/tv.png', cap: 'TV 首页 · 遥控器焦点' },
-  { src: '/screenshots/android-phone.png', cap: '安卓手机 · 竖屏' },
-  { src: '/screenshots/live-panel.png', cap: '直播 · 频道面板' },
-  { src: '/screenshots/library-empty.png', cap: '片库 · 本地目录' },
-  { src: '/screenshots/settings-source.png', cap: '设置 · 源与配置' },
-  { src: '/screenshots/ai-panel.png', cap: 'AI 助手 · 本地判断' },
+  { src: '/screenshots/preview-1.jpg', cap: '首页 · 继续观看与分类' },
+  { src: '/screenshots/preview-2.jpg', cap: '搜索 · 多源结果' },
+  { src: '/screenshots/preview-3.jpg', cap: '详情 · 播放源与剧集' },
+  { src: '/screenshots/preview-4.jpg', cap: '播放 · 弹幕与选集' },
+  { src: '/screenshots/preview-5.jpg', cap: '设置 · 连接与插件' },
 ]
 
 const index = ref(0)
 const paused = ref(false)
 let timer = 0
+let mounted = false
 
 const current = computed(() => shots[index.value])
 
 function go(i: number) {
   index.value = (i + shots.length) % shots.length
+  // 手动切换后重置自动轮播计时，否则计时器和点击叠加会"跳两格"
+  if (mounted) startAuto()
 }
 
 function next() {
@@ -64,6 +65,7 @@ function stopAuto() {
 }
 
 onMounted(() => {
+  mounted = true
   startAuto()
   window.addEventListener('keydown', onKey)
 })
