@@ -9,6 +9,7 @@ import { dailySeries, fmtDuration, overview, summary } from '@/stores/watchStats
 import type { StatsOverview } from '@/stores/watchStats'
 import WatchStatsPanel from '@/components/common/WatchStatsPanel.vue'
 import { registerTvMenuHandler } from '@/stores/tvMenu'
+import { useSiteName } from '@/composables/useSiteName'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { confirmDialog } from '@/composables/useConfirm'
 import { isScoreRemarks } from '@/utils/remarks'
@@ -35,6 +36,8 @@ const items = ref<HistoryItem[]>(listHistory())
  * 大厂（B站/爱奇艺）历史页都有来源筛选。选项从当前历史聚合，不写死。
  */
 const siteFilter = ref<string>('')
+/** 站点 key → 展示名：老记录落盘时 siteName 存的是 key，显示时按站点表纠正 */
+const siteNameOf = useSiteName()
 
 const siteOptions = computed(() => {
   const m = new Map<string, { key: string; name: string; count: number }>()
@@ -43,7 +46,7 @@ const siteOptions = computed(() => {
     if (!k) continue
     const cur = m.get(k)
     if (cur) cur.count++
-    else m.set(k, { key: k, name: String(it.siteName || it.site || ''), count: 1 })
+    else m.set(k, { key: k, name: siteNameOf(k, it.siteName), count: 1 })
   }
   return [...m.values()].sort((a, b) => b.count - a.count)
 })
@@ -186,7 +189,7 @@ function siteBreakdown(): Array<{ name: string; seconds: number }> {
     const pos = Number(it.pos) || 0
     // 看到哪儿了；dur 未知时按一半估
     const ratio = dur > 0 ? Math.min(1, Math.max(0.05, pos / dur)) : 0.5
-    const name = it.siteName || it.site || '未知'
+    const name = siteNameOf(it.site, it.siteName || '未知')
     weight.set(name, (weight.get(name) || 0) + ratio)
   }
   const sum = [...weight.values()].reduce((a, b) => a + b, 0)
@@ -661,7 +664,7 @@ onBeforeUnmount(() => {
         </p>
         <!-- 日期已经在分组标题里了，这里只留时间，避免同一行重复说两遍日期 -->
         <p class="mt-0.5 truncate text-[11px] text-ink-3 max-sm:text-[10px]">
-          {{ it.siteName }} · {{ fmtTime(it.at) }}
+          {{ siteNameOf(it.site, it.siteName) }} · {{ fmtTime(it.at) }}
         </p>
       </li>
         </ul>

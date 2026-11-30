@@ -22,6 +22,8 @@ import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
+import MeTabs from '@/components/common/MeTabs.vue'
+import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import {
   cachePoster,
   clearMetaMirror,
@@ -87,6 +89,20 @@ const crumb = computed(() => {
   const names = trail.value.map((t) => t.name)
   if (names.length <= 2) return names
   return ['…', names[names.length - 2], names[names.length - 1]]
+})
+
+/*
+ * 页签与左右滑（2026-11-30，与「我的」共用一条 MeTabs）。
+ *
+ * 右滑 = 回「我的收藏」（顺序：历史 → 收藏 → 片库）。只在顶层目录生效：
+ * 已经进了深两层目录时，右滑更可能是想退一级，直接切页签会让人找不回路径。
+ */
+const rootEl = ref<HTMLElement | null>(null)
+useSwipeTabs(rootEl, {
+  onPrev: () => {
+    if (trail.value.length > 1) return
+    void router.replace({ name: 'me', query: { tab: 'favorites' } })
+  },
 })
 const dirs = ref<LibraryEntry[]>([])
 const groups = ref<TitleGroup[]>([])
@@ -1172,7 +1188,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-[1400px] px-4 py-5 max-sm:px-3 max-sm:py-4">
+  <div ref="rootEl" class="mx-auto w-full max-w-[1400px] px-4 py-5 max-sm:px-3 max-sm:py-4">
+
+    <!-- 顶部三页签（历史 / 收藏 / 片库）：与「我的」同一条，滑动/点击都能切 -->
+    <MeTabs active="library" />
 
     <!-- 页签：片库 / 缓存。两个都是"我本地有什么片子"，但量级差很多
          （缓存可能只有几集，片库可能上万文件），叠在一页会让后者永远在屏幕外 -->

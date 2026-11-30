@@ -1252,6 +1252,13 @@ export interface FavoriteItem {
   vod_remarks?: string
   flag?: string
   at: number
+  /**
+   * 收藏那一刻的站点展示名。
+   *
+   * <p>**只作兜底**：老数据常常是空串或已经等于 site key（写入时站点表还没加载），
+   * 显示一律走 `useSiteName()` 按当前站点表纠正 —— 所以它是可选的。
+   */
+  siteName?: string
 }
 
 /**

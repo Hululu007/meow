@@ -137,14 +137,15 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   const header = read('components/layout/AppHeader.vue')
   const tokens = readFileSync(TOKENS, 'utf8')
 
-  it('五个一级入口：首页 / 直播 / AI / 片库 / 我的（2026-11-30 方案 A）', () => {
-    // 设置下沉到「我的」页签：低频工具页不该占一级，片库是核心能力提到一级
+  it('五个一级入口：首页 / 直播 / AI / 设置 / 我的（2026-11-30 方案 B）', () => {
+    // 用户二次裁定：片库是内容、收进「我的」页签（历史/收藏/片库，可横滑）；
+    // 设置是工具，回到一级入口。底栏放片库会和「我的」里的片库页签撞名。
     expect(tab).toContain('to="/"')
     expect(tab).toContain('to="/live"')
     expect(tab).toContain('to="/ai"')
-    expect(tab).toContain('to="/library"')
+    expect(tab).toContain('to="/settings"')
     expect(tab).toContain('to="/me"')
-    expect(tab).not.toContain('to="/settings"')
+    expect(tab).not.toContain('to="/library"')
     expect(tab).toContain('@media (max-width: 639px)')
     // 透明玻璃风：薄纱 token 底 + 背景模糊（底色走 token，不用 color-mix）
     expect(tab).toContain('backdrop-filter: blur(')
@@ -180,19 +181,22 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     expect(tokens).toMatch(/\.ai-fab \{\s*display: none;/)
   })
 
-  it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-11-30 方案 A）', () => {
+  it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-11-30 方案 B）', () => {
     // 菜单只给 640–767（那段没有底部标签栏）；<640 撤掉，不留重复入口
     expect(header).toContain('relative md:hidden max-sm:hidden" data-more-menu')
-    // 2026-11-30：片库提到一级（底栏第 4 项），设置下沉到「我的」页签
+    // 2026-11-30 方案 B：设置回到底栏，片库进「我的」页签（历史/收藏/片库）
     const me = read('views/MeView.vue')
     expect(me).toContain('<MeTabs')
     const meTabs = read('components/common/MeTabs.vue')
-    expect(meTabs).toContain("router.push({ name: 'settings' })")
-    expect(meTabs).toContain('设置')
-    // 片库是一级入口，页头上不再挂「我的」页签
+    expect(meTabs).toContain("router.replace({ name: 'library' })")
+    expect(meTabs).toContain('片库')
+    expect(meTabs).not.toContain("name: 'settings'")
+    // 片库页挂同一条页签（active=library），横滑/点击都能回历史/收藏
     const library = read('views/LibraryView.vue')
-    expect(library).not.toContain('<MeTabs')
-    expect(tab).toContain("const libActive = computed(() => String(route.name) === 'library')")
+    expect(library).toContain('<MeTabs active="library" />')
+    expect(tab).toContain("const setActive = computed(() => String(route.name) === 'settings')")
+    // 我的高亮包含片库（它是我的页签之一，底栏仍要亮「我的」）
+    expect(tab).toContain("['me', 'history', 'favorites', 'library']")
     })
 })
 

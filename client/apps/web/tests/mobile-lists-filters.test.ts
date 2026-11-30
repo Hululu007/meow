@@ -112,7 +112,10 @@ describe('片库页：面包屑折叠', () => {
     expect(view).toContain("'…'")
   })
 
-  it('片库不再挂 MeTabs（底栏方案 A：设置沉到「我的」）', () => {
-    expect(view).not.toContain('MeTabs')
+  it('片库挂同一条 MeTabs（方案 B：片库是「我的」页签之一）并支持右滑回收藏', () => {
+    expect(view).toContain('<MeTabs active="library" />')
+    expect(view).toContain('useSwipeTabs(rootEl')
+    // 只在顶层目录右滑切页签，深层留给用户先退目录
+    expect(view).toContain('if (trail.value.length > 1) return')
   })
 })

@@ -2,23 +2,24 @@
 import { useRouter } from 'vue-router'
 
 /**
- * 「我的」三页签：观看历史 / 我的收藏 / 设置。
+ * 「我的」三页签：观看历史 / 我的收藏 / 片库。
  *
- * <p>★ 2026-11-30 改为「设置」：底栏方案 A —— 设置是低频工具页，
- * 不该占一级入口；片库是核心功能，提到一级。于是「我的」承接设置，
- * 片库页则不再需要这条页签（它本身就是一级）。
+ * <p>★ 2026-11-30 二次调整（用户口径）：底栏第 4 项从「片库」改回「设置」
+ * —— 片库是内容、放在「我的」里更顺；设置是工具，回到一级入口。
+ * 于是页签第三段从「设置」换成「片库」。
  *
- * <p><b>为什么是共用组件</b>：/me（MeView）和 /library（LibraryView，从片库
- * 页签进来后）都要显示同一条 —— 否则从「我的」点进片库后页签栏整个消失，
- * 想回历史/收藏得多点一次底栏（2026-11-12 用户反馈「片库页上方看不见
- * 页签胶囊组」）。
+ * <p><b>为什么是共用组件</b>：/me（MeView）和 /library（LibraryView）都要
+ * 显示同一条 —— 三个分区在哪都可见，点击/横滑切换后的状态跟着 URL 走。
  *
- * <p><b>导航语义</b>：历史 ↔ 收藏之间 `router.replace`（同页分区切换，
- * 不压返回栈，理由见 MeView 顶部注释）；片库是独立路由，`push` 进去。
- * 组件自身不持有状态：active 由调用方给（MeView 传自己的分区，
- * LibraryView 恒传 'library'），切换后的状态跟着 URL 走。
+ * <p><b>导航语义</b>：三段都是同层切换，一律 `router.replace`。
+ * 历史 ↔ 收藏是同一个路由的 query；片库是独立路由（它的目录层级要写进 URL，
+ * 内嵌会把 `?tab=` 抹掉，见 MeView 顶部注释）。用 replace 不压返回栈，
+ * 左右滑几次也不会让返回键要按很多下。
+ *
+ * <p>组件不持有状态：active 由调用方给（MeView 传自己的分区，
+ * LibraryView 恒传 'library'）。
  */
-const props = defineProps<{ active: 'history' | 'favorites' | 'settings' }>()
+const props = defineProps<{ active: 'history' | 'favorites' | 'library' }>()
 const router = useRouter()
 </script>
 
@@ -55,16 +56,16 @@ const router = useRouter()
     <button
       type="button"
       role="tab"
-      :aria-selected="props.active === 'settings'"
+      :aria-selected="props.active === 'library'"
       class="flex-1 rounded-full py-2.5 text-sm transition"
       :class="
-        props.active === 'settings'
+        props.active === 'library'
           ? 'bg-accent font-medium text-on-accent'
           : 'text-ink-2 hover:bg-card-hover hover:text-ink'
       "
-      @click="router.push({ name: 'settings' })"
+      @click="router.replace({ name: 'library' })"
     >
-      设置
+      片库
     </button>
   </div>
 </template>

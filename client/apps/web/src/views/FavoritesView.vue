@@ -27,6 +27,7 @@ import {
   updateDelta,
 } from '@/stores/favUpdates'
 import { useReturnRestore } from '@/composables/useReturnRestore'
+import { useSiteName } from '@/composables/useSiteName'
 
 /** `embedded`：被「我的」页当成一个分区渲染（2026-11-12），见 HistoryView 同名字段 */
 const props = defineProps<{ embedded?: boolean }>()
@@ -36,6 +37,8 @@ useReturnRestore(props.embedded ? 'me-favorites' : 'favorites')
 
 const router = useRouter()
 const items = ref<FavoriteItem[]>(listFavorites())
+/** 站点 key → 展示名：收藏里存的是操作那刻的 siteName，老数据可能退化成 key */
+const siteNameOf = useSiteName()
 
 /**
  * 排序 + 批量管理（2026-11-30，竖屏 #B）。
@@ -555,7 +558,7 @@ onBeforeUnmount(() => {
         </div>
         <p class="poster-title mt-2 truncate text-ink">{{ it.vod_name }}</p>
         <p class="mt-0.5 truncate text-[11px] text-ink-3">
-          {{ it.site }}<template v-if="it.at"> · {{ fmtAgo(it.at) }}</template>
+          {{ siteNameOf(it.site, it.siteName) }}<template v-if="it.at"> · {{ fmtAgo(it.at) }}</template>
         </p>
       </li>
     </ul>
