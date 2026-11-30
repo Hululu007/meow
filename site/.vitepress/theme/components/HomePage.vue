@@ -40,39 +40,39 @@ const license = withBase('/reference/license.html')
       </div>
     </div>
 
-    <section class="mw-section">
+    <section class="mw-section mw-section-shots">
       <header class="mw-section-head">
-        <div class="mw-sec-meta"><span class="mw-sec-index">01</span><span class="mw-eyebrow">CAPABILITIES</span></div>
+        <div class="mw-sec-meta"><span class="mw-sec-index">01</span><span class="mw-eyebrow">SCREENS</span></div>
+        <h2>实际界面长这样</h2>
+        <p>电视遥控器、手机竖屏、桌面浏览器，同一套内容在不同外壳里的真实截图。</p>
+      </header>
+      <RevealOnScroll>
+        <ScreenshotStrip />
+      </RevealOnScroll>
+    </section>
+
+    <section class="mw-section mw-section-alt">
+      <header class="mw-section-head">
+        <div class="mw-sec-meta"><span class="mw-sec-index">02</span><span class="mw-eyebrow">CAPABILITIES</span></div>
         <h2>一个后端，把四端该做的事都做了</h2>
         <p>
           搜索、详情、播放地址解析、弹幕聚合、代理与转码都收敛在同一套宿主里。
           客户端只负责呈现与交互。
         </p>
       </header>
-      <RevealOnScroll>
+      <RevealOnScroll :delay="60">
         <FeatureGrid />
       </RevealOnScroll>
     </section>
 
-    <section class="mw-section mw-section-alt">
+    <section class="mw-section">
       <header class="mw-section-head">
-        <div class="mw-sec-meta"><span class="mw-sec-index">02</span><span class="mw-eyebrow">PLATFORMS</span></div>
+        <div class="mw-sec-meta"><span class="mw-sec-index">03</span><span class="mw-eyebrow">PLATFORMS</span></div>
         <h2>四种形态，按你的设备选</h2>
         <p>同一份配置语义，不同的加载器与外壳。也可以只跑后端，把电视和手机当播放器。</p>
       </header>
       <RevealOnScroll :delay="80">
         <PlatformCards />
-      </RevealOnScroll>
-    </section>
-
-    <section class="mw-section mw-section-shots">
-      <header class="mw-section-head">
-        <div class="mw-sec-meta"><span class="mw-sec-index">03</span><span class="mw-eyebrow">SCREENS</span></div>
-        <h2>实际界面长这样</h2>
-        <p>电视遥控器、手机竖屏、桌面浏览器，同一套内容在不同外壳里的真实截图。</p>
-      </header>
-      <RevealOnScroll :delay="60">
-        <ScreenshotStrip />
       </RevealOnScroll>
     </section>
 

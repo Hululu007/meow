@@ -55,10 +55,11 @@ function onTouchEnd(e: TouchEvent) {
 
 function startAuto() {
   stopAuto()
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  // 不按 prefers-reduced-motion 停自动轮播：系统开了「减少动画」时整块轮播
+  // 会变成静态图（实测用户环境如此）。首页主视觉要求始终自动切换。
   timer = window.setInterval(() => {
     if (!paused.value) next()
-  }, 5200)
+  }, 4800)
 }
 function stopAuto() {
   clearInterval(timer)
