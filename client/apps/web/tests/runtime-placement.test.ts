@@ -22,6 +22,9 @@ const tvnav = read(join(ROOT, 'client', 'apps', 'tv', 'app', 'src', 'main', 'ass
 const tokens = read(join(WEB, 'src', 'styles', 'tokens.css'))
 const ci = read(join(ROOT, '.github', 'workflows', '_ios.yml'))
 const pyRuntime = read(join(ROOT, 'client', 'apps', 'ios', 'Meow', 'PythonRuntime.swift'))
+// 2026-11-30 rt-heal：探活/指针归 RuntimeSupervisor，自愈搬进 pyrt 解释器内部
+const supervisor = read(join(ROOT, 'client', 'apps', 'ios', 'Meow', 'RuntimeSupervisor.swift'))
+const pyrtPy = read(join(ROOT, 'server', 'pyrt', 'pyrt.py'))
 const cBridge = read(join(ROOT, 'client', 'apps', 'ios', 'Meow', 'MeowPython.c'))
 const bootstrap = read(join(ROOT, 'client', 'apps', 'ios', 'Meow', 'Bootstrap.swift'))
 const memC = read(join(ROOT, 'client', 'apps', 'ios', 'Meow', 'MeowMemory.c'))
@@ -193,14 +196,21 @@ describe('设置页落点与横向溢出', () => {
   })
 
   it('pyrt 看门狗 + 按需启动（对齐 node ensureServing）', () => {
-    // 回前台/20s 定时器：探活失败就在已初始化的解释器里重跑 pyrt
+    // 回前台/20s 定时器：有 .py 站点但解释器还没初始化时补起
+    // （已在跑就交给 pyrt 内部 supervisor，不在 C 层重跑 pyrt.py）
     expect(pyRuntime).toContain('static func ensureRunning()')
-    expect(pyRuntime).toContain('health dead after resume; rerun pyrt')
-    expect(pyRuntime).toContain('NodeBridge.writeJsRuntime(url:')
+    expect(pyRuntime).toContain('已经在跑：自愈交给 pyrt 内部 supervisor')
     // 配置里没有 .py 站点不起解释器（省 30~50MB 常驻）
     expect(pyRuntime).toContain('guard hasPySites() else')
     expect(pyRuntime).toContain('record("disabled"')
     expect(pyRuntime).toContain('bare.hasSuffix(".py") || bare.hasPrefix("py:")')
+    // 自愈开关 + 判死阈值：iOS 壳 setenv，pyrt 内部探活重绑
+    expect(pyRuntime).toContain('setenv("PYRT_SELF_HEAL"')
+    expect(pyrtPy).toContain('_HEAL_ENABLED = os.environ.get("PYRT_SELF_HEAL"')
+    expect(pyrtPy).toContain('self-heal: probe down')
+    // 指针由 RuntimeSupervisor 统一按活体重写 jsRuntime（pyrt / drpy）
+    expect(supervisor).toContain('NodeBridge.writeJsRuntime(url: "http://127.0.0.1:\\(PythonRuntime.port)")')
+    expect(bootstrap).toContain('RuntimeSupervisor.shared.start()')
     expect(bootstrap).toContain('PythonRuntime.ensureRunning()')
     expect(bootstrap).toContain('startPythonWatchdog()')
     expect(bootstrap).toContain('withTimeInterval: 20')
