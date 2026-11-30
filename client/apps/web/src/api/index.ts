@@ -683,6 +683,22 @@ export async function fetchSearchAll(
  * <p>`refresh` = 绕过结果缓存、强制真跑全部源。搜索页的「重新搜索」
  * 按钮用它；普通搜索走缓存（同词第二次是毫秒级）。
  */
+/** 豆瓣演职员 + 评分（宿主代理 frodo，2026-11-30；只对豆瓣源可用） */
+export interface DoubanCredits {
+  ok: boolean
+  actors?: Array<{ name: string; avatar: string }>
+  directors?: string[]
+  rating?: string
+  /** 类型 / 片长 / 语言（豆瓣上游顺带返回，2026-11-30） */
+  genre?: string
+  duration?: string
+  language?: string
+}
+
+export async function fetchDoubanCredits(id: string): Promise<DoubanCredits> {
+  return request<DoubanCredits>(`/api/douban/credits?id=${encodeURIComponent(id)}`, { timeout: 12_000 })
+}
+
 export async function startSearch(
   wd: string,
   threads?: number,

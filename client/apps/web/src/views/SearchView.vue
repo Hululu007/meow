@@ -220,8 +220,61 @@ const RENDER_STEP = 60
 const renderLimit = ref(RENDER_STEP)
 const renderTail = ref<HTMLElement | null>(null)
 let renderObserver: IntersectionObserver | null = null
-const shownHits = computed(() => visibleHits.value.slice(0, renderLimit.value))
-const hasMoreDom = computed(() => visibleHits.value.length > renderLimit.value)
+/* shownHits / hasMoreDom 都改成按「分组」计（见下方 groupedHits）——
+   一卡一片之后，分批渲染与"还有更多"的判据必须跟着组数走，
+   否则 35 条候选只有 6 组时会永远显示"还有更多"。*/
+
+/**
+ * 按片名分组后的展示单元（2026-11-30）。
+ *
+ * <p><b>为什么必须分组</b>：后端 groups 本来就是"同名影片合并 + sources[]"，
+ * 但这里一直按 candidate 拍平成 hits —— 于是搜「两京十五日」会出 6 张一模一样的
+ * 海报（量子资源/咕噜/瓜子/…），首屏全被同一部片占满，用户分不清是不同剧还是
+ * 不同源。分组后一卡一片，角标写「N 源」，点开再选源。
+ *
+ * <p>分组键带 vod_pic：同名不同物（解说版/粤语版）通常海报不同，靠图片再切一刀；
+ * 没有图时退回"同名即同组"（后端已经这样分过）。
+ */
+type GroupHit = Hit & { count: number; sources: Hit[] }
+
+const groupedHits = computed<GroupHit[]>(() => {
+  const m = new Map<string, GroupHit>()
+  for (const h of visibleHits.value) {
+    const k = h.vod_name + '|' + (h.vod_pic || '')
+    const cur = m.get(k)
+    if (cur) {
+      cur.count++
+      cur.sources.push(h)
+      if (!cur.vod_remarks && h.vod_remarks) cur.vod_remarks = h.vod_remarks
+    } else {
+      m.set(k, { ...h, count: 1, sources: [h] })
+    }
+  }
+  return [...m.values()]
+})
+const shownGroups = computed(() => groupedHits.value.slice(0, renderLimit.value))
+const hasMoreDom = computed(() => groupedHits.value.length > renderLimit.value)
+
+/**
+ * 多源时的「选源」面板。
+ *
+ * <p>单源直接进详情（不多一步）；多源才弹——否则每张卡都点两次。
+ * 面板用 Teleport + data-tv-scope，TV 遥控可在源之间移动。
+ */
+const picker = ref<GroupHit | null>(null)
+
+function openGroup(h: GroupHit) {
+  if (h.count <= 1) {
+    openHit(h.sources[0] || h)
+    return
+  }
+  picker.value = h
+}
+
+function pickSource(h: Hit) {
+  picker.value = null
+  openHit(h)
+}
 
 /**
  * 切换源筛选。
@@ -873,16 +926,20 @@ onBeforeUnmount(() => {
     <!-- 搜索态：左栏站点筛选、右栏结果 -->
     <template v-else>
     <!-- 范围 -->
-    <div class="mt-5 flex items-center justify-center gap-2 text-sm">
+    <!--
+      范围切换（2026-11-30）：竖屏贴左、收小一档 —— 原来居中独占一行，
+      把"找到 N 部"和第一行结果一起往下推了约 48px。桌面仍是居中。
+    -->
+    <div class="mt-5 flex items-center justify-center gap-2 text-sm max-sm:mt-3 max-sm:justify-start">
       <button
-        class="rounded-full px-3.5 py-1.5 transition"
+        class="rounded-full px-3.5 py-1.5 transition max-sm:px-3 max-sm:py-1 max-sm:text-[12px]"
         :class="scope === 'all' ? 'bg-card-hover text-ink' : 'text-ink-3 hover:text-ink-2'"
         @click="scope = 'all'; run()"
       >
         全部站点
       </button>
       <button
-        class="rounded-full px-3.5 py-1.5 transition"
+        class="rounded-full px-3.5 py-1.5 transition max-sm:px-3 max-sm:py-1 max-sm:text-[12px]"
         :class="scope === 'current' ? 'bg-card-hover text-ink' : 'text-ink-3 hover:text-ink-2'"
         @click="scope = 'current'; run()"
       >
@@ -967,7 +1024,7 @@ onBeforeUnmount(() => {
             就是这个。留 10px 内边距，环能完整画出来。
         -->
         <div
-          class="tv-unstick no-scrollbar flex gap-1.5 overflow-x-auto pb-1 md:h-full md:min-h-0 md:flex-col md:gap-1 md:overflow-x-hidden md:overflow-y-auto md:p-2.5"
+          class="tv-unstick no-scrollbar flex gap-1.5 overflow-x-auto pb-1 [mask-image:linear-gradient(to_right,#000_86%,transparent)] md:h-full md:min-h-0 md:flex-col md:gap-1 md:overflow-x-hidden md:overflow-y-auto md:p-2.5 md:[mask-image:none]"
         >
           <button
             class="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-left text-[12px] transition md:rounded-lg md:px-2.5 md:py-2 md:text-[13px]"
@@ -1005,7 +1062,7 @@ onBeforeUnmount(() => {
       >
         <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 md:mb-4">
           <p class="text-xs text-ink-3">
-            找到 {{ visibleHits.length }} 条结果<template
+            找到 {{ groupedHits.length }} 部<template
               v-if="!searchFinal && searchProgress.total && searchProgress.returned < searchProgress.total"
             >
               <span class="ml-1.5 font-normal text-ink-3 tabular-nums">
@@ -1067,19 +1124,19 @@ onBeforeUnmount(() => {
         <!-- 缩略图视图 -->
         <div v-if="layout === 'grid'" :key="`grid-${siteFilter || 'all'}`" class="poster-grid" :style="colsStyle(groupCols)">
           <button
-            v-for="h in shownHits"
+            v-for="h in shownGroups"
             :key="h.key"
             class="group rounded-lg text-left"
-            :title="`${h.vod_name} · ${h.site_name}`"
-            @click="openHit(h)"
+            :title="h.count > 1 ? `${h.vod_name} · ${h.count} 个源` : `${h.vod_name} · ${h.site_name}`"
+            @click="openGroup(h)"
           >
             <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
               <PosterImage :src="h.vod_pic" :alt="h.vod_name" img-class="transition duration-300 group-hover:scale-105" />
-              <!-- 源标记：每张卡片只代表一个源，点进去就是那个源的线路 -->
+              <!-- 一卡一片：单源标源名，多源标「N 源」，点开再选源（2026-11-30） -->
               <span
                 class="absolute left-1.5 top-1.5 max-w-[calc(100%-0.75rem)] truncate rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-accent backdrop-blur"
               >
-                {{ h.site_name }}
+                {{ h.count > 1 ? `${h.count} 源` : h.site_name }}
               </span>
               <!-- 备注角标（24集全之类） -->
               <span
@@ -1094,17 +1151,19 @@ onBeforeUnmount(() => {
             <p class="poster-title mt-2 truncate font-medium group-hover:text-accent">
               {{ h.vod_name }}
             </p>
-            <p class="mt-0.5 truncate text-[11px] text-ink-3">{{ h.site_name }}</p>
+            <p class="mt-0.5 truncate text-[11px] text-ink-3">
+              {{ h.count > 1 ? `共 ${h.count} 个源` : h.site_name }}
+            </p>
           </button>
         </div>
 
         <!-- 列表视图 -->
         <div v-else :key="`list-${siteFilter || 'all'}`" class="space-y-2">
           <button
-            v-for="h in shownHits"
+            v-for="h in shownGroups"
             :key="h.key"
             class="flex w-full items-center gap-4 rounded-lg border border-line bg-surface p-3 text-left transition hover:border-accent/30 hover:bg-elevated"
-            @click="openHit(h)"
+            @click="openGroup(h)"
           >
             <div class="h-20 w-14 shrink-0 overflow-hidden rounded bg-elevated">
               <PosterImage :src="h.vod_pic" :alt="h.vod_name" />
@@ -1113,7 +1172,7 @@ onBeforeUnmount(() => {
               <div class="truncate text-sm font-medium">{{ h.vod_name }}</div>
               <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
                 <span class="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent">
-                  {{ h.site_name }}
+                  {{ h.count > 1 ? `${h.count} 个源` : h.site_name }}
                 </span>
                 <span v-if="h.vod_remarks" class="text-[11px] text-ink-3">{{ h.vod_remarks }}</span>
               </div>
@@ -1155,6 +1214,51 @@ onBeforeUnmount(() => {
     </div>
     </template>
   </div>
+
+  <!--
+    选源面板（2026-11-30）：同一部片有多个源时，卡上点一下先选源，
+    不再"每张卡都是一个源"（那样搜一部片会出 6 张一样的海报）。
+    桌面居中 / 手机贴底，TV 用 data-tv-scope 把方向键收窄到面板内。
+  -->
+  <Teleport to="body">
+    <div
+      v-if="picker"
+      class="fixed inset-0 z-[120] flex items-end justify-center bg-black/60 p-3 sm:items-center"
+      @click.self="picker = null"
+    >
+      <div
+        data-tv-scope
+        class="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-elevated shadow-2xl"
+      >
+        <div class="flex items-center gap-2 border-b border-line px-4 py-3">
+          <div class="min-w-0 flex-1">
+            <p class="truncate text-sm font-medium text-ink">{{ picker.vod_name }}</p>
+            <p class="mt-0.5 text-[11px] text-ink-3">{{ picker.count }} 个源可看</p>
+          </div>
+          <button
+            class="shrink-0 rounded-md px-2 py-1 text-xs text-ink-3 transition hover:text-ink"
+            @click="picker = null"
+          >
+            关闭
+          </button>
+        </div>
+        <div class="max-h-[60vh] overflow-y-auto p-2">
+          <button
+            v-for="(c, ci) in picker.sources"
+            :key="c.key"
+            :data-tv-first="ci === 0 ? '' : undefined"
+            class="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition hover:bg-card-hover"
+            @click="pickSource(c)"
+          >
+            <span class="min-w-0 flex-1 truncate text-sm text-ink">{{ c.site_name }}</span>
+            <span v-if="c.vod_remarks" class="shrink-0 text-[11px] text-ink-3">
+              {{ c.vod_remarks }}
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>

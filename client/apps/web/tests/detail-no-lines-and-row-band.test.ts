@@ -50,22 +50,31 @@ describe('详情页：线路为空时的出口', () => {
     expect(body).not.toContain('router.replace')
   })
 
-  it('空线路区块有按钮，且是 TV 落点', () => {
+  it('空线路区块：先列其他源，兜底才是「在其它源搜索」', () => {
     const i = DETAIL_CODE.indexOf('v-else-if="error"')
     expect(i).toBeGreaterThan(-1)
-    const body = DETAIL_CODE.slice(i, i + 900)
-    expect(body).toContain('searchOtherSources')
+    // 2026-11-30：区块里先渲染 otherSources 清单（点一下直达该源详情），
+    // 一个源都没有时才退回「在其它源搜索」大按钮
+    const body = DETAIL_CODE.slice(i, i + 2600)
+    expect(body).toContain('goOtherSource')
     expect(body).toContain('在其它源搜索')
     expect(body).toContain('data-tv-first')
+    expect(body).toContain('otherState')
   })
 
-  it('播放按钮的 data-tv-first 随线路有无切换（disabled 时让位给搜索按钮）', () => {
-    // 两个播放按钮都改成条件绑定
-    const marks = DETAIL_CODE.match(/:data-tv-first="lines\.length \? '' : undefined"/g) || []
-    expect(marks.length).toBe(2)
-    // 不能再有裸的 data-tv-first 挂在播放按钮上（会和搜索按钮抢落点）
+  it('无播放源时主按钮变成「去其他源」，不再渲染禁用的「立即播放」', () => {
+    /*
+     * 2026-11-30 契约变更：原来是"播放按钮 disabled + 永远挂 data-tv-first"，
+     * 但禁用按钮仍是绿色主按钮，点了没反应 —— 豆瓣源每张海报都是这条路。
+     * 现在：有源才渲染播放（裸 data-tv-first），无源渲染「去其他源」并接住落点。
+     */
+    expect(DETAIL_CODE).toContain('v-if="lastWatched && lines.length"')
+    expect(DETAIL_CODE).toContain('v-else-if="lines.length"')
+    expect(DETAIL_CODE).toContain('v-else-if="searchTitle"')
+    expect(DETAIL_CODE).toContain('去其他源')
+    // 落点必须仍在（三处：续播 / 立即播放 / 去其他源），否则 TV 会落到返回键
     const playBlocks = DETAIL_CODE.split('data-tv-first').length - 1
-    expect(playBlocks).toBe(3) // 两个条件绑定 + 搜索按钮一个
+    expect(playBlocks).toBeGreaterThanOrEqual(3)
   })
 })
 

@@ -191,16 +191,18 @@ describe('搜索结果分批渲染（P2-2，2026-11-19）', () => {
 
   it('首屏只渲染 60 条，尾部哨兵进入视野再追加', () => {
     expect(v, '缺分批常量').toContain('const RENDER_STEP = 60')
-    expect(v, '没有切片').toMatch(/shownHits = computed\(\(\) => visibleHits\.value\.slice\(0, renderLimit\.value\)\)/)
+    // 2026-11-30：一卡一片（按片名分组）之后，分批按 groupedHits 计
+    expect(v, '没有切片').toContain('const shownGroups = computed(() => groupedHits.value.slice(0, renderLimit.value))')
     expect(v, '没有追加逻辑').toContain('renderLimit.value + RENDER_STEP')
     expect(v, '哨兵没提前预取').toContain("rootMargin: '800px 0px'")
   })
 
   it('两种视图都用分批后的列表，计数仍显示总数', () => {
     // 网格与列表各一处 v-for，都不能直接用 visibleHits
-    expect(v.match(/v-for="h in shownHits"/g)?.length, 'v-for 未全部改成分批列表').toBe(2)
+    expect(v.match(/v-for="h in shownGroups"/g)?.length, 'v-for 未全部改成分批列表').toBe(2)
     expect(v, '计数被改小了').toContain('搜索({{ visibleHits.length }}/{{ hits.length }})')
-    expect(v, '结果条数提示被改小了').toContain('找到 {{ visibleHits.length }} 条结果')
+    // 结果数按「部」显示（同片多源合并成一张卡）
+    expect(v, '结果条数提示被改小了').toContain('找到 {{ groupedHits.length }} 部')
   })
 
   it('只在换词/换源时重置窗口（流式结果增长不能把人弹回顶部）', () => {

@@ -1934,6 +1934,18 @@ public class ApiServer {
             }
             // 解析一条 IPTV 播放列表（m3u / txt）。生态里直播绝大多数是这种分发方式，
             // 而不是 spider 的 liveContent（实测我们 jar 里 72 个类**零个**实现它）。
+        /*
+         * 豆瓣演职员 + 评分（2026-11-30）：详情页演员头卡用。
+         *
+         * 为什么放宿主：CatVod 契约的 vod_actor 只有名字串、没有头像；
+         * 豆瓣上游 /movie/{id} 才有 actors[].avatar。宿主代理一次，
+         * 只影响豆瓣源，其他源（CMS/jar）完全不受影响。
+         * 必须排在站点分派之前，否则会被当成 site=douban 调类。
+         */
+        if ("/api/douban/credits".equals(path)) {
+            handleDoubanCredits(ex);
+            return;
+        }
             if ("/api/live/playlist".equals(path)) {
                 String body = read(ex.getRequestBody());
                 sendJson(ex, 200, livePlaylist(body));
@@ -11479,6 +11491,97 @@ public class ApiServer {
         }
         while (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
         return p;
+    }
+
+    /**
+     * 豆瓣演职员/评分代理（2026-11-30）。只读、无副作用，失败回 ok:false。
+     *
+     * <p>上游：frodo 移动端 API（与 jar 内 csp_Douban 同一套），
+     * 需要普通浏览器 UA —— 缺 UA 会 418。
+     */
+    private static void handleDoubanCredits(HttpExchange ex) throws IOException {
+        Map<String, String> q = query(ex);
+        String id = q.getOrDefault("id", "").trim();
+        String payload = "{\"ok\":false}";
+        try {
+            if (id.matches("\\d{4,12}")) {
+                String url = "https://frodo.douban.com/api/v2/movie/" + id
+                        + "?apikey=0ac44ae016490db2204ce0a042db2916";
+                /*
+                 * 头必须与 jar 内 csp_Douban 一致（2026-11-30 实测）：
+                 * frodo 对 Referer/UA 做来源校验，普通浏览器 UA 直接 400
+                 * （invalid_request_997）；微信小程序那套头才放行。
+                 */
+                String body = fetchText(url, 8_000,
+                        "https://servicewechat.com/wx2f9b06c1de1ccfca/84/page-frame.html",
+                        "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                                + "Chrome/53.0.2785.143 Safari/537.36 MicroMessenger/7.0.9.501 "
+                                + "NetType/WIFI MiniProgramEnv/Windows WindowsWechat");
+                if (body != null && body.startsWith("{")) {
+                    JSONObject d = new JSONObject(body);
+                    JSONArray actors = new JSONArray();
+                    JSONArray src = d.optJSONArray("actors");
+                    if (src != null) {
+                        for (int i = 0; i < src.length() && actors.length() < 20; i++) {
+                            JSONObject a = src.optJSONObject(i);
+                            if (a == null) continue;
+                            String name = a.optString("name", "").trim();
+                            if (name.isEmpty()) continue;
+                            JSONObject av = a.optJSONObject("avatar");
+                            String pic = av == null ? "" : av.optString("large",
+                                    av.optString("normal", av.optString("small", "")));
+                            actors.put(new JSONObject().put("name", name).put("avatar", pic));
+                        }
+                    }
+                    JSONArray directors = new JSONArray();
+                    JSONArray ds = d.optJSONArray("directors");
+                    if (ds != null) {
+                        for (int i = 0; i < ds.length() && directors.length() < 10; i++) {
+                            JSONObject a = ds.optJSONObject(i);
+                            if (a == null) continue;
+                            String name = a.optString("name", "").trim();
+                            if (!name.isEmpty()) directors.put(name);
+                        }
+                    }
+                    String rating = "";
+                    JSONObject rt = d.optJSONObject("rating");
+                    if (rt != null) rating = rt.optString("value", "");
+                    /*
+                     * 顺带把「类型 / 片长 / 语言」也带回去（2026-11-30）：
+                     * 这些是大厂详情页元信息行的标准项，而 CatVod 契约里
+                     * 没有对应字段；豆瓣上游同一次请求就有，不额外打接口。
+                     */
+                    String duration = "";
+                    JSONArray durs = d.optJSONArray("durations");
+                    if (durs != null && durs.length() > 0) duration = durs.optString(0, "").trim();
+                    String language = "";
+                    JSONArray langs = d.optJSONArray("languages");
+                    if (langs != null && langs.length() > 0) language = langs.optString(0, "").trim();
+                    StringBuilder genreSb = new StringBuilder();
+                    JSONArray genres = d.optJSONArray("genres");
+                    if (genres != null) {
+                        for (int i = 0; i < genres.length() && i < 3; i++) {
+                            String g = genres.optString(i, "").trim();
+                            if (g.isEmpty()) continue;
+                            if (genreSb.length() > 0) genreSb.append(" / ");
+                            genreSb.append(g);
+                        }
+                    }
+                    payload = new JSONObject()
+                            .put("ok", actors.length() > 0 || directors.length() > 0)
+                            .put("actors", actors)
+                            .put("directors", directors)
+                            .put("rating", rating)
+                            .put("duration", duration)
+                            .put("language", language)
+                            .put("genre", genreSb.toString())
+                            .toString();
+                }
+            }
+        } catch (Exception ignore) {
+            /* 上游结构变化/限流都走空结构，前端不显示这一块 */
+        }
+        sendJson(ex, 200, payload);
     }
 
     private static void handleDanmaku(HttpExchange ex) throws IOException {

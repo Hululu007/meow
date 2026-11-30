@@ -1,9 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { fetchDetail, fetchPlay, parsePlayLines, prefetchDanmaku, proxyImage } from '@/api'
+import {
+  fetchDetail,
+  fetchDoubanCredits,
+  fetchPlay,
+  fetchSearchSnapshot,
+  parsePlayLines,
+  prefetchDanmaku,
+  proxyImage,
+  startSearch,
+} from '@/api'
 import { startBatchCache } from '@/api/library'
-import type { VodItem } from '@/api/types'
+import type { Candidate, SearchGroup, VodItem } from '@/api/types'
 import { isFavorite, toggleFavorite } from '@/stores/favorites'
 import {
   consumeNewEpisodes,
@@ -14,6 +23,7 @@ import {
 import { episodeNumber, findHistoryByTitle, getProgress, listHistory, pushHistory } from '@/stores/history'
 import { getLinePref } from '@/stores/linePref'
 import { useAppStore } from '@/stores/app'
+import { getPrefs } from '@/stores/prefs'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { cleanIntro, cleanLine, pickVodName } from '@/utils/introText'
@@ -247,7 +257,11 @@ async function load() {
     if (v.vod_name) v.vod_name = pickVodName(v.vod_name)
     item.value = v
     lines.value = parsePlayLines(v.vod_play_from || '', v.vod_play_url || '')
-    if (!lines.value.length) error.value = '该片暂无播放源'
+    if (!lines.value.length) {
+      error.value = '该片暂无播放源'
+      // 没有播放源 → 主动找「其他源」，空态直接给能播的清单（2026-11-30）
+      void loadOtherSources()
+    }
     computeNewEpisodes(v)
     // 优先落到用户上次在这部片上选的线路（源站改过名字就退回第一条）
     if (lines.value.length > 1) {
@@ -271,6 +285,7 @@ async function load() {
       { notify: false },
     )
     syncFavorite()
+    void loadCredits()
     maybePrefetchFirstDanmaku(v.vod_name || '')
   } catch (e: any) {
     error.value = e?.message || String(e)
@@ -390,6 +405,14 @@ function playFirst() {
  * <p>片名取值：详情里的 `vod_name` 优先（最准），其次路由 query 的 `name`
  * （列表入口带上来的）。
  */
+/** 集名 → 集号（"第03集" → 3；解析不到返回 0，进度条那里就只显示总数） */
+function epNoOf(name: string): number {
+  const m = /(\d{1,4})/.exec(name || '')
+  if (!m) return 0
+  const n = Number(m[1])
+  return Number.isFinite(n) ? n : 0
+}
+
 const searchTitle = computed(() =>
   String(item.value?.vod_name || route.query.name || '').trim(),
 )
@@ -401,10 +424,150 @@ const searchTitle = computed(() =>
  * 用户可能只是想先看看资料，再决定去哪个源 —— 返回键该能回到这一页。
  * 只有"详情都拿不到"（整页空白）那条路径才用 replace。
  */
+/**
+ * 快捷集数条（2026-11-30，对齐大厂详情页的横向集数条）。
+ *
+ * <p>剧集区是网格（8 列 / 手机 4 列），24~40 集时还行，但用户最常做的是
+ * 「接着上次那集点下一集」——网格里要自己找。这里在剧集标题下给一条横滑的
+ * 最近 12 集，当前集高亮；完整网格仍在下面，两个入口并存。
+ */
+/**
+ * 豆瓣演职员头卡（2026-11-30）。
+ *
+ * <p>CatVod 契约的 `vod_actor` 只有名字串，没有头像 —— 只有豆瓣上游
+ * （frodo /movie/{id}）才有。宿主代理一次，前端只对豆瓣源显示头像条，
+ * 其他源仍用「主演：…」文本（拿不到头像，硬做只会是一排灰圈）。
+ */
+/** 豆瓣顺带给的类型/片长/语言（只有豆瓣源有，其他源留空） */
+const creditMeta = ref<{ genre: string; duration: string; language: string }>({
+  genre: '',
+  duration: '',
+  language: '',
+})
+
+async function loadCredits() {
+  if (site !== 'Douban') return
+  const vid = item.value?.vod_id || id
+  if (!/^\d{4,12}$/.test(String(vid))) return
+  try {
+    const r = await fetchDoubanCredits(String(vid))
+    if (r) {
+      creditMeta.value = {
+        genre: String(r.genre || ''),
+        duration: String(r.duration || ''),
+        language: String(r.language || ''),
+      }
+    }
+  } catch {
+    /* 拉不到就保持文本形态，不影响详情页 */
+  }
+}
+
+const quickEps = computed(() => {
+  const eps = lines.value[activeLine.value]?.episodes || []
+  if (!eps.length) return []
+  const lw = lastWatched.value
+  const at = lw ? eps.findIndex((e) => e.name === lw.ep.name || e.url === lw.ep.url) : -1
+  const center = at >= 0 ? at : 0
+  const span = Math.min(12, eps.length)
+  const start = Math.max(0, Math.min(center - 5, eps.length - span))
+  return eps.slice(start, start + span).map((e, i) => ({
+    ep: e,
+    idx: start + i,
+    current: start + i === at,
+  }))
+})
+
 function searchOtherSources() {
   const t = searchTitle.value
   if (!t) return
   void router.push({ name: 'search', query: { wd: t } })
+}
+
+/**
+ * 「其他源」清单：无播放源时直接列出**能播的同名片**，不再把用户踢到搜索页
+ * 自己翻（2026-11-30）。
+ *
+ * <p><b>数据从哪来</b>：聚合搜索后端已经按片名分组（`SearchGroup.sources[]`，
+ * 每条带 site / vod_id / remarks），所以这里不需要新接口 —— 跑一次聚合搜索，
+ * 取「片名归一化后相等」那一组，按源去重即可。
+ *
+ * <p><b>为什么拿到就停</b>：用户要的是"哪些源能看"，不是完整结果集。第一个
+ * 快照里有匹配组就渲染，不必等 56 个源全跑完（实测首屏 0.3~1.0 秒）。
+ * 最多等 9 秒，超时用已拿到的部分。
+ */
+const otherSources = ref<Candidate[]>([])
+const otherState = ref<'idle' | 'loading' | 'done'>('idle')
+let otherSeq = 0
+
+function normTitle(s: string): string {
+  return (s || '').replace(/[\s·:：,，.。\-—_()（）\[\]【】]/g, '').toLowerCase()
+}
+
+/** 优先完全同名，其次互相包含（源站常带「2026」「全26集」后缀） */
+function pickGroup(groups: SearchGroup[], wd: string): SearchGroup | null {
+  const n = normTitle(wd)
+  if (!n) return null
+  return (
+    groups.find((g) => normTitle(g.vod_name) === n) ||
+    groups.find((g) => normTitle(g.vod_name).includes(n)) ||
+    groups.find((g) => n.includes(normTitle(g.vod_name))) ||
+    null
+  )
+}
+
+/** 同一个源只留一条（多线路/多清晰度会在 sources 里重复出现同一个 site） */
+function dedupeBySite(list: Candidate[]): Candidate[] {
+  const seen = new Set<string>()
+  const out: Candidate[] = []
+  for (const c of list) {
+    if (!c.site || seen.has(c.site)) continue
+    seen.add(c.site)
+    out.push(c)
+  }
+  // 有备注（集数/状态）的排前面，用户判断"全不全"就看这个
+  return out.sort((a, b) => Number(!!b.remarks) - Number(!!a.remarks))
+}
+
+async function loadOtherSources() {
+  const wd = searchTitle.value
+  if (!wd || otherState.value !== 'idle') return
+  otherState.value = 'loading'
+  const seq = ++otherSeq
+  const deadline = Date.now() + 9000
+  try {
+    const task = await startSearch(wd, getPrefs().searchThreads)
+    if (seq !== otherSeq) return
+    let groups: SearchGroup[] = []
+    while (Date.now() < deadline) {
+      const snap = await fetchSearchSnapshot(task.taskId)
+      if (seq !== otherSeq) return
+      groups = (snap as { groups?: SearchGroup[] }).groups || []
+      const hit = pickGroup(groups, wd)
+      if (hit && hit.sources?.length) {
+        otherSources.value = dedupeBySite(hit.sources)
+        otherState.value = 'done'
+        return
+      }
+      if ((snap as { done?: boolean }).done) break
+      await new Promise((r) => setTimeout(r, 400))
+    }
+    const hit = pickGroup(groups, wd)
+    otherSources.value = hit ? dedupeBySite(hit.sources) : []
+  } catch {
+    /* 搜索失败就退回「去搜索」按钮，不影响详情本身 */
+  } finally {
+    if (seq === otherSeq) otherState.value = 'done'
+  }
+}
+
+/** 跳到某个源的详情页（同片、可播） */
+function goOtherSource(c: Candidate) {
+  void router.push({
+    name: 'detail',
+    params: { site: c.site, id: c.vod_id },
+    query: { name: searchTitle.value },
+  })
 }
 
 /**
@@ -615,10 +778,19 @@ onBeforeUnmount(() => {
     <!-- 海报氛围层：只在 PC/Web 生效（TV 与老内核由 ambientAllowed 挡掉） -->
     <div
       v-if="ambientStyle"
-      class="pointer-events-none fixed inset-x-0 top-0 -z-10 h-[42vh]"
-      :style="ambientStyle"
+      class="pointer-events-none fixed inset-x-0 top-0 -z-10 h-[46vh] overflow-hidden"
       aria-hidden="true"
-    />
+    >
+      <!-- 模糊海报铺顶（2026-11-30，对齐大厂详情页）：比纯色氛围更有"这部剧"的辨识度。
+           TV 与老内核不启用 —— ambientStyle 本身在这些形态下就是 null。 -->
+      <img
+        v-if="item?.vod_pic"
+        :src="proxyImage(item.vod_pic)"
+        alt=""
+        class="h-full w-full scale-125 object-cover opacity-25 blur-3xl"
+      />
+      <div class="absolute inset-0" :style="ambientStyle" />
+    </div>
     <button
       class="mb-5 flex items-center gap-1.5 text-sm text-ink-2 transition hover:text-accent max-sm:mb-3 max-sm:text-[13px]"
       @click="router.back()"
@@ -706,8 +878,23 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="surface-1 mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-panel px-3 py-2 text-sm text-ink-3 max-sm:mt-2 max-sm:gap-x-2 max-sm:gap-y-1 max-sm:text-[13px]">
+            <!-- 评分（2026-11-30）：豆瓣原生源单独下发 vod_score，CMS 源配置里带就显示 -->
+            <span
+              v-if="item.vod_score"
+              class="flex items-center gap-0.5 rounded bg-warn/15 px-1.5 py-0.5 font-semibold tabular-nums text-warn"
+            >
+              <svg class="h-3 w-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" />
+              </svg>
+              {{ item.vod_score }}
+            </span>
             <span v-if="item.vod_year">{{ item.vod_year }}</span>
             <span v-if="item.vod_area">{{ item.vod_area }}</span>
+            <!-- 类型/片长/语言（2026-11-30）：只有豆瓣源能拿到；
+                 其他源没有这些字段，整行自动少几项，不会出现空占位 -->
+            <span v-if="creditMeta.genre">{{ creditMeta.genre }}</span>
+            <span v-if="creditMeta.duration">{{ creditMeta.duration }}</span>
+            <span v-if="creditMeta.language">{{ creditMeta.language }}</span>
             <span v-if="item.vod_remarks" class="rounded bg-accent/15 px-1.5 py-0.5 text-accent">
               {{ item.vod_remarks }}
             </span>
@@ -724,7 +911,12 @@ onBeforeUnmount(() => {
           <div v-if="item.vod_director" class="mt-2 text-sm text-ink-3 max-sm:mt-1.5 max-sm:text-[13px]">
             导演：<span class="text-ink-2">{{ cleanLine(item.vod_director) }}</span>
           </div>
-          <div v-if="item.vod_actor" class="mt-1 line-clamp-2 text-sm text-ink-3 max-sm:text-[13px]">
+          <!-- 演职员：保持文本（frodo 的 movie 接口不回 actor.avatar，
+               头卡会是一排空圈；等有头像来源再改回卡片形态） -->
+          <div
+            v-if="item.vod_actor"
+            class="mt-1 line-clamp-2 text-sm text-ink-3 max-sm:text-[13px]"
+          >
             主演：<span class="text-ink-2">{{ cleanLine(item.vod_actor) }}</span>
           </div>
 
@@ -757,10 +949,9 @@ onBeforeUnmount(() => {
               元素——也就是左上角的「返回」，用户要往下按两次才能播片。
             -->
             <button
-              v-if="lastWatched"
-              :data-tv-first="lines.length ? '' : undefined"
-              class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
-              :disabled="!lines.length"
+              v-if="lastWatched && lines.length"
+              data-tv-first
+              class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40 max-sm:w-full max-sm:justify-center max-sm:py-3"
               :title="lastWatched.from
                 ? `从 ${clock(lastWatched.pos)} 继续（上次在 ${lastWatched.from} 看的）`
                 : `从 ${clock(lastWatched.pos)} 继续`"
@@ -770,6 +961,10 @@ onBeforeUnmount(() => {
                 <path d="M8 5v14l11-7z" />
               </svg>
               继续看 {{ lastWatched.label }}
+              <!-- 集数进度（2026-11-30 对齐大厂）：只给标签不给总数，用户不知道还剩多少 -->
+              <span v-if="epCount > 1" class="text-xs font-normal opacity-75">
+                {{ epNoOf(lastWatched.label) || '' }}<template v-if="epNoOf(lastWatched.label)">/</template>{{ epCount }}
+              </span>
               <!-- 跨源兜底时标明来处，否则用户会以为"在 A 源看过的进度"凭空出现 -->
               <span
                 v-if="lastWatched.from"
@@ -777,10 +972,9 @@ onBeforeUnmount(() => {
               >来自 {{ lastWatched.from }}</span>
             </button>
             <button
-              v-else
-              :data-tv-first="lines.length ? '' : undefined"
+              v-else-if="lines.length"
+              data-tv-first
               class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
-              :disabled="!lines.length"
               @click="playFirst"
             >
               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
@@ -788,11 +982,27 @@ onBeforeUnmount(() => {
               </svg>
               立即播放
             </button>
+            <!--
+              无播放源（豆瓣原生源的常态）：绿色主按钮不能是"立即播放"——
+              点了没反应是最差的空态。这里直接把主按钮变成"去其他源"，
+              与右侧空态卡里的入口是同一个动作（2026-11-30）。
+            -->
+            <button
+              v-else-if="searchTitle"
+              data-tv-first
+              class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim"
+              @click="searchOtherSources"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.8-3.8" />
+              </svg>
+              去其他源
+            </button>
             <!-- 有进度时保留"从头看"的出口，否则用户只能删历史才能重看 -->
             <button
-              v-if="lastWatched"
+              v-if="lastWatched && lines.length"
               class="flex items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
-              :disabled="!lines.length"
               @click="playFirst"
             >
               从第 1 集看
@@ -826,7 +1036,7 @@ onBeforeUnmount(() => {
               找其他源。片名来自详情数据；空名（部分源详情字段缺失）不显示。
             -->
             <button
-              v-if="item?.vod_name"
+              v-if="item?.vod_name && lines.length"
               class="flex items-center gap-2 rounded-lg bg-card px-5 py-2.5 text-sm font-medium text-ink-2 transition hover:bg-card-hover hover:text-ink"
               title="用剧名去搜索其他源"
               @click="router.push({ name: 'search', query: { wd: item.vod_name } })"
@@ -873,6 +1083,30 @@ onBeforeUnmount(() => {
               @click="cacheSeason"
             >
               {{ cacheBusy ? '准备中…' : '缓存整季' }}
+            </button>
+          </div>
+
+          <!--
+            快捷集数条（2026-11-30）：横滑 + 当前集高亮。
+            标题行保留（缓存整季/分段），这条只负责"接着上一集往下点"。
+          -->
+          <div
+            v-if="quickEps.length > 1"
+            class="no-scrollbar -mx-1 mt-3 flex gap-1.5 overflow-x-auto px-1 pb-1 [mask-image:linear-gradient(to_right,#000_92%,transparent)]"
+          >
+            <button
+              v-for="q in quickEps"
+              :key="q.ep.name + q.ep.url"
+              class="shrink-0 rounded-full px-3 py-1.5 text-xs transition max-sm:py-2"
+              :class="
+                q.current
+                  ? 'bg-accent font-medium text-on-accent'
+                  : 'bg-card text-ink-2 hover:bg-card-hover hover:text-ink'
+              "
+              :title="q.ep.name"
+              @click="play(q.ep)"
+            >
+              {{ q.ep.name }}
             </button>
           </div>
           <!-- 成功了要给"去哪看"的出口：缓存是后台任务，光说"已加入"用户不知道下一步 -->
@@ -950,8 +1184,40 @@ onBeforeUnmount(() => {
           class="rounded-lg border border-line bg-surface p-6 text-center text-sm text-ink-2"
         >
           <p>{{ error }}</p>
+
+          <!--
+            其他源清单（2026-11-30）：不再让用户"先去搜索页、再自己挑源"。
+            聚合搜索按片名分组，这里只取同名那一组的各源，点一下直达该源详情。
+          -->
+          <p v-if="otherState === 'loading'" class="mt-4 animate-pulse text-xs text-ink-3">
+            正在查找其他可播的源…
+          </p>
+          <template v-else-if="otherSources.length">
+            <p class="mt-4 text-xs text-ink-3">
+              在其他源找到 {{ otherSources.length }} 个可播，点一下直接看
+            </p>
+            <div class="mt-3 flex flex-wrap justify-center gap-2">
+              <button
+                v-for="(c, ci) in otherSources"
+                :key="c.site + c.vod_id"
+                :data-tv-first="ci === 0 ? '' : undefined"
+                class="flex max-w-full items-center gap-1.5 rounded-full bg-accent/15 px-3.5 py-2 text-xs text-accent transition hover:bg-accent/25"
+                :title="`${c.site_name || c.site}${c.remarks ? ' · ' + c.remarks : ''}`"
+                @click="goOtherSource(c)"
+              >
+                <span class="truncate font-medium">{{ c.site_name || c.site }}</span>
+                <span v-if="c.remarks" class="shrink-0 opacity-75">{{ c.remarks }}</span>
+              </button>
+            </div>
+            <button
+              class="mt-3 rounded px-2 py-1 text-xs text-ink-3 transition hover:text-ink"
+              @click="searchOtherSources"
+            >
+              查看全部搜索结果
+            </button>
+          </template>
           <button
-            v-if="searchTitle"
+            v-else-if="searchTitle"
             data-tv-first
             class="mt-4 inline-flex max-w-full items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim"
             @click="searchOtherSources"
