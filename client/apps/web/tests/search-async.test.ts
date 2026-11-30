@@ -199,7 +199,7 @@ describe('搜索结果分批渲染（P2-2，2026-11-19）', () => {
 
   it('两种视图都用分批后的列表，计数仍显示总数', () => {
     // 网格与列表各一处 v-for，都不能直接用 visibleHits
-    expect(v.match(/v-for="h in shownHits"/g)?.length, 'v-for 未全部改成分批列表').toBe(2)
+    expect(v.match(/v-for="(?:\(h, i\)|h) in shownHits"/g)?.length, 'v-for 未全部改成分批列表').toBe(2)
     expect(v, '计数被改小了').toContain('搜索({{ visibleHits.length }}/{{ hits.length }})')
     // 结果数按「条」显示（一卡一源，每个源各算一条）
     expect(v, '结果条数提示被改小了').toContain('找到 {{ visibleHits.length }} 条')

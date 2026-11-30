@@ -51,7 +51,9 @@ describe('强刷（refresh）贯通', () => {
      * 而且不会报任何错，只能靠肉眼看日志发现"怎么每轮都真跑"。
      */
     expect(view, 'watch 直接传了 run，会把搜索词当 force').not.toMatch(/watch\(\s*wd\s*,\s*run\s*,/)
-    expect(view, '应改为箭头函数包一层').toMatch(/watch\(\s*wd\s*,\s*\(\)\s*=>\s*run\(\)/)
+    expect(view, '应改为箭头函数包一层').toMatch(/watch\(\s*wd\s*,\s*\(\)\s*=>\s*\{/)
+    // 2026-11-30：返回搜索页先恢复会话缓存再静默刷新
+    expect(view).toContain('restoreSearchSnap(k)')
   })
 
   it('搜索中可停止（全端）：前端调 cancelSearch，后端有取消端点', () => {

@@ -43,6 +43,7 @@ import {
   libraryEpisodeLabel,
   libraryStream,
   parseFolderName,
+  posterBig,
   posterUrl,
   saveLibrary,
   scrapeGroups,
@@ -107,6 +108,26 @@ useSwipeTabs(rootEl, {
 const dirs = ref<LibraryEntry[]>([])
 const groups = ref<TitleGroup[]>([])
 const error = ref('')
+
+/**
+ * 卡片墙渐进渲染（2026-11-30 性能批）。
+ *
+ * <p>一部电影/剧集目录上千个文件时，`groupByTitle` 后会一次铺上千张卡；
+ * 低端盒子/手机上首屏明显卡。先渲染 120 张，底部按钮每次再加 120。
+ */
+const CARD_STEP = 120
+const cardLimit = ref(CARD_STEP)
+const dirsShown = computed(() => dirs.value.slice(0, cardLimit.value))
+const groupsShown = computed(() => groups.value.slice(0, cardLimit.value))
+const dirsLeft = computed(() => Math.max(0, dirs.value.length - dirsShown.value.length))
+const groupsLeft = computed(() => Math.max(0, groups.value.length - groupsShown.value.length))
+function moreCards() {
+  cardLimit.value += CARD_STEP
+}
+// 换目录 / 重新列目录时回到第一段
+watch([dirs, groups], () => {
+  cardLimit.value = CARD_STEP
+})
 /**
  * 海报表：key → 已经过 `posterUrl()` 的代理地址。
  *
@@ -115,6 +136,77 @@ const error = ref('')
  *   表现为"另一个库的片子挂了这个库的海报"。
  */
 const posters = ref<Record<string, string>>({})
+
+/**
+ * 海报映射跨挂载持久化（2026-11-30 性能批）。
+ *
+ * <p>原来 `posters` 只在组件内存里，返回片库时从空开始：卡片（目录名/文件名）
+ * 立刻出来，海报却要等 scrape 批次回来 → 满屏灰块。TV 原生有 mirror 兜底，
+ * 但 Web / PC / 非原生场景没有。
+ *
+ * <p>存的是**代理地址**（`/api/proxy/image?url=...`），读回时把旧的 apiBase
+ * 前缀剥掉、按当前 apiBase 重新拼（PC 端口会顺延，写死绝对地址会全裂）。
+ * 超过 30 天或超过 4000 条就丢弃/截断，localStorage 只有几 MB。
+ */
+const POSTER_STORE_KEY = 'meow.library.posters.v1'
+const POSTER_STORE_TTL = 30 * 24 * 3600_000
+const POSTER_STORE_MAX = 4000
+let posterSaveTimer: number | undefined
+
+function rebasePoster(u: string): string {
+  const i = u.indexOf('/api/proxy/image?')
+  if (i < 0) return u
+  return apiBase() + u.slice(i)
+}
+
+function hydratePosters(): void {
+  try {
+    const raw = localStorage.getItem(POSTER_STORE_KEY)
+    if (!raw) return
+    const d = JSON.parse(raw) as { v?: number; at?: number; map?: Record<string, string> }
+    if (!d?.map || (d.at && Date.now() - d.at > POSTER_STORE_TTL)) return
+    const next: Record<string, string> = {}
+    let n = 0
+    for (const [k, v] of Object.entries(d.map)) {
+      if (typeof v !== 'string' || !v || n >= POSTER_STORE_MAX) continue
+      next[k] = rebasePoster(v)
+      n++
+    }
+    // 持久化的先铺，内存里已有的（如原生 mirror）优先
+    posters.value = { ...next, ...posters.value }
+  } catch {
+    /* 配额/隐私模式：没有持久化也能用，只是返回时会闪灰块 */
+  }
+}
+
+function savePostersNow(): void {
+  try {
+    const keys = Object.keys(posters.value)
+    const map: Record<string, string> = {}
+    // 只保留最近的 N 条（对象插入序≈写入先后）
+    for (const k of keys.slice(-POSTER_STORE_MAX)) map[k] = posters.value[k]
+    localStorage.setItem(
+      POSTER_STORE_KEY,
+      JSON.stringify({ v: 1, at: Date.now(), map }),
+    )
+  } catch {
+    /* 写满就算了，下次进页面重新刮 */
+  }
+}
+
+hydratePosters()
+watch(
+  posters,
+  () => {
+    if (typeof window === 'undefined') return
+    if (posterSaveTimer) window.clearTimeout(posterSaveTimer)
+    posterSaveTimer = window.setTimeout(() => {
+      posterSaveTimer = undefined
+      savePostersNow()
+    }, 800)
+  },
+  { deep: false },
+)
 /** 这次目录的刮削是否已经跑过（避免每次进出都重打外网） */
 const scrapedFor = ref('')
 /** 已经探过封面的目录位置（目录封面要逐个子目录列一次，不能重复打） */
@@ -305,7 +397,7 @@ async function runScrape(
   items.forEach((m, i) => {
     const w = wanted[i]
     if (!w || !m.poster) return
-    next[posterKey(lib, w.title, w.year)] = posterUrl(m.poster)
+    next[posterKey(lib, w.title, w.year)] = posterUrl(m.poster, 'm')
   })
   posters.value = next
   // TV 壳：把这批海报顺手存进应用私有目录，后端不可达时兜底（见 doMirror）。
@@ -372,7 +464,7 @@ async function doMirror(items: Array<{ poster?: string }>) {
     const mirror: Record<string, string> = JSON.parse(loadMetaMirror() || '{}')
     let changed = false
     for (const m of items) {
-      const remote = m.poster ? posterUrl(m.poster) : ''
+      const remote = m.poster ? posterUrl(m.poster, 'm') : ''
       if (!remote || mirror[remote]) continue
       const name = cachePoster(remote)
       if (name) {
@@ -499,7 +591,7 @@ async function runScrapeDirs(
     if (!c) return
     const kin = !c.fallback || !m.matchedTitle || titleKin(m.matchedTitle, c.fallback)
     if (m.poster && kin) {
-      next[dirKey(lib, c.dir.path)] = posterUrl(m.poster)
+      next[dirKey(lib, c.dir.path)] = posterUrl(m.poster, 'm')
       mirrored.push(m)
       return
     }
@@ -515,7 +607,7 @@ async function runScrapeDirs(
       const x = missed[j]
       const c = x && candidates[x.i]
       if (!m?.poster || !c) return
-      next[dirKey(lib, c.dir.path)] = posterUrl(m.poster)
+      next[dirKey(lib, c.dir.path)] = posterUrl(m.poster, 'm')
       mirrored.push(m)
     })
   }
@@ -626,6 +718,11 @@ function groupPosterOf(g: TitleGroup): string {
   return posterOf(scrapeTitleOf(g), g.year)
 }
 
+/** 影片层头图：卡片缓存的是 m_，详情区要 l_（posterBig 负责换算） */
+function bigGroupPosterOf(g: TitleGroup): string {
+  return posterBig(groupPosterOf(g))
+}
+
 /**
  * 海报加载失败。
  *
@@ -636,8 +733,12 @@ function groupPosterOf(g: TitleGroup): string {
 function onPosterError(key: string, e: Event) {
   const img = e.target as HTMLImageElement
   const cur = posters.value[key] || ''
-  if (cur.includes('l_ratio_poster')) {
-    posters.value = { ...posters.value, [key]: cur.replace(/l_ratio_poster/g, 's_ratio_poster') }
+  // 卡片存的是 m_（详情才用 l_）；旧持久化数据里可能还是 l_，两种都退回 s_
+  if (cur.includes('m_ratio_poster') || cur.includes('l_ratio_poster')) {
+    posters.value = {
+      ...posters.value,
+      [key]: cur.replace(/[ml]_ratio_poster/g, 's_ratio_poster'),
+    }
     img.src = posters.value[key]
     return
   }
@@ -684,7 +785,7 @@ async function rescrapeGroup(g: TitleGroup) {
     if (m.ok && m.poster) {
       posters.value = {
         ...posters.value,
-        [posterKey(currentLib.value, want, g.year)]: posterUrl(m.poster),
+        [posterKey(currentLib.value, want, g.year)]: posterUrl(m.poster, 'm'),
       }
       scrapeMsgOk.value = true
       scrapeMsg.value = `已匹配到「${m.title || want}」${m.year ? `（${m.year}）` : ''}`
@@ -1183,6 +1284,12 @@ onBeforeUnmount(() => {
   // 限流重试与长按计时器都要收掉，否则离页后还会去打外网/弹浮层
   if (retryTimer) clearTimeout(retryTimer)
   stopCardPress()
+  // 海报映射的延迟保存要赶在卸载前落盘，否则最后一批刮削结果会丢
+  if (posterSaveTimer) {
+    clearTimeout(posterSaveTimer)
+    posterSaveTimer = undefined
+    savePostersNow()
+  }
 })
 
 </script>
@@ -1311,7 +1418,7 @@ onBeforeUnmount(() => {
                 表现为"已绑定海报"但画面里始终是胶片占位图。
               -->
               <PosterImage
-                :src="groupPosterOf(activeGroup)"
+                :src="bigGroupPosterOf(activeGroup)"
                 :alt="activeGroup.title"
                 :proxied="false"
               />
@@ -1459,7 +1566,7 @@ onBeforeUnmount(() => {
                    封面取「目录里第一个影视」的刮削结果（dirPosterOf），
                    不是目录名去搜——分类名搜出来的是不相干的片子。 -->
               <button
-                v-for="d in top.dirs || []"
+                v-for="(d, i) in (top.dirs || [])"
                 :key="d.path"
                 class="group block w-full text-left"
                 @click="open(top.id, d.path, d.name)"
@@ -1470,7 +1577,8 @@ onBeforeUnmount(() => {
                     :src="dirPosterOf(d, top.id)"
                     :alt="d.name"
                     class="h-full w-full object-cover transition duration-300 group-hover:brightness-110"
-                    loading="lazy"
+                    :loading="i < 12 ? 'eager' : 'lazy'"
+                    decoding="async"
                     @error="onPosterError(dirKey(top.id, d.path), $event)"
                   />
                   <!-- 没刮到图时不再只给一个灰图标：露出片名，至少能看出"这是哪一部、
@@ -1514,9 +1622,9 @@ onBeforeUnmount(() => {
 
         <!-- 目录内：子目录 + 影片 -->
         <template v-else>
-          <div v-if="dirs.length" class="poster-grid mt-5" :style="colsStyle(cols)">
+          <div v-if="dirsShown.length" class="poster-grid mt-5" :style="colsStyle(cols)">
             <button
-              v-for="d in dirs"
+              v-for="(d, i) in dirsShown"
               :key="d.path"
               class="group block w-full text-left"
               @click="open(currentLib, d.path, d.name)"
@@ -1527,7 +1635,8 @@ onBeforeUnmount(() => {
                   :src="dirPosterOf(d)"
                   :alt="d.name"
                   class="h-full w-full object-cover transition duration-300 group-hover:brightness-110"
-                  loading="lazy"
+                  :loading="i < 12 ? 'eager' : 'lazy'"
+                  decoding="async"
                   @error="onPosterError(dirKey(currentLib, d.path), $event)"
                 />
                 <div
@@ -1553,10 +1662,18 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
+          <button
+            v-if="dirsLeft"
+            class="mx-auto mt-4 block rounded-md bg-field px-4 py-2 text-xs text-ink-2 transition hover:bg-card-hover"
+            @click="moreCards"
+          >
+            显示更多目录（还有 {{ dirsLeft }} 个）
+          </button>
+
           <!-- 影片：点开进「影片层」（详情页布局），不在这里直接播 -->
-          <div v-if="groups.length" class="poster-grid mt-5" :style="colsStyle(cols)">
+          <div v-if="groupsShown.length" class="poster-grid mt-5" :style="colsStyle(cols)">
             <button
-              v-for="g in groups"
+              v-for="(g, i) in groupsShown"
               :key="groupKey(g)"
               class="group block w-full text-left"
               @click="openGroup(g)"
@@ -1572,7 +1689,8 @@ onBeforeUnmount(() => {
                   :src="groupPosterOf(g)"
                   :alt="g.title"
                   class="h-full w-full object-cover transition duration-300 group-hover:brightness-110"
-                  loading="lazy"
+                  :loading="i < 12 ? 'eager' : 'lazy'"
+                  decoding="async"
                   @error="onPosterError(posterKey(currentLib, scrapeTitleOf(g), g.year), $event)"
                 />
                 <div
@@ -1610,6 +1728,14 @@ onBeforeUnmount(() => {
               </div>
             </button>
           </div>
+
+          <button
+            v-if="groupsLeft"
+            class="mx-auto mt-4 block rounded-md bg-field px-4 py-2 text-xs text-ink-2 transition hover:bg-card-hover"
+            @click="moreCards"
+          >
+            显示更多影片（还有 {{ groupsLeft }} 部）
+          </button>
 
           <p v-if="!dirs.length && !groups.length" class="mt-16 text-center text-sm text-ink-3">
             这个目录里没有视频文件。

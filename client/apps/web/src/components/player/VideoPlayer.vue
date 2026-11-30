@@ -2,7 +2,26 @@
 import { isBigScreenLandscape, isLandscapeViewport, showPlayerBackButton } from '@/compat/deviceForm'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import Hls from 'hls.js'
+import type HlsJs from 'hls.js'
+/*
+ * hls.js 动态加载（2026-11-30 性能批）。
+ *
+ * 之前是静态 import：进播放页必载 594KB（构建产物里的 hls-*.js），
+ * 连 mp4 / 片库直链也白载一遍才起播。改成只在 looksLikeHls 命中时
+ * 才 `import('hls.js')`；非 HLS 首播少一次大 chunk 解析。
+ */
+type HlsCtor = typeof import('hls.js').default
+let hlsCtor: HlsCtor | null = null
+async function loadHls(): Promise<HlsCtor | null> {
+  if (hlsCtor) return hlsCtor
+  try {
+    const mod = await import('hls.js')
+    hlsCtor = ((mod as unknown as { default?: HlsCtor }).default || mod) as HlsCtor
+    return hlsCtor
+  } catch {
+    return null
+  }
+}
 import { DanmakuRenderer, parseDanmakuXml, type Danmu } from './danmaku'
 import { getLocalDanmaku, putLocalDanmaku } from './danmakuStore'
 import RateSelect from './RateSelect.vue'
@@ -1706,7 +1725,7 @@ function toggleOutroMark() {
   )
 }
 
-const hls = shallowRef<Hls | null>(null)
+const hls = shallowRef<HlsJs | null>(null)
 /** dash.js 实例（DASH 源） */
 const dash = shallowRef<any>(null)
 const dm = shallowRef<DanmakuRenderer | null>(null)
@@ -2315,7 +2334,14 @@ function setupSource(url: string) {
     return
   }
 
-  if (isM3u8 && Hls.isSupported()) {
+  if (isM3u8) {
+    // 动态载入 hls.js（见顶部 loadHls 的说明）；加载失败退回浏览器原生
+    void (async () => {
+      const Hls = await loadHls()
+      if (!Hls || !Hls.isSupported()) {
+        v.src = url
+        return
+      }
     /*
      * 缓冲按设备分档（见 playbackPolicy.hlsBufferProfile）：
      * 原来写死 180/300 秒 / 120MB / 60 秒回看，4K 实测 renderer 469MB、
@@ -2550,6 +2576,7 @@ function setupSource(url: string) {
       failPlay(`${data.type} / ${data.details}`, classifyHlsDetail(data.details))
     })
     hls.value = h
+    })()
   } else {
     v.src = url
   }

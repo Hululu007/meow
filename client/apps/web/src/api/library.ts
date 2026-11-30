@@ -1220,18 +1220,55 @@ export interface ScrapeBatchResult {
  * 海报地址：走图片代理。
  *
  * 豆瓣图床有防盗链（直连返回 418），必须带 Referer 经后端取。
+ *
+ * @param size 取图尺寸（2026-11-30 性能批）：
+ *   - `l`（默认）大图 ~173KB，详情/影片头图用
+ *   - `m` 中图，卡片墙用（片库一眼几十张，l_ 的 10 倍流量不值得）
+ *   - `s` 兜底小图，`l_` 不存在时由 `@error` 退回去
  */
-export function posterUrl(src: string): string {
+export function posterUrl(src: string, size: 'l' | 'm' | 's' = 'l'): string {
   if (!src) return ''
   const b = apiBase()
-  // 豆瓣的小图（s_/m_）在 4K 电视上糊：同一文件 l_ 有 173 KB、s_ 只有 17 KB
-  // （实测三者都 200）。这里统一抬到大图，**旧缓存里的 s_ 也被抬上去**；
-  // 个别没有 l_ 的条目由 UI 的 @error 退回 s_（见 LibraryView.onPosterError）。
+  // 统一先抬到 l_ 作为基准（旧缓存里的 s_/m_ 也能被正确换算）
   const big = src
     .replace('/s_ratio_poster/', '/l_ratio_poster/')
     .replace('/m_ratio_poster/', '/l_ratio_poster/')
-  const q = new URLSearchParams({ url: big, referer: 'https://movie.douban.com/' })
+  const pick =
+    size === 'l'
+      ? big
+      : size === 'm'
+        ? big.replace('/l_ratio_poster/', '/m_ratio_poster/')
+        : big.replace('/l_ratio_poster/', '/s_ratio_poster/')
+  const q = new URLSearchParams({ url: pick, referer: 'https://movie.douban.com/' })
   return `${b}/api/proxy/image?${q}`
+}
+
+/**
+ * 把已生成的代理地址抬成大图（卡片存的是 m_，详情头图要 l_）。
+ *
+ * 入参形如 `…/api/proxy/image?url=<encoded>&referer=…`；不是代理地址
+ * （例如 TV 原生镜像的 `http://meow.local/...`）原样返回。
+ */
+export function posterBig(url: string): string {
+  if (!url) return ''
+  const i = url.indexOf('url=')
+  if (i < 0) return url
+  const head = url.slice(0, i + 4)
+  const tail = url.slice(i + 4)
+  const end = tail.indexOf('&')
+  const raw = end >= 0 ? tail.slice(0, end) : tail
+  const rest = end >= 0 ? tail.slice(end) : ''
+  let dec = raw
+  try {
+    dec = decodeURIComponent(raw)
+  } catch {
+    return url
+  }
+  const big = dec
+    .replace('/s_ratio_poster/', '/l_ratio_poster/')
+    .replace('/m_ratio_poster/', '/l_ratio_poster/')
+  if (big === dec) return url
+  return head + encodeURIComponent(big) + rest
 }
 
 // ---------------------------------------------------------------- 离线缓存

@@ -1267,6 +1267,36 @@ const guideChannels = computed<ChannelItem[]>(() => {
 })
 
 /**
+ * 台列表渐进渲染（2026-11-30 性能批）。
+ *
+ * <p>IPTV 列表实测 85 组 / 7085 台，单个分类也可能几百台。原来一次把整组
+ * 铺成 DOM，低端盒子上打开「分类-台」明显卡；现在先渲染 120 行，
+ * 底部按钮每次再放 120 行。TV 遥控器也能直接选中这个按钮。
+ */
+const GUIDE_STEP = 120
+const guideLimit = ref(GUIDE_STEP)
+const guideShown = computed(() => guideChannels.value.slice(0, guideLimit.value))
+const guideLeft = computed(() => Math.max(0, guideChannels.value.length - guideLimit.value))
+function moreGuide() {
+  guideLimit.value += GUIDE_STEP
+}
+/** 面板内滚动到底自动放下一段：面板里不放原生按钮（tv-nav 会抢方向键） */
+function onGuideScroll(e: Event) {
+  const el = e.currentTarget as HTMLElement | null
+  if (!el || !guideLeft.value) return
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) guideLimit.value += GUIDE_STEP
+}
+watch(guideGroup, () => {
+  guideLimit.value = GUIDE_STEP
+})
+// 当前选中台必须在已渲染段里（恢复上次位置/跨组定位时不要被切掉）
+watch(guideChannels, () => {
+  if (guideChannel.value >= guideLimit.value) {
+    guideLimit.value = Math.max(GUIDE_STEP, guideChannel.value + 1)
+  }
+})
+
+/**
  * 面板底部的"这一台的线路来自哪几个源"。
  *
  * <p>多源合并后同一个台可能有 6 条线路（来自 2 个源），台行的「6 线」
@@ -3397,7 +3427,7 @@ onBeforeUnmount(() => {
                 {{ error }}
               </p>
             </div>
-            <div class="guide-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            <div class="guide-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4" @scroll.passive="onGuideScroll">
               <div
                 v-for="(g, gi) in groups"
                 :key="keyOf(g)"
@@ -3432,9 +3462,9 @@ onBeforeUnmount(() => {
               <span class="truncate text-xs text-white/85">{{ groups[guideGroup]?.group }}</span>
               <span class="shrink-0 text-[11px] text-white/45">{{ guideChannels.length }} 台</span>
             </div>
-            <div class="guide-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            <div class="guide-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4" @scroll.passive="onGuideScroll">
               <div
-                v-for="(ch, i) in guideChannels"
+                v-for="(ch, i) in guideShown"
                 :key="ch.name"
                 role="button"
                 data-guide-col="channel"
@@ -3468,6 +3498,9 @@ onBeforeUnmount(() => {
                 >
                   {{ ch.urls.length }} 线
                 </span>
+              </div>
+              <div v-if="guideLeft" class="mb-4 mt-2 py-2 text-center text-[10px] text-white/45">
+                继续滚动加载（还有 {{ guideLeft }} 个）
               </div>
             </div>
           </div>

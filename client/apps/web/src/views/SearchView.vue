@@ -1,3 +1,44 @@
+<script lang="ts">
+/*
+ * ★ 搜索结果会话缓存必须放普通 <script>（模块作用域）：
+ *   <script setup> 顶层变量每个组件实例一份，卸载即销毁，返回时永远命不中
+ *   （LiveView 顶部的注释踩过同一条）。
+ *
+ * 只留最近 4 次搜索：结果 JSON 可能有几百 KB，不能像普通资源那样存 80 条。
+ */
+import type { VodItem } from '@/api/types'
+
+export interface SearchSnap {
+  scope: 'current' | 'all'
+  siteFilter: string | null
+  list: VodItem[]
+  groups: Array<{ vod_name: string; vod_pic: string; vod_remarks?: string; sources: any[] }>
+  listPage: number
+  listPageCount: number
+}
+const SNAP_MAX = 8
+const snapCache = new Map<string, SearchSnap>()
+
+function snapGet(key: string): SearchSnap | null {
+  const hit = snapCache.get(key)
+  if (!hit) return null
+  // 访问即刷新顺序（Map 插入序当 LRU）
+  snapCache.delete(key)
+  snapCache.set(key, hit)
+  return hit
+}
+
+function snapSet(key: string, data: SearchSnap): void {
+  snapCache.delete(key)
+  snapCache.set(key, data)
+  while (snapCache.size > SNAP_MAX) {
+    const oldest = snapCache.keys().next().value
+    if (oldest === undefined) break
+    snapCache.delete(oldest)
+  }
+}
+</script>
+
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -11,7 +52,6 @@ import {
   startSearch,
 } from '@/api'
 import { beginTrace, endTrace } from '@/trace'
-import type { VodItem } from '@/api/types'
 import { rankGroups } from '@/api/searchRank'
 import { siteAffinity } from '@/api/searchAffinity'
 import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
@@ -77,10 +117,12 @@ let runSeq = 0
 /**
  * 搜索轮询周期（毫秒）。
  *
- * 实测定出来的：首批结果 0.3~1.0 秒回来，3 秒轮询会错过"边出边看"；
- * 300ms 请求量又多一半。500ms 时一次搜索约 6~8 个请求。
+ * 实测：首批结果 0.3~1.0 秒回来，3 秒轮询会错过"边出边看"；500ms 时
+ * 一次搜索约 6~8 个请求，而每次快照是**整包 JSON**（实测单次 61KB）。
+ * 2026-11-30 性能批调到 800ms：首屏仍然 1 个轮询周期内出结果，
+ * 请求量降约 37%；真收尾时 done 那一拍不受影响。
  */
-const SEARCH_POLL_MS = 500
+const SEARCH_POLL_MS = 800
 /**
  * 本页第一次搜索是否还没跑完。
  *
@@ -151,6 +193,45 @@ if (typeof window !== 'undefined') {
 
 /** 按源筛选：null = 全部显示 */
 const siteFilter = ref<string | null>(null)
+
+/* ------------------------------------------------------------------ 会话缓存
+ * 从详情返回搜索页时组件会重挂（路由没有 keep-alive），旧实现会在挂载时
+ * 立刻清空结果再重新起聚合任务。后端逐源结果有 2 小时缓存，所以"重新搜"
+ * 本身不贵，贵的是**清空 + 骨架 + 重新轮询**造成的闪烁，以及丢失源筛选。
+ * 这里在有缓存时先渲染旧结果，再静默刷新（不先清空）。
+ */
+function snapKey(w: string): string {
+  return `search|${store.current || ''}|${w}`
+}
+
+function restoreSearchSnap(w: string): boolean {
+  const k = w.trim()
+  if (!k) return false
+  const hit = snapGet(snapKey(k))
+  if (!hit) return false
+  scope.value = hit.scope
+  siteFilter.value = hit.siteFilter
+  list.value = hit.list
+  groups.value = hit.groups
+  listPage.value = hit.listPage || 1
+  listPageCount.value = hit.listPageCount || 1
+  searchFinal.value = true
+  return !!(hit.list.length || hit.groups.length)
+}
+
+function saveSearchSnap(): void {
+  const k = wd.value.trim()
+  if (!k) return
+  if (!list.value.length && !groups.value.length) return
+  snapSet(snapKey(k), {
+    scope: scope.value,
+    siteFilter: siteFilter.value,
+    list: list.value,
+    groups: groups.value,
+    listPage: listPage.value,
+    listPageCount: listPageCount.value,
+  })
+}
 
 /**
  * 把「按片名合并的分组」摊平成「每个源一张卡片」。
@@ -304,31 +385,37 @@ const { cols: listCols } = useCardCols({ width: contentWidth })
  * 没有这个开关时，「重新搜索」和普通搜索完全一样 —— 后端有缓存，
  * 同词第二次是毫秒级返回同一份结果，用户点多少次都看不到新东西。
  * @param retry 内部用：本页第一次搜索已经自动重试过几次（见 catch 里的退避）
+ * @param silent 静默刷新：不清空已有结果、不丢源筛选（返回搜索页时用）
  */
-async function run(force = false, retry = 0) {
+async function run(force = false, retry = 0, silent = false) {
   const k = wd.value.trim()
   if (!k) return
   addSearchHistory(k)
   refreshHistory()
-  loading.value = true
+  const hadData = !!(list.value.length || groups.value.length)
+  loading.value = !silent || !hadData
   searchFinal.value = false
   searchStopped.value = false
   searchTaskId.value = ''
-  error.value = ''
-  list.value = []
-  groups.value = []
-  siteFilter.value = null
+  if (!silent) {
+    error.value = ''
+    list.value = []
+    groups.value = []
+    siteFilter.value = null
+    searchProgress.value = { returned: 0, total: 0 }
+    noiseFiltered.value = 0
+    noiseDowngraded.value = 0
+  }
   const runId = ++runSeq
-  searchProgress.value = { returned: 0, total: 0 }
-  noiseFiltered.value = 0
-  noiseDowngraded.value = 0
   try {
     if (scope.value === 'current' && store.current) {
       // 单源搜索也建树：失败时至少能看到"请求发了、后端回了什么码"
       beginTrace('search', 'search')
       const r = await fetchSearch(store.current, k, 1)
       if (runId !== runSeq) return
-      list.value = r.list || []
+      const got = r.list || []
+      // 静默刷新拿到空（源抖动）不要清掉上次的结果
+      if (!silent || got.length) list.value = got
       listPage.value = 1
       // 后端不给 pagecount：第 1 页有东西就假定还有下一页，翻到空页自然停
       listPageCount.value =
@@ -337,8 +424,8 @@ async function run(force = false, retry = 0) {
           : list.value.length
             ? 2
             : 1
-      if (!list.value.length) error.value = '该站点没有找到结果'
-      else maybeRevealResults()
+      if (!list.value.length && !silent) error.value = '该站点没有找到结果'
+      else if (list.value.length) maybeRevealResults()
       endTrace(list.value.length > 0, list.value.length ? undefined : 'SEARCH_EMPTY')
     } else {
       /*
@@ -416,7 +503,7 @@ async function run(force = false, retry = 0) {
         error.value = groups.value.length
           ? `部分结果已返回，但搜索任务出错：${networkErrorText(lastError, '重新搜索')}`
           : `搜索失败：${networkErrorText(lastError, '重新搜索')}`
-      } else if (!groups.value.length) {
+      } else if (!groups.value.length && !silent) {
         error.value = '所有站点都没有找到结果'
       }
     }
@@ -438,7 +525,7 @@ async function run(force = false, retry = 0) {
       await sleep(delay)
       // 等待期间换了关键词/又发起了新搜索：这次重试作废，交给新的那次
       if (runId !== runSeq || wd.value !== k) return
-      return run(force, retry + 1)
+      return run(force, retry + 1, silent)
     }
     error.value = networkErrorText(e, '重新搜索')
   } finally {
@@ -446,6 +533,8 @@ async function run(force = false, retry = 0) {
       loading.value = false
       searchFinal.value = true
       searchTaskId.value = ''
+      // 结果留一份给"返回搜索页"（下一次挂载先渲染，再静默刷新）
+      saveSearchSnap()
       // 重试时外层这一次的 finally 会因 runId 变化被跳过，由最后一次收尾
       firstRun = false
     }
@@ -471,6 +560,7 @@ function stopSearch() {
   runSeq++
   loading.value = false
   searchFinal.value = true
+  saveSearchSnap()
   if (id) void cancelSearch(id)
   try {
     reportClientLog('info', `search stop task=${id} hits=${hits.value.length}`)
@@ -524,6 +614,8 @@ async function loadMore() {
         : add.length
           ? next + 1
           : next
+    // 翻过的页记进会话缓存：返回搜索页时停在同一页
+    saveSearchSnap()
   } catch (e: any) {
     if (runId === runSeq) moreError.value = e?.message || String(e)
   } finally {
@@ -676,7 +768,20 @@ function openHit(h: Hit) {
  * 当成 force 参数 —— 字符串是 truthy，于是每次输入都走强刷，
  * 缓存完全失效，每次搜索都要 30 秒。
  */
-watch(wd, () => run(), { immediate: true })
+watch(
+  wd,
+  () => {
+    const k = wd.value.trim()
+    if (!k) return
+    /*
+     * 返回搜索页（同一个词）时先渲染上次结果，再静默刷新：
+     * 不清空、不出骨架、不丢源筛选。新词没有缓存，走正常清空路径。
+     */
+    const had = restoreSearchSnap(k)
+    void run(false, 0, had)
+  },
+  { immediate: true },
+)
 
 /**
  * TV 返回键：搜索态 → 回空闲态（清关键词），空闲态 → 放行给壳退出。
@@ -1098,14 +1203,14 @@ onBeforeUnmount(() => {
         <!-- 缩略图视图 -->
         <div v-if="layout === 'grid'" :key="`grid-${siteFilter || 'all'}`" class="poster-grid" :style="colsStyle(groupCols)">
           <button
-            v-for="h in shownHits"
+            v-for="(h, i) in shownHits"
             :key="h.key"
             class="group rounded-lg text-left"
             :title="`${h.vod_name} · ${h.site_name}`"
             @click="openHit(h)"
           >
             <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
-              <PosterImage :src="h.vod_pic" :alt="h.vod_name" img-class="transition duration-300 group-hover:scale-105" />
+              <PosterImage :src="h.vod_pic" :alt="h.vod_name" :priority="i < 12" img-class="transition duration-300 group-hover:scale-105" />
               <!-- 一卡一源（2026-11-30 用户裁定：不做同名合并，保持每个源一张卡） -->
               <span
                 class="absolute left-1.5 top-1.5 max-w-[calc(100%-0.75rem)] truncate rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-accent backdrop-blur"
@@ -1167,7 +1272,13 @@ onBeforeUnmount(() => {
 
     <!-- 单站结果 -->
     <div v-else-if="list.length" class="poster-grid mt-8" :style="colsStyle(listCols)">
-      <PosterCard v-for="item in list" :key="item.vod_id" :item="item" :site="store.current" />
+      <PosterCard
+        v-for="(item, i) in list"
+        :key="item.vod_id"
+        :item="item"
+        :site="store.current"
+        :priority="i < 12"
+      />
     </div>
     <!-- 单站翻页哨兵：进视野自动取下一页（`pagecount` 之前拿到就扔，见 script） -->
     <div

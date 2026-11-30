@@ -13,6 +13,7 @@ import { pushHistory, listHistory, type HistoryItem } from '@/stores/history'
 import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { cleanIntro } from '@/utils/introText'
+import { cacheGet, cacheSet } from '@/utils/resourceCache'
 
 // 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
 useReturnRestore('home')
@@ -79,6 +80,15 @@ function refreshResume(): void {
 }
 
 const resume = computed(() => resumeAll.value[0] || null)
+
+/**
+ * 续播卡背景图延后加载（2026-11-30 性能批）。
+ *
+ * <p>hero 背景是一张放大的大图（CSS background 立即请求），与下面片墙的
+ * 12 张海报抢同源连接，首屏图会整体晚一拍。挂载 250ms 后再上背景：
+ * 用户先看到模糊底 + 片墙，背景图随后补齐，观感更接近"内容先出来"。
+ */
+const heroImgOn = ref(false)
 
 /**
  * 设置页「外观 → 首页续播卡」的总开关。
@@ -293,6 +303,8 @@ function onResumeVisible(): void {
 
 onMounted(() => {
   refreshResume()
+  // hero 背景图延后一拍（见 heroImgOn 的说明），别跟片墙首屏图抢连接
+  window.setTimeout(() => (heroImgOn.value = true), 250)
   window.addEventListener('focus', refreshResume)
   window.addEventListener('meow:history-changed', refreshResume)
   window.addEventListener('meow:prefs', onPrefsChanged)
@@ -363,8 +375,6 @@ const { cols, compact } = useCardCols()
 const firstRows = computed(() => (compact.value ? 2 : 3))
 
 const hasMore = computed(() => pagecount.value === 0 || page.value < pagecount.value)
-/** 首屏是否已铺满 */
-const enough = computed(() => list.value.length >= firstRows.value * cols.value)
 
 function reset() {
   home.value = null
@@ -374,6 +384,78 @@ function reset() {
   page.value = 1
   pagecount.value = 0
   error.value = ''
+}
+
+/**
+ * 首页会话缓存（2026-11-30 性能批）：从详情返回时先渲染上次的分类和片单，
+ * 再后台刷新。没有它，返回 = 组件重挂 → 清空 → 骨架 → 重新打源站分类接口
+ * （分类接口在宿主侧没有缓存，见 `CmsSource.category`）。
+ */
+interface HomeSnap {
+  classes: HomeClass[]
+  tid: string
+  list: VodItem[]
+  page: number
+  pagecount: number
+}
+const HOME_CACHE_TTL = 30 * 60_000
+
+function homeCacheKey(s: string): string {
+  return `home:${s}`
+}
+
+/** 当前分类按站点记住：缓存过期也不该把用户从第 5 个分类踢回第 1 个 */
+function tidStoreKey(s: string): string {
+  return `meow.home.tid:${s}`
+}
+
+function savedTid(s: string): string {
+  try {
+    return localStorage.getItem(tidStoreKey(s)) || ''
+  } catch {
+    return ''
+  }
+}
+
+function saveTid(s: string, tid: string): void {
+  try {
+    if (s && tid) localStorage.setItem(tidStoreKey(s), tid)
+  } catch {
+    /* 隐私模式：丢了只是回到第一个分类 */
+  }
+}
+
+/** @returns 是否成功用缓存铺了首屏（调用方据此决定要不要出骨架） */
+function restoreHomeSnap(): boolean {
+  const s = site.value
+  if (!s) return false
+  const hit = cacheGet<HomeSnap>(homeCacheKey(s))
+  if (!hit || !hit.data?.list?.length) return false
+  const snap = hit.data
+  classes.value = snap.classes || []
+  list.value = snap.list
+  page.value = snap.page || 1
+  pagecount.value = snap.pagecount || 0
+  const want = savedTid(s)
+  activeTid.value =
+    snap.classes?.some((c) => c.type_id === snap.tid)
+      ? snap.tid
+      : snap.classes?.some((c) => c.type_id === want)
+        ? want
+        : (snap.classes?.[0]?.type_id ?? '')
+  return true
+}
+
+function saveHomeSnap(): void {
+  const s = site.value
+  if (!s || !list.value.length) return
+  cacheSet<HomeSnap>(homeCacheKey(s), {
+    classes: classes.value,
+    tid: activeTid.value,
+    list: list.value,
+    page: page.value,
+    pagecount: pagecount.value,
+  })
 }
 
 /**
@@ -391,22 +473,29 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /**
  * @param retry 内部用：本页首屏已经自动重试过几次（见 catch 里的退避）
+ * @param silent 静默刷新：不清空、不出骨架（返回首页/手动刷新时用旧内容顶着）
  */
-async function loadHome(retry = 0) {
+async function loadHome(retry = 0, silent = false) {
   // 后端不可达时不发请求：首页此时不渲染内容，发了只会累计网络失败、把横幅顶出来
   if (!site.value || !online.value) return
   const seq = ++homeSeq
   const siteAtStart = site.value
-  loading.value = true
-  error.value = ''
+  if (!silent) {
+    loading.value = true
+    error.value = ''
+  }
   try {
     const h = await fetchHome(siteAtStart)
     if (seq !== homeSeq) return
     home.value = h
     classes.value = h.class || []
     if (classes.value.length) {
-      activeTid.value = classes.value[0].type_id
-      await fillFirstScreen()
+      // 记住用户上次选的分类：缓存恢复、静默刷新、换分类都靠它
+      const want = activeTid.value || savedTid(siteAtStart)
+      activeTid.value = classes.value.some((c) => c.type_id === want)
+        ? want
+        : classes.value[0].type_id
+      await fillFirstScreen(silent)
     } else if (h.list?.length) {
       /*
        * ★ 分类为空但列表有数据（2026-11-25 用户报「首页分类胶囊偶现不显示，
@@ -416,14 +505,20 @@ async function loadHome(retry = 0) {
       if (retry < 1) {
         await sleep(600)
         if (seq !== homeSeq || site.value !== siteAtStart) return
-        return loadHome(retry + 1)
+        return loadHome(retry + 1, silent)
       }
       list.value = h.list
-    } else {
+      saveHomeSnap()
+    } else if (!silent) {
       error.value = '该站点返回空数据（源可能已失效）'
     }
   } catch (e: any) {
     if (seq !== homeSeq) return
+    /*
+     * 静默刷新失败：旧内容已经在屏幕上，不报错、不重试 —— 用户不该因为
+     * 后台刷新失败看到一整块错误横幅。
+     */
+    if (silent) return
     /*
      * 冷启动竞态：保持 loading（界面是骨架屏而不是错误页），退避后再来一次。
      * 给用户的观感是"首屏慢了一点"，而不是先甩一整页 Failed to fetch。
@@ -438,44 +533,57 @@ async function loadHome(retry = 0) {
       await sleep(delay)
       // 等待期间换了站点/又刷新了一次：这次重试作废，交给新的那次
       if (seq !== homeSeq || site.value !== siteAtStart) return
-      return loadHome(retry + 1)
+      return loadHome(retry + 1, silent)
     }
     error.value = networkErrorText(e, '刷新')
   } finally {
     if (seq === homeSeq) {
-      loading.value = false
-      // 重试时外层这一次会被 seq 变化跳过，由最后一次收尾
+      if (!silent) loading.value = false
       firstLoad = false
     }
   }
 }
 
 /**
- * 拉第一页；若不足 18 个（有些源每页只给 10 条），继续拉下一页直到铺满或没有更多。
+ * 拉第一页；若不足一屏（有些源每页只给 10 条），继续拉下一页直到铺满或没有更多。
+ *
+ * @param silent 不清空已有列表、锁着不出骨架；结果攒齐后一次性替换
  */
-async function fillFirstScreen() {
-  loading.value = true
-  list.value = []
-  page.value = 0
-  error.value = ''
+async function fillFirstScreen(silent = false) {
+  if (!silent) {
+    loading.value = true
+    list.value = []
+    page.value = 0
+    error.value = ''
+  }
+  const acc: VodItem[] = []
+  let pg = 0
+  let pc = pagecount.value
+  const target = firstRows.value * cols.value
   try {
-    while (!enough.value && hasMore.value) {
-      const next = page.value + 1
+    while (acc.length < target && (pc === 0 || pg < pc)) {
+      const next = pg + 1
       const r = await fetchCategory(site.value, activeTid.value, next)
       const got = r.list || []
-      list.value = [...list.value, ...got]
-      page.value = Number(r.page || next)
-      pagecount.value = Number(r.pagecount || 0)
+      acc.push(...got)
+      pg = Number(r.page || next)
+      pc = Number(r.pagecount || 0)
       if (!got.length) break
-      // 源不返回 pagecount 时，避免无限循环
-      if (pagecount.value === 0 && got.length === 0) break
-      if (page.value >= 20) break
+      if (pg >= 20) break
     }
-    if (!list.value.length) error.value = '该分类暂无数据'
+    if (!acc.length) {
+      if (!silent) error.value = '该分类暂无数据'
+      return
+    }
+    list.value = acc
+    page.value = pg
+    pagecount.value = pc
+    error.value = ''
+    saveHomeSnap()
   } catch (e: any) {
-    error.value = networkErrorText(e, '刷新')
+    if (!silent) error.value = networkErrorText(e, '刷新')
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -493,6 +601,8 @@ async function loadCategory(p: number) {
     page.value = Number(r.page || p)
     pagecount.value = Number(r.pagecount || 0)
     error.value = ''
+    // 翻过的页也要记进缓存：返回首页时用户看到的是同一屏，不是回到第一页
+    saveHomeSnap()
   } catch (e: any) {
     error.value = networkErrorText(e, '重试')
   } finally {
@@ -510,6 +620,8 @@ function needsMoreFill() {
 function switchClass(tid: string) {
   if (tid === activeTid.value) return
   activeTid.value = tid
+  // 记住这个分类：详情返回 / 冷启动都回到用户看的那一档
+  saveTid(site.value, tid)
   list.value = []
   error.value = ''
   window.scrollTo({ top: 0 })
@@ -638,7 +750,8 @@ onBeforeUnmount(() => {
 })
 
 function onRefreshHome() {
-  void loadHome()
+  // 有内容就静默刷新（不出骨架、不闪）；空页才走带骨架的正常加载
+  void loadHome(0, list.value.length > 0)
 }
 
 /** 打开顶栏的站点下拉（错误态「换个站点」用，下拉状态归 AppHeader 管） */
@@ -686,7 +799,7 @@ function onPullEnd() {
   pullActive = false
   const go = pull.value >= PULL_TRIGGER
   pull.value = 0
-  if (go) void loadHome()
+  if (go) void loadHome(0, list.value.length > 0)
 }
 
 /** 记住点过的影片，供历史页使用 */
@@ -715,8 +828,13 @@ watch(
     if (prev && cur && cur === prev) return
     // 离线期间不预取：等 meow:backend-online 再拉
     if (!online.value) return
-    reset()
-    loadHome()
+    /*
+     * 有会话缓存就先铺上再后台刷新（返回体感，2026-11-30 性能批）。
+     * 没有缓存（首次进 / 换站点）才 reset 出骨架。
+     */
+    const had = restoreHomeSnap()
+    if (!had) reset()
+    void loadHome(0, had)
   },
   { immediate: true },
 )
@@ -858,7 +976,7 @@ watch(
         <!-- 背景：同一张海报放大 + 模糊，只做氛围；TV/老内核由 CSS 关掉 filter -->
         <div
           class="hero-bg pointer-events-none absolute inset-0"
-          :style="{ backgroundImage: `url(${proxyImage(resumePic)})` }"
+          :style="heroImgOn ? { backgroundImage: `url(${proxyImage(resumePic)})` } : undefined"
           aria-hidden="true"
         />
         <div class="hero-scrim pointer-events-none absolute inset-0" />
@@ -870,7 +988,7 @@ watch(
             :aria-label="`继续观看 ${resume.vod_name}`"
             @click="openResume"
           >
-            <PosterImage :src="resumePic" :alt="resume.vod_name" />
+            <PosterImage :src="resumePic" :alt="resume.vod_name" priority />
           </button>
           <div class="relative min-w-0 flex-1 lg:max-w-[30rem]">
             <!-- 评分放左栏右上角（用户指定位置）：只有 detail 带分才显示 -->
@@ -983,8 +1101,8 @@ watch(
       </div>
 
       <div class="poster-grid" :style="colsStyle(cols)">
-        <div v-for="item in list" :key="item.vod_id" class="fade-up">
-          <PosterCard :item="item" :site="site" @open="remember" />
+        <div v-for="(item, i) in list" :key="item.vod_id" class="fade-up">
+          <PosterCard :item="item" :site="site" :priority="i < 12" @open="remember" />
         </div>
       </div>
 

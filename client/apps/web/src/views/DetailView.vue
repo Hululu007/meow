@@ -27,6 +27,7 @@ import { getPrefs } from '@/stores/prefs'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { cleanIntro, cleanLine, pickVodName } from '@/utils/introText'
+import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { isFnosAppWebView } from '@/compat/shell'
 
 const route = useRoute()
@@ -212,14 +213,50 @@ function onToggleFavorite() {
   })
 }
 
-async function load() {
-  loading.value = true
-  error.value = ''
-  fallbackTitle.value = ''
+/**
+ * 详情会话缓存（2026-11-30 性能批）。
+ *
+ * <p>播放页 → 返回详情会重新挂载并再打一次 `/detail`（宿主 CmsSource 没有
+ * 详情缓存，一次 0.2~2 秒）。详情在几分钟内不会变，这里记住"影片 + 线路表"，
+ * 返回先渲染，再静默刷新。
+ */
+type DetailLines = Array<{ name: string; episodes: Array<{ name: string; url: string }> }>
+const DETAIL_TTL = 5 * 60_000
+
+function detailKey(s: string, i: string): string {
+  return `detail:${s}:${i}`
+}
+
+function restoreDetail(): boolean {
+  const hit = cacheGet<{ v: VodItem; lines: DetailLines }>(detailKey(site, id), DETAIL_TTL)
+  const d = hit?.data
+  if (!d?.v) return false
+  item.value = d.v
+  lines.value = d.lines || []
+  loading.value = false
+  if (lines.value.length > 1) {
+    const want = getLinePref(site, d.v.vod_id || id)
+    const i = lines.value.findIndex((l) => l.name === want)
+    if (i >= 0) activeLine.value = i
+  }
+  // 本地状态（收藏/新集数）在恢复时立刻对齐，不等后台刷新
+  syncFavorite()
+  computeNewEpisodes(d.v)
+  return true
+}
+
+async function load(silent = false) {
+  if (!silent) {
+    loading.value = true
+    error.value = ''
+    fallbackTitle.value = ''
+  }
   try {
     const r = await fetchDetail(site, id)
     const v = r.list?.[0]
     if (!v) {
+      // 静默刷新拿到空（源抖动）：保留屏幕上的旧详情，不报错也不跳搜索
+      if (silent) return
       /*
        * 该源拿不到详情 → 直接转去搜索页搜片名（2026-11-03 用户要求）。
        *
@@ -257,6 +294,8 @@ async function load() {
     if (v.vod_name) v.vod_name = pickVodName(v.vod_name)
     item.value = v
     lines.value = parsePlayLines(v.vod_play_from || '', v.vod_play_url || '')
+    // 记住这次详情：返回详情页先渲染，再静默刷新（见 restoreDetail）
+    cacheSet(detailKey(site, id), { v, lines: lines.value })
     if (!lines.value.length) {
       error.value = '该片暂无播放源'
       // 没有播放源 → 主动找「其他源」，空态直接给能播的清单（2026-11-30）
@@ -288,9 +327,9 @@ async function load() {
     void loadCredits()
     maybePrefetchFirstDanmaku(v.vod_name || '')
   } catch (e: any) {
-    error.value = e?.message || String(e)
+    if (!silent) error.value = e?.message || String(e)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -765,7 +804,9 @@ function clock(s: number): string {
 onMounted(() => {
   // 窗口/字体变化（TV 根字号随视口阶梯）会改变行宽，折叠判定要重量
   window.addEventListener('resize', onDescResize)
-  void load()
+  // 有缓存先渲染（播放页返回时不再闪骨架），再静默刷新
+  const had = restoreDetail()
+  void load(had)
 })
 
 onBeforeUnmount(() => {

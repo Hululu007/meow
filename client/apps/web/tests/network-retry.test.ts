@@ -90,7 +90,7 @@ describe('搜索页接线', () => {
 
   it('首次搜索失败走退避重试，且不再透传英文', () => {
     expect(view).toContain('nextRetryDelay({ firstRun, retry, error: e, sameKeyword: wd.value === k })')
-    expect(view).toContain('return run(force, retry + 1)')
+    expect(view).toContain('return run(force, retry + 1, silent)')
     expect(view).not.toContain('error.value = e?.message || String(e)')
     expect(view).toContain("networkErrorText(e, '重新搜索')")
   })
@@ -109,8 +109,8 @@ describe('首页接线', () => {
   const view = read('views', 'HomeView.vue')
 
   it('首屏 /home 失败走退避重试', () => {
-    expect(view).toContain('async function loadHome(retry = 0)')
-    expect(view).toContain('return loadHome(retry + 1)')
+    expect(view).toContain('async function loadHome(retry = 0, silent = false)')
+    expect(view).toContain('return loadHome(retry + 1, silent)')
     expect(view).toMatch(/finally \{\s*if \(seq === homeSeq\)/)
   })
 
