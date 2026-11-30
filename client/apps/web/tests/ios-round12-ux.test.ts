@@ -60,7 +60,7 @@ describe('首页分类胶囊偶发为空', () => {
   it('home 返回空 class 但带列表时重拉一次', () => {
     const fn = home.slice(home.indexOf('async function loadHome('))
     expect(fn).toContain('if (retry < 1)')
-    expect(fn).toContain('return loadHome(retry + 1)')
+    expect(fn).toContain('return loadHome(retry + 1')
   })
 })
 

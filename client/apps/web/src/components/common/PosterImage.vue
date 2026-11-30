@@ -20,8 +20,15 @@ const props = withDefaults(
     proxied?: boolean
     /** 追加到 <img> 上的类（hover 缩放等），不能写在组件 class 上——那会落到根 div */
     imgClass?: string
+    /**
+     * 首屏图：eager 加载 + 高优先级。
+     *
+     * 卡片墙默认 lazy（滚到才拉），但**首屏那几张** lazy 会晚一帧才发起请求，
+     * 用户看到的就是"卡片先出来、图后到"（片库最明显）。前 12 张标 priority。
+     */
+    priority?: boolean
   }>(),
-  { src: '', alt: '', proxied: true, imgClass: '' },
+  { src: '', alt: '', proxied: true, imgClass: '', priority: false },
 )
 
 const failed = ref(false)
@@ -74,7 +81,9 @@ function retry(e: Event) {
       v-if="url && !failed"
       :src="url"
       :alt="alt"
-      loading="lazy"
+      :loading="priority ? 'eager' : 'lazy'"
+      :fetchpriority="priority ? 'high' : 'auto'"
+      decoding="async"
       referrerpolicy="no-referrer"
       class="h-full w-full object-cover transition-opacity duration-300"
       :class="[imgClass, loaded ? 'opacity-100' : 'opacity-0']"

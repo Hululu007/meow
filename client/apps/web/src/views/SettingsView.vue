@@ -5091,7 +5091,10 @@ onMounted(async () => {
   if (desktop) {
     // 插件可能晚于页面就绪：把输入框对齐到真实在用的地址
     syncApiUrlFromRuntime()
-    pluginTimer = window.setInterval(refreshPlugins, 3000)
+    // 页面不可见时不打（PC 壳本地 IPC 也有成本，且没人看）
+    pluginTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshPlugins()
+    }, 3000)
     // 插件源跟随应用更新源（默认开；已有自定义源时不抢当前选择）
     void syncPluginAppSource().then(() => loadIndex())
     // 拉一次远端索引（失败不阻塞页面，用户仍可导入本地包）

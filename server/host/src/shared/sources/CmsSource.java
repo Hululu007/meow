@@ -48,6 +48,27 @@ public final class CmsSource {
     /** 失败缓存：只挡"同一个站连点几次"，不长期掩盖源站恢复 */
     private static final long FAIL_TTL_MS = 60 * 1000L;
 
+    /**
+     * 分类页短缓存（2026-11-30 性能批）。
+     *
+     * <p>首页的 `/home` 早就有 10 分钟缓存，但 `/category` 一直直连源站 ——
+     * 于是"从详情返回首页/分类"每次都要重新打一次源站（连 3s / 读 6s），
+     * 用户看到的就是骨架屏重来。分类页内容变化很慢，2 分钟内直接复用。
+     * 换分类/翻页各自是独立 key，互不影响；用户手动刷新最多多等 2 分钟。
+     */
+    private static final long CAT_TTL_MS = 2 * 60_000L;
+    private static final int CAT_MAX = 400;
+    private static final Map<String, CatCache> CAT_CACHE = new ConcurrentHashMap<>();
+
+    private static final class CatCache {
+        final long at = System.currentTimeMillis();
+        final String json;
+
+        CatCache(String json) {
+            this.json = json;
+        }
+    }
+
     private static final Map<String, Cache> CACHE = new ConcurrentHashMap<>();
 
     private static final class Cache {
@@ -150,9 +171,19 @@ public final class CmsSource {
             }
             q = "ac=detail&pg=" + pg + "&" + param + "=" + enc(tid);
         }
+        // 分类页短缓存：key 带 base/tid/页码（见 CAT_TTL_MS）
+        String ck = base + "|" + tid + "|" + pg;
+        CatCache hit = CAT_CACHE.get(ck);
+        if (hit != null && System.currentTimeMillis() - hit.at < CAT_TTL_MS) return hit.json;
         JSONObject j = get(base, q);
         if (j == null) return "{\"list\":[]}";
-        return listJson(j);
+        String json = listJson(j);
+        if (CAT_CACHE.size() > CAT_MAX) {
+            long now = System.currentTimeMillis();
+            CAT_CACHE.entrySet().removeIf(e -> now - e.getValue().at > CAT_TTL_MS);
+        }
+        CAT_CACHE.put(ck, new CatCache(json));
+        return json;
     }
 
     private static String detail(String base, String id) throws Exception {

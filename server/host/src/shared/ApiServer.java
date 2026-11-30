@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.zip.GZIPOutputStream;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -450,6 +451,24 @@ public class ApiServer {
 
     private static final Map<String, Object> CACHE = new ConcurrentHashMap<>();
     private static final ExecutorService POOL = Executors.newFixedThreadPool(12);
+    /**
+     * 图片上游拉取并发闸（2026-11-30 性能批）。
+     *
+     * <p>图片代理和 API 共用 HTTP 监听线程：一张坏图床（connect 6s / read 15s）
+     * 就会占住一个线程，几十张同时拉会把 API 一起拖到无响应（历史上出现过
+     * `/api/proxy/image` 单请求 229s）。上游拉取最多 16 个并发，其余线程留给
+     * 普通 API；缓存命中的图片不走这里，不受影响。
+     */
+    private static final java.util.concurrent.Semaphore IMAGE_UPSTREAM =
+            new java.util.concurrent.Semaphore(16);
+    /**
+     * 同 URL 图片并发合并（single-flight）：详情海报和卡片墙经常同时请求
+     * 同一张图，多条重试也可能撞在一起。只让第一条去拉，其余等它的字节；
+     * 等不到（超时/失败）再各自回退拉取。（2026-11-30 性能批）
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<String,
+            java.util.concurrent.CompletableFuture<byte[]>> IMAGE_INFLIGHT =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * 扇出池：搜索 / 直播这类「一次打 200+ 个源」的场景专用。
@@ -14999,6 +15018,27 @@ public class ApiServer {
         //
         //   做法：DoH 拿全部候选 IP，按顺序试，连上就用（Host 头保持域名，
         //   SNI 不变，并补主机名校验）。safeDns 关闭时退回单连接（保持原行为）。
+        // ★ 同 URL 并发合并（single-flight）：详情海报与卡片墙常同时要同一张图。
+        java.util.concurrent.CompletableFuture<byte[]> flight = new java.util.concurrent.CompletableFuture<>();
+        java.util.concurrent.CompletableFuture<byte[]> ahead = IMAGE_INFLIGHT.putIfAbsent(realUrl, flight);
+        boolean flightLeader = ahead == null;
+        if (ahead != null) {
+            try {
+                byte[] b = ahead.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                if (b != null && b.length > 0) {
+                    // 复用 leader 拉到的字节（格式过滤已在 leader 做过）
+                    writeImageResponse(ex, realUrl, b, null, null);
+                    return;
+                }
+            } catch (Exception ignored) {
+                /* 等不到（超时/leader 失败）就自己拉 */
+            }
+        }
+        //
+        // ★ 图片上游拉取限流（2026-11-30 性能批）：和 API 共用监听线程，
+        //   慢图床最多占 16 个线程；缓存命中不走这里，不受影响。
+        IMAGE_UPSTREAM.acquireUninterruptibly();
+        try {
         HttpURLConnection c = null;
         IOException lastErr = null;
         // 多 IP 分支在 getResponseCode() 前就把请求头设完了；单路径分支在下面补。
@@ -15161,15 +15201,33 @@ public class ApiServer {
 
         // 能识别就按真实格式下发；识别不出才退回上游的 Content-Type。
         // 只认浏览器都支持的四种（jpeg/png/gif/webp），webp 自 Chrome 32 起支持。
-        String outCt = real == null ? (ct == null ? "image/jpeg" : ct) : ("image/" + real);
-        // 顺手落盘，下次断网也能出图。这里不阻塞响应：失败只记一条 warn。
-        core.PosterStore.put(realUrl, data, real);
+        writeImageResponse(ex, realUrl, data, real, ct);
+        if (flightLeader) flight.complete(data);
+        } finally {
+            IMAGE_UPSTREAM.release();
+            if (flightLeader) {
+                // success 时已在上面 complete(data)，这里的 null 是 no-op
+                flight.complete(null);
+                IMAGE_INFLIGHT.remove(realUrl, flight);
+            }
+        }
+    }
+
+    /** 统一的图片成功响应（上游拉取 / single-flight 跟随者共用）。 */
+    private static void writeImageResponse(HttpExchange ex, String realUrl, byte[] data,
+                                           String sniffed, String upstreamCt) throws IOException {
+        String real = sniffed != null ? sniffed : sniffImageType(data);
+        String outCt = real == null
+                ? (upstreamCt == null ? "image/jpeg" : upstreamCt)
+                : ("image/" + real);
         ex.getResponseHeaders().set("Content-Type", outCt);
         ex.getResponseHeaders().set("Cache-Control", "public, max-age=86400");
         applyCors(ex);
         ex.sendResponseHeaders(200, data.length);
         ex.getResponseBody().write(data);
         ex.close();
+        // 响应先发，落盘/索引交后台线程（PosterStore.putAsync，2026-11-30 性能批）
+        core.PosterStore.putAsync(realUrl, data, real);
     }
 
     /**
@@ -17857,6 +17915,25 @@ public class ApiServer {
          */
         ex.getResponseHeaders().set("Cache-Control", "no-store, no-cache, must-revalidate");
         ex.getResponseHeaders().set("Pragma", "no-cache");
+        /*
+         * gzip（2026-11-30 性能批）：搜索快照单次实测 61KB、首页/诊断更大，
+         * 之前一直明文发。文本类响应超过 1KB 且客户端声明 gzip 就压；
+         * 图片/分片不走这里，不受影响。
+         */
+        boolean gzip = false;
+        if (data.length > 1024) {
+            String ae = ex.getRequestHeaders().getFirst("Accept-Encoding");
+            gzip = ae != null && ae.toLowerCase().contains("gzip");
+        }
+        if (gzip) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.max(256, data.length / 3));
+            try (GZIPOutputStream gz = new GZIPOutputStream(bos)) {
+                gz.write(data);
+            }
+            data = bos.toByteArray();
+            ex.getResponseHeaders().set("Content-Encoding", "gzip");
+            ex.getResponseHeaders().set("Vary", "Accept-Encoding");
+        }
         ex.sendResponseHeaders(code, data.length);
         ex.getResponseBody().write(data);
         ex.close();

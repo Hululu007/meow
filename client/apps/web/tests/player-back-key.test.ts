@@ -33,6 +33,12 @@ function fakeMedia(wrapper: ReturnType<typeof mountPlayer>) {
 
 const back = () => (window as unknown as { __meowTvConsumeBack?: () => boolean }).__meowTvConsumeBack?.()
 
+/**
+ * hls.js 自 2026-11-30 起是动态 import（非 HLS 不再白载 594KB），
+ * 挂载后要等它 resolve 才会给 <video> 设 blob src。
+ */
+const settle = () => new Promise((r) => setTimeout(r, 50))
+
 beforeEach(() => {
   __resetPrefsCache()
   localStorage.clear()
@@ -43,6 +49,7 @@ beforeEach(() => {
 describe('返回键：有东西显示时只隐藏，不碰播放', () => {
   it('控制栏显示时第一次返回 = 收控制栏，不弹提示也不暂停', async () => {
     const w = mountPlayer({ src: 'http://x/a.m3u8' })
+    await settle()
     const { v, calls } = fakeMedia(w)
     // 挂载时控制栏是显示的
     expect(w.findAll('.meow-ctrl-bar').every((b) => !b.classes().includes('invisible'))).toBe(true)
@@ -60,6 +67,7 @@ describe('返回键：有东西显示时只隐藏，不碰播放', () => {
 describe('返回键：两段退出（先提示、再退出），全程不暂停', () => {
   it('第一次只弹提示；提示期内再按 → 交还壳（return false）并停媒体', async () => {
     const w = mountPlayer({ src: 'http://x/a.m3u8' })
+    await settle()
     const { v, calls } = fakeMedia(w)
     back() // 收掉挂载时的控制栏
     await w.vm.$nextTick()
@@ -102,6 +110,7 @@ describe('返回键：两段退出（先提示、再退出），全程不暂停'
 
   it('暂停状态下同样只提示，第二下才退出', async () => {
     const w = mountPlayer({ src: 'http://x/a.m3u8' })
+    await settle()
     const { v, calls } = fakeMedia(w)
     Object.defineProperty(v, 'paused', { value: true, configurable: true, writable: true })
     back()

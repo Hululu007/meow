@@ -19,6 +19,11 @@ import { fetchCategory, fetchHome } from '@/api'
 import type { FilterGroup, HomeClass, VodItem } from '@/api/types'
 import PosterCard from '@/components/common/PosterCard.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
+import { useReturnRestore } from '@/composables/useReturnRestore'
+import { cacheGet, cacheSet } from '@/utils/resourceCache'
+
+// 从详情返回时恢复滚动位置（与首页/片库一致）
+useReturnRestore('category')
 
 const route = useRoute()
 const router = useRouter()
@@ -55,7 +60,58 @@ const hasMore = computed(
   () => page.value < MAX_PAGE && (pagecount.value === 0 || page.value < pagecount.value),
 )
 
-async function loadClasses() {
+/**
+ * 分类页会话缓存（2026-11-30 性能批）：每个站点只记"最后一次看到的分类现场"。
+ *
+ * <p>从详情返回时组件会重挂（路由没有 keep-alive），若不恢复就是骨架 + 重新
+ * 打源站分类接口。这里记分类胶囊、筛选、片单和翻页位置，返回先铺旧内容，
+ * 再静默刷新。
+ */
+interface CatSnap {
+  tid: string
+  filters: Record<string, string>
+  list: VodItem[]
+  page: number
+  pagecount: number
+  classes: HomeClass[]
+  allFilters: Record<string, FilterGroup[]>
+}
+
+function catKey(s: string): string {
+  return `cat:${s}`
+}
+
+function catRestore(): boolean {
+  const s = site.value
+  if (!s) return false
+  const hit = cacheGet<CatSnap>(catKey(s))
+  if (!hit || !hit.data?.list?.length) return false
+  const d = hit.data
+  activeTid.value = d.tid || activeTid.value
+  filterValues.value = d.filters || {}
+  list.value = d.list
+  page.value = d.page || 1
+  pagecount.value = d.pagecount || 0
+  if (d.classes?.length) classes.value = d.classes
+  if (d.allFilters && Object.keys(d.allFilters).length) allFilters.value = d.allFilters
+  return true
+}
+
+function catSave(): void {
+  const s = site.value
+  if (!s || !activeTid.value || !list.value.length) return
+  cacheSet<CatSnap>(catKey(s), {
+    tid: activeTid.value,
+    filters: { ...filterValues.value },
+    list: list.value,
+    page: page.value,
+    pagecount: pagecount.value,
+    classes: classes.value,
+    allFilters: allFilters.value,
+  })
+}
+
+async function loadClasses(silent = false) {
   if (!site.value) return
   try {
     const h = await fetchHome(site.value)
@@ -64,25 +120,33 @@ async function loadClasses() {
     allFilters.value = h.filters || {}
     if (!activeTid.value && classes.value.length) activeTid.value = classes.value[0].type_id || ''
   } catch {
-    classes.value = []
+    // 静默刷新失败保留旧胶囊；首屏失败才清空（源可能真挂了）
+    if (!silent) classes.value = []
   }
 }
 
-async function loadFirst() {
+async function loadFirst(silent = false) {
   if (!site.value || !activeTid.value) return
-  loading.value = true
-  error.value = ''
-  list.value = []
-  page.value = 0
-  pagecount.value = 0
+  if (!silent) {
+    loading.value = true
+    error.value = ''
+    list.value = []
+    page.value = 0
+    pagecount.value = 0
+  }
   try {
     const r = await fetchCategory(site.value, activeTid.value, 1, filterValues.value)
-    list.value = r.list || []
+    const got = r.list || []
+    // 静默刷新拿到空（源抖动）不要清掉旧片单
+    if (silent && !got.length) return
+    list.value = got
     page.value = Number(r.page || 1)
     pagecount.value = Number(r.pagecount || 0)
-    if (!list.value.length) error.value = '该分类暂无数据'
+    if (!got.length) error.value = '该分类暂无数据'
+    else error.value = ''
+    catSave()
   } catch (e: any) {
-    error.value = e?.message || String(e)
+    if (!silent) error.value = e?.message || String(e)
   } finally {
     loading.value = false
   }
@@ -100,6 +164,7 @@ async function loadMore() {
     list.value = [...list.value, ...got.filter((x) => !seen.has(x.vod_id))]
     page.value = Number(r.page || next)
     pagecount.value = Number(r.pagecount || 0)
+    catSave()
   } catch (e: any) {
     error.value = e?.message || String(e)
   } finally {
@@ -150,8 +215,10 @@ function pickClass(tid: string) {
 
 onMounted(async () => {
   window.addEventListener('scroll', onScroll, { passive: true })
-  await loadClasses()
-  await loadFirst()
+  // 有上次现场就先铺（返回体感），再静默刷新
+  const had = catRestore()
+  await loadClasses(had)
+  await loadFirst(had)
   await nextTick()
   if (needsFill()) loadMore()
 })
@@ -161,8 +228,15 @@ onBeforeUnmount(() => window.removeEventListener('scroll', onScroll))
 // 换站点（从首页切源后点分类）时整体重来
 watch(site, async () => {
   activeTid.value = String(route.query.tid || '')
-  await loadClasses()
-  await loadFirst()
+  filterValues.value = {}
+  classes.value = []
+  allFilters.value = {}
+  list.value = []
+  page.value = 0
+  pagecount.value = 0
+  const had = catRestore()
+  await loadClasses(had)
+  await loadFirst(had)
 })
 </script>
 

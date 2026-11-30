@@ -9,7 +9,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 海报图片落盘。
@@ -59,6 +66,36 @@ public final class PosterStore {
     /** 单张超过这个大小就不存（防止把视频/畸形响应当图片存进来）。 */
     private static final int MAX_ONE = 8 * 1024 * 1024;
 
+    /**
+     * 内存 LRU（2026-11-30 性能批）。
+     *
+     * <p>命中时原来每次 `Files.readAllBytes`：容器在 SSD 上几毫秒，
+     * 但 TV/盒子的海报墙经常挂 U 盘或网络盘，一次几十毫秒 × 24 张就是秒级。
+     * 最近读过的图直接进内存，上限 64MB（约 400 张 l_ 大图）。
+     */
+    private static final long MEM_MAX = 64L * 1024 * 1024;
+    private static final LinkedHashMap<String, byte[]> MEM =
+            new LinkedHashMap<>(256, 0.75f, true);
+    private static long MEM_BYTES;
+
+    /**
+     * 索引落盘 / 异步写盘共用的守护线程。
+     *
+     * <p>原来每存一张图都 `persistIndex()`（整份 JSON 重写）+ `evictIfNeeded()`
+     * （遍历整个 posters 目录逐个 `Files.size`），而且发生在**响应发出之前**——
+     * 首屏 24 张就是 24 次全目录扫描，索引越大越慢。
+     */
+    private static final ScheduledExecutorService WRITER =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "poster-store");
+                t.setDaemon(true);
+                return t;
+            });
+    private static volatile boolean persistScheduled;
+    /** 每 N 次新图才扫一次目录（evict 是 O(目录文件数)，不能每张都做） */
+    private static final AtomicInteger PUT_COUNT = new AtomicInteger();
+    private static final int EVICT_EVERY = 64;
+
     /** 索引：url → {f: 文件名, at: 毫秒}。惰性加载。
      *
      * volatile：`index()` 用双重检查读它，非 volatile 时其他线程可能
@@ -101,6 +138,42 @@ public final class PosterStore {
         }
     }
 
+    /**
+     * 合并写盘：1.5 秒内的多次变化只落一次。
+     *
+     * <p>崩溃最多丢最近 1.5 秒的映射（表现是那几张图重下一次），
+     * 比每张图都重写整索引（首屏 24 次同步 IO）划算得多。
+     */
+    private static void schedulePersist() {
+        if (persistScheduled) return;
+        persistScheduled = true;
+        WRITER.schedule(() -> {
+            persistScheduled = false;
+            persistIndex();
+        }, 1500, TimeUnit.MILLISECONDS);
+    }
+
+    private static byte[] memGet(String url) {
+        synchronized (MEM) {
+            return MEM.get(url);
+        }
+    }
+
+    private static void memPut(String url, byte[] data) {
+        if (data == null || data.length == 0 || data.length > MAX_ONE) return;
+        synchronized (MEM) {
+            byte[] prev = MEM.put(url, data);
+            if (prev != null) MEM_BYTES -= prev.length;
+            MEM_BYTES += data.length;
+            Iterator<Map.Entry<String, byte[]>> it = MEM.entrySet().iterator();
+            while (MEM_BYTES > MEM_MAX && it.hasNext()) {
+                Map.Entry<String, byte[]> e = it.next();
+                MEM_BYTES -= e.getValue().length;
+                it.remove();
+            }
+        }
+    }
+
     private static Path dir() {
         return DataPaths.root().resolve(DIR);
     }
@@ -137,6 +210,8 @@ public final class PosterStore {
      */
     public static byte[] get(String url) {
         if (url == null || url.isEmpty()) return null;
+        byte[] mem = memGet(url);
+        if (mem != null) return mem;
         try {
             JSONObject e = index().optJSONObject(url);
             if (e == null) return null;
@@ -145,12 +220,13 @@ public final class PosterStore {
                 // 索引有、文件没了（用户手工删过）：清掉这条，回退网络
                 synchronized (PosterStore.class) {
                     index().remove(url);
-                    persistIndex();
                 }
+                schedulePersist();
                 return null;
             }
             byte[] data = Files.readAllBytes(p);
             if (data.length == 0) return null;
+            memPut(url, data);
             touch(url);
             return data;
         } catch (Exception e) {
@@ -214,15 +290,32 @@ public final class PosterStore {
                 Files.write(tmp, data);
                 Files.move(tmp, p, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
+            memPut(url, data);
             synchronized (PosterStore.class) {
                 index().put(url, new JSONObject().put("f", name).put("at", System.currentTimeMillis()));
-                persistIndex();
             }
-            evictIfNeeded();
+            schedulePersist();
+            // evict 是 O(目录文件数)，每 64 张新图才扫一次（见 EVICT_EVERY）
+            if (PUT_COUNT.incrementAndGet() % EVICT_EVERY == 0) evictIfNeeded();
             return true;
         } catch (Exception e) {
             core.LogBuffer.warn("image", "poster save failed: " + e);
             return false;
+        }
+    }
+
+    /**
+     * 异步落盘：图片响应先发出去，写文件/更新索引交给守护线程。
+     *
+     * <p>`handleImage` 原来先 `put()` 再写响应，一张图要等写盘 + 索引 +
+     * 目录扫描全做完；现在响应先走，写盘在后台（失败只记一条 warn）。
+     */
+    public static void putAsync(final String url, final byte[] data, final String kind) {
+        try {
+            WRITER.execute(() -> put(url, data, kind));
+        } catch (Throwable t) {
+            // 队列拒绝（极端情况）：退回同步，不能把这张图丢了
+            put(url, data, kind);
         }
     }
 
@@ -324,6 +417,10 @@ public final class PosterStore {
             }
             synchronized (PosterStore.class) {
                 INDEX_CACHE = new JSONObject();
+                synchronized (MEM) {
+                    MEM.clear();
+                    MEM_BYTES = 0;
+                }
                 persistData();
             }
             return true;

@@ -5,7 +5,7 @@ import type { VodItem } from '@/api/types'
 import PosterImage from './PosterImage.vue'
 import { posterBadges } from '@/utils/remarks'
 
-const props = defineProps<{ item: VodItem; site: string }>()
+const props = defineProps<{ item: VodItem; site: string; /** 首屏卡：海报 eager 加载 */ priority?: boolean }>()
 const emit = defineEmits<{ (e: 'open', item: VodItem): void }>()
 const router = useRouter()
 
@@ -48,6 +48,7 @@ function open() {
       <PosterImage
         :src="item.vod_pic"
         :alt="item.vod_name"
+        :priority="priority"
         img-class="transition duration-300 group-hover:brightness-110"
       />
 
