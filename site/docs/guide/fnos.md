@@ -35,7 +35,7 @@
 1. 先按 FnDepot 仓库的说明把 FnDepot 装好
 2. 打开 FnDepot → 左侧「外部源管理」→ 右上「添加源」
 3. 源名称随意（如「CHRPLUS 应用源」），源地址填 `https://github.com/upchr/FnDepot`
-   （Gitee 镜像 `https://gitee.com/upchr/FnDepot` 只同步到 1.2.27，新版本只在 GitHub 源）
+   （国内访问慢可用 Gitee 镜像 `https://gitee.com/upchr/FnDepot`，自动同步自 GitHub）
 4. 保存后等列表里状态变成「成功」，到「应用仓库」搜「猫窝」→ 进详情 → 「下载」
 
 ![FnDepot 的「外部源管理」：左侧进入，右上「添加源」，列表里能看到每个源的同步状态](/screenshots/fndepot-add-source.png)
