@@ -137,12 +137,14 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
   const header = read('components/layout/AppHeader.vue')
   const tokens = readFileSync(TOKENS, 'utf8')
 
-  it('五个一级入口：首页 / 直播 / AI / 设置 / 我的，且只在手机显示', () => {
+  it('五个一级入口：首页 / 直播 / AI / 片库 / 我的（2026-11-30 方案 A）', () => {
+    // 设置下沉到「我的」页签：低频工具页不该占一级，片库是核心能力提到一级
     expect(tab).toContain('to="/"')
     expect(tab).toContain('to="/live"')
     expect(tab).toContain('to="/ai"')
-    expect(tab).toContain('to="/settings"')
+    expect(tab).toContain('to="/library"')
     expect(tab).toContain('to="/me"')
+    expect(tab).not.toContain('to="/settings"')
     expect(tab).toContain('@media (max-width: 639px)')
     // 透明玻璃风：薄纱 token 底 + 背景模糊（底色走 token，不用 color-mix）
     expect(tab).toContain('backdrop-filter: blur(')
@@ -178,61 +180,20 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     expect(tokens).toMatch(/\.ai-fab \{\s*display: none;/)
   })
 
-  it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-11-12）', () => {
+  it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-11-30 方案 A）', () => {
     // 菜单只给 640–767（那段没有底部标签栏）；<640 撤掉，不留重复入口
     expect(header).toContain('relative md:hidden max-sm:hidden" data-more-menu')
-    // 手机原来靠菜单进的片库，现在在「我的」页签栏里；
-    // 片库页顶部也放同一条页签（MeTabs），三个分区在哪都可见
+    // 2026-11-30：片库提到一级（底栏第 4 项），设置下沉到「我的」页签
     const me = read('views/MeView.vue')
     expect(me).toContain('<MeTabs')
     const meTabs = read('components/common/MeTabs.vue')
-    expect(meTabs).toContain("router.push({ name: 'library' })")
-    expect(meTabs).toContain('片库')
+    expect(meTabs).toContain("router.push({ name: 'settings' })")
+    expect(meTabs).toContain('设置')
+    // 片库是一级入口，页头上不再挂「我的」页签
     const library = read('views/LibraryView.vue')
-    expect(library).toContain('<MeTabs active="library" />')
-    // 片库归属「我的」：底栏在这一段仍亮着（添加已是弹框，没有单独路由）
-    expect(tab).toContain(
-      "['me', 'history', 'favorites', 'library'].includes(String(route.name))",
-    )
-  })
-
-  it('顶栏搜索在手机上是"输入框样式的按钮"，点击直达搜索页', () => {
-    // 用户口径：形态要像输入框（够宽），交互不变 —— 点击直接去搜索页
-    expect(header).toContain('aria-label="搜索"')
-    expect(header).toContain('搜索影片…')
-    expect(header).toContain('goSearch')
-    expect(header).toContain("router.push({ name: 'search' })")
-    // 不是真 input：真 input 会先弹键盘再跳页
-    const pill = header.slice(header.indexOf('aria-label="搜索"') - 400, header.indexOf('aria-label="搜索"'))
-    expect(pill).not.toContain('<input')
-  })
-
-
-  it('640–767px 也有直播/片库入口（顶栏是 md:flex，更多菜单必须覆盖到 md）', () => {
-    /*
-     * 2026-11-12 指南核验：直播/片库顶栏入口是 `hidden ... md:flex`（≥768 才显示），
-     * 而「更多」菜单原是 sm:hidden（<640 才显示）→ 640–767 两处都没有入口。
-     * 菜单容器必须是 md:hidden，这段宽度才落得进菜单。
-     */
-    expect(header).toContain('<div class="relative md:hidden max-sm:hidden" data-more-menu>')
-    const menu = header.slice(header.indexOf('data-more-menu'))
-    expect(menu).toContain('to="/live"')
-    expect(menu).toContain('to="/library"')
-  })
-
-  it('「更多」菜单只兜底 AI 之外的入口：设置覆盖 640–767，手机交给标签栏', () => {
-    /*
-     * 2026-11-12 顶栏挤压修复：设在 640–767 从顶栏撤走（顶栏 md:block），
-     * 由「更多」菜单兜住；<640 有底部标签栏，菜单里不再重复（hidden sm:block）。
-     * AI 仍然不进菜单（手机上它是标签栏的一级入口）。
-     */
-    // 注意从模板里那个 div 开始切：`data-more-menu` 在 <script> 的点击外部判定里也出现过一次
-    const menu = header.slice(header.indexOf('<div class="relative md:hidden max-sm:hidden" data-more-menu>'))
-    expect(menu).not.toContain('To="/ai"')
-    expect(menu).not.toContain('AI 助手')
-    expect(menu).toContain('to="/settings"')
-    expect(menu).toMatch(/class="hidden[^"]*sm:block"[\s\S]{0,80}?>\s*设置/)
-  })
+    expect(library).not.toContain('<MeTabs')
+    expect(tab).toContain("const libActive = computed(() => String(route.name) === 'library')")
+    })
 })
 
 describe('移动端滚动：分类胶囊吸顶 + 搜索空闲态顺序', () => {

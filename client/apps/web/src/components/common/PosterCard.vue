@@ -11,6 +11,15 @@ const router = useRouter()
 
 /** 评分（右上）与集数（左下）分开：豆瓣剧集两者都有时同时显示 */
 const badges = computed(() => posterBadges(props.item))
+/**
+ * 卡下副标题：年份 · 地区。
+ *
+ * <p>2026-11-30：原来无内容时用全角空格占位（`|| '　'`），于是所有没年份的卡
+ * 都白白多出 15px 行高；竖屏 3 列时首屏少露半行。改成无内容直接不渲染。
+ */
+const metaText = computed(() =>
+  [props.item.vod_year, props.item.vod_area].filter(Boolean).join(' · '),
+)
 
 function open() {
   emit('open', props.item)
@@ -73,8 +82,11 @@ function open() {
         {{ item.vod_name }}
       </div>
       <!-- 2026-11-18：标题与年份之间 2px → 4px，两行字不再糊成一块 -->
-      <div class="poster-meta mt-1 truncate text-[11px] text-ink-3">
-        {{ [item.vod_year, item.vod_area].filter(Boolean).join(' · ') || '　' }}
+      <div
+        v-if="metaText"
+        class="poster-meta mt-1 truncate text-[11px] text-ink-3 max-sm:mt-0.5 max-sm:text-[10px]"
+      >
+        {{ metaText }}
       </div>
     </div>
   </button>

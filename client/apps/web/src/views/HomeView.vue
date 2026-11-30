@@ -289,7 +289,20 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onResumeVisible)
 })
 
+/*
+ * 双击底栏「首页」= 回顶 + 刷新（2026-11-30）。
+ * 移动端没有 F5，用户最常说的"刷新一下"就是双击当前 tab。
+ */
+function onHomeRefresh() {
+  if (loading.value) return
+  void loadHome()
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('meow:home-refresh', onHomeRefresh)
+}
+
 onBeforeUnmount(() => {
+  window.removeEventListener('meow:home-refresh', onHomeRefresh)
   window.removeEventListener('focus', refreshResume)
   window.removeEventListener('meow:history-changed', refreshResume)
   window.removeEventListener('meow:prefs', onPrefsChanged)

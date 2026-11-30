@@ -2,7 +2,11 @@
 import { useRouter } from 'vue-router'
 
 /**
- * 「我的」三页签：观看历史 / 我的收藏 / 片库。
+ * 「我的」三页签：观看历史 / 我的收藏 / 设置。
+ *
+ * <p>★ 2026-11-30 改为「设置」：底栏方案 A —— 设置是低频工具页，
+ * 不该占一级入口；片库是核心功能，提到一级。于是「我的」承接设置，
+ * 片库页则不再需要这条页签（它本身就是一级）。
  *
  * <p><b>为什么是共用组件</b>：/me（MeView）和 /library（LibraryView，从片库
  * 页签进来后）都要显示同一条 —— 否则从「我的」点进片库后页签栏整个消失，
@@ -14,7 +18,7 @@ import { useRouter } from 'vue-router'
  * 组件自身不持有状态：active 由调用方给（MeView 传自己的分区，
  * LibraryView 恒传 'library'），切换后的状态跟着 URL 走。
  */
-const props = defineProps<{ active: 'history' | 'favorites' | 'library' }>()
+const props = defineProps<{ active: 'history' | 'favorites' | 'settings' }>()
 const router = useRouter()
 </script>
 
@@ -51,16 +55,16 @@ const router = useRouter()
     <button
       type="button"
       role="tab"
-      :aria-selected="props.active === 'library'"
+      :aria-selected="props.active === 'settings'"
       class="flex-1 rounded-full py-2.5 text-sm transition"
       :class="
-        props.active === 'library'
+        props.active === 'settings'
           ? 'bg-accent font-medium text-on-accent'
           : 'text-ink-2 hover:bg-card-hover hover:text-ink'
       "
-      @click="router.push({ name: 'library' })"
+      @click="router.push({ name: 'settings' })"
     >
-      片库
+      设置
     </button>
   </div>
 </template>

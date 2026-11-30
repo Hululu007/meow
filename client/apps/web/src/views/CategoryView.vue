@@ -146,8 +146,15 @@ watch(site, async () => {
       返回首页
     </button>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <h1 class="mr-2 text-lg font-semibold">{{ site }}</h1>
+    <!--
+      分类胶囊（2026-11-30）：竖屏改成一行横滑 + 右缘渐隐。
+      原来 flex-wrap 在 390 上会折成 3~4 行，把第一排海报挤出首屏；
+      桌面仍保持换行（宽屏能放下，横滑反而不如一眼看全）。
+    -->
+    <div
+      class="flex flex-wrap items-center gap-2 max-sm:flex-nowrap max-sm:overflow-x-auto max-sm:pb-1 max-sm:[mask-image:linear-gradient(to_right,#000_92%,transparent)]"
+    >
+      <h1 class="mr-2 text-lg font-semibold max-sm:shrink-0">{{ site }}</h1>
       <button
         v-for="c in classes"
         :key="c.type_id"
