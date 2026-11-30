@@ -10,6 +10,7 @@ import type { StatsOverview } from '@/stores/watchStats'
 import WatchStatsPanel from '@/components/common/WatchStatsPanel.vue'
 import { registerTvMenuHandler } from '@/stores/tvMenu'
 import { useSiteName } from '@/composables/useSiteName'
+import { useAppStore } from '@/stores/app'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { confirmDialog } from '@/composables/useConfirm'
 import { isScoreRemarks } from '@/utils/remarks'
@@ -38,6 +39,20 @@ const items = ref<HistoryItem[]>(listHistory())
 const siteFilter = ref<string>('')
 /** 站点 key → 展示名：老记录落盘时 siteName 存的是 key，显示时按站点表纠正 */
 const siteNameOf = useSiteName()
+const appStore = useAppStore()
+/**
+ * 这条历史所属的源是否还在当前配置里（2026-11-30）。
+ *
+ * <p>历史是本地落盘的，源被删掉/换源包后记录还在 —— 此时站点表里查不到，
+ * 只能显示 key（`AppRJ` 这种）。胶囊上加虚线 + tooltip 说明，
+ * 免得用户以为是显示 bug（真机上确实有人这么问）。
+ * 站点表还没加载完时一律当"存在"，避免刷新瞬间整排胶囊闪虚线。
+ */
+function siteMissing(key: string): boolean {
+  if (!appStore.sites.length) return false
+  const base = String(key).split('#')[0]
+  return !appStore.sites.some((s) => s.key === base)
+}
 
 const siteOptions = computed(() => {
   const m = new Map<string, { key: string; name: string; count: number }>()
@@ -486,11 +501,13 @@ onBeforeUnmount(() => {
         :key="o.key"
         type="button"
         class="shrink-0 rounded-full border px-3 py-1 text-xs transition"
-        :class="
+        :class="[
           siteFilter === o.key
             ? 'border-accent bg-accent/15 font-medium text-accent'
-            : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
-        "
+            : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink',
+          siteMissing(o.key) ? 'border-dashed opacity-80' : '',
+        ]"
+        :title="siteMissing(o.key) ? '该源不在当前配置里（历史记录仍保留）' : o.key"
         @click="siteFilter = o.key"
       >
         {{ o.name }} {{ o.count }}
