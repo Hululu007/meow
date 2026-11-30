@@ -33,6 +33,16 @@ const error = ref('')
 const PRELOAD_PX = 900
 
 const site = computed(() => store.current)
+/** 后端可用才渲染内容；离线时整块让位给 App 层的离线卡（避免双份错误） */
+const online = computed(() => store.online)
+/** 首屏启动中：显示骨架而不是空白（旧实现 site 为空时直接 return，连骨架都没有） */
+const starting = computed(() => store.phase === 'boot' || store.phase === 'starting')
+/** 后端活着但站点表拿不到：显示可重试错误，不要误报成"没源" */
+const degraded = computed(() => store.phase === 'degraded')
+/** 后端正常但没有配置任何站点：这是"没源"，不是"连不上" */
+const noSites = computed(
+  () => online.value && store.phase === 'online' && store.sites.length === 0 && !store.error,
+)
 const router = useRouter()
 
 /**
@@ -286,6 +296,13 @@ onMounted(() => {
   window.addEventListener('focus', refreshResume)
   window.addEventListener('meow:history-changed', refreshResume)
   window.addEventListener('meow:prefs', onPrefsChanged)
+  /*
+   * 后端恢复后自己把首页拉起来。
+   *
+   * 旧实现只 watch `store.current`：后端掉线期间 current 没变，恢复后首页
+   * 仍然停在空白，用户得手动刷新——"后端好了但界面还是空的"（2026-11-30）。
+   */
+  window.addEventListener('meow:backend-online', onBackendOnline)
   document.addEventListener('visibilitychange', onResumeVisible)
 })
 
@@ -293,8 +310,19 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', refreshResume)
   window.removeEventListener('meow:history-changed', refreshResume)
   window.removeEventListener('meow:prefs', onPrefsChanged)
+  window.removeEventListener('meow:backend-online', onBackendOnline)
   document.removeEventListener('visibilitychange', onResumeVisible)
 })
+
+function onBackendOnline(): void {
+  refreshResume()
+  if (online.value && !list.value.length) void loadHome()
+}
+
+/** 后端通但一个站都没有：去设置页「搜索与源」导入配置，而不是让用户以为后端挂了 */
+function goSettingsSources(): void {
+  void router.push({ name: 'settings', query: { sec: 'source' } })
+}
 
 /**
  * Shift+滚轮 / 触控板横滑 → 横向滚动分类胶囊（B8）。
@@ -352,7 +380,8 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
  * @param retry 内部用：本页首屏已经自动重试过几次（见 catch 里的退避）
  */
 async function loadHome(retry = 0) {
-  if (!site.value) return
+  // 后端不可达时不发请求：首页此时不渲染内容，发了只会累计网络失败、把横幅顶出来
+  if (!site.value || !online.value) return
   const seq = ++homeSeq
   const siteAtStart = site.value
   loading.value = true
@@ -621,6 +650,7 @@ let pullStart = 0
 let pullActive = false
 
 function onPullStart(e: TouchEvent) {
+  if (!online.value) return
   if (!window.matchMedia('(max-width: 639px)').matches) return
   if (window.scrollY > 0 || loading.value) return
   pullStart = e.touches[0]?.clientY ?? 0
@@ -670,6 +700,8 @@ watch(
      */
     // store.current 是站点 key（string）
     if (prev && cur && cur === prev) return
+    // 离线期间不预取：等 meow:backend-online 再拉
+    if (!online.value) return
     reset()
     loadHome()
   },
@@ -693,6 +725,49 @@ watch(
     >
       {{ pull >= PULL_TRIGGER ? '松开刷新首页' : '下拉刷新' }}
     </div>
+    <!--
+      离线：首页整块让位给 App 层的 BackendOfflineCard（唯一错误出口）。
+      只在这层保持骨架，避免冷启动 site 还没就绪时一片空白。
+    -->
+    <template v-if="!online">
+      <div v-if="starting" class="poster-grid" :style="colsStyle(cols)">
+        <div v-for="i in firstRows * cols" :key="i">
+          <div class="skeleton aspect-[2/3] rounded-lg" />
+          <div class="skeleton mt-2 h-3.5 w-4/5 rounded" />
+          <div class="skeleton mt-1.5 h-3 w-1/2 rounded" />
+        </div>
+      </div>
+    </template>
+
+    <template v-else>
+      <!-- 后端通但没有任何站点：去导入源，不要显示成"后端挂了" -->
+      <EmptyState
+        v-if="noSites"
+        icon="📚"
+        title="还没有可用站点"
+        hint="导入源包或添加站点后，这里才会出现内容"
+      >
+        <button
+          class="rounded-md bg-accent px-4 py-2.5 text-sm font-medium text-on-accent hover:bg-accent-dim"
+          @click="goSettingsSources"
+        >
+          去设置页导入源
+        </button>
+      </EmptyState>
+
+      <!-- 后端活着但站点表拉不到：可重试，不要显示成"还没配置源" -->
+      <EmptyState
+        v-else-if="degraded && !list?.length"
+        icon="📭"
+        :title="store.error || '站点表读取失败'"
+        hint="后端已连接，稍后重试通常能恢复"
+      >
+        <button class="rounded-md bg-card px-4 py-2.5 text-sm hover:bg-card-hover" @click="store.boot()">
+          重试
+        </button>
+      </EmptyState>
+
+      <template v-else>
     <!-- 第一行：源站返回的分类 -->
     <!--
       手机：分类胶囊吸顶（2026-11-05 用户要求，和设置页的分区胶囊同一套）。
@@ -763,7 +838,7 @@ watch(
         ★ 不做「列表第一条」大图：那和网格第一张重复，也和用户无关。
       -->
       <div
-        v-if="heroEnabled && resume"
+        v-if="online && heroEnabled && resume"
         data-tv-col="hero"
         class="surface-1 hero-card group relative mb-5 overflow-hidden rounded-panel"
       >
@@ -923,6 +998,8 @@ watch(
           已经到底了
         </span>
       </div>
+    </template>
+      </template>
     </template>
   </div>
 </template>

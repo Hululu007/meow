@@ -694,12 +694,31 @@ public class TvBridge {
                 activity.getSharedPreferences(MainActivity.PREF, android.content.Context.MODE_PRIVATE);
         String api = sp.getString(MainActivity.K_API, "");
         String cfg = sp.getString(MainActivity.K_CONFIG, "");
-        StringBuilder sb = new StringBuilder(160);
+        String mode = sp.getString(MainActivity.K_MODE, "");
+        boolean paused = MainActivity.MODE_PAUSED.equals(mode);
+        boolean running = GatewayServer.isRunning();
+        int retry = activity instanceof MainActivity ? ((MainActivity) activity).gwRetryCount() : 0;
+        StringBuilder sb = new StringBuilder(320);
         sb.append("{\"ok\":true,\"api\":").append(q(api == null ? "" : api))
                 .append(",\"config\":").append(q(cfg == null ? "" : cfg));
         // 电视 IP：显示出来让用户知道该把什么地址填进 PC 侧
         String ip = DebugServer.lanIp();
         sb.append(",\"lanIp\":").append(q(ip == null ? "" : ip));
+        /*
+         * 离线卡 / 恢复调度器要的三组状态（2026-11-30）：
+         *   mode/paused 决定「能不能自动拉活」；gatewayRunning 决定「现在该
+         *   启动还是只等」；retryCount 让用户看到"正在第 N 次恢复"。
+         * 旧字段全部保留，老前端不受影响。
+         */
+        sb.append(",\"mode\":").append(q(mode == null ? "" : mode))
+                .append(",\"paused\":").append(paused)
+                .append(",\"gatewayRunning\":").append(running)
+                .append(",\"starting\":").append(MainActivity.isLocalStartInFlight())
+                .append(",\"isolate\":").append(GatewayServer.isolateMode())
+                .append(",\"gateway\":").append(q(running ? GatewayServer.baseUrl() : ""))
+                .append(",\"retryCount\":").append(retry)
+                .append(",\"lastError\":").append(q(LocalSpiderHost.lastError()))
+                .append(",\"bootstrapMessage\":").append(q(MainActivity.lastBootstrapMessage()));
         sb.append('}');
         return sb.toString();
     }
@@ -1937,6 +1956,20 @@ public class TvBridge {
     @JavascriptInterface
     public void stopLocalGateway() {
         GatewayServer.stop();
+        // 隔离模式：真正的监听在 :spider 服务进程里，必须显式 stopService，
+        // 否则只停了主进程那个空对象，端口还在听（"停用无效"）。
+        try {
+            activity.stopService(new android.content.Intent(activity, GatewayService.class));
+        } catch (Throwable ignored) {
+        }
+        // 停用要"持久"：地址保留给首页显示「已停用 + 启用」，但重启/onResume/
+        // gwKeeper 都不许再自动拉起（用户 2026-11-30 拍板 1A）。
+        MainActivity.gwWanted = false;
+        activity.getSharedPreferences(MainActivity.PREF, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putString(MainActivity.K_MODE, MainActivity.MODE_PAUSED)
+                .apply();
+        MainActivity.setBootstrapMessage("本机网关已停用");
     }
 
     /** 本机已加载的 jar 站点数（诊断：0 说明配置没导进来或 jar 都没加载成功） */
@@ -1973,6 +2006,12 @@ public class TvBridge {
     @JavascriptInterface
     public String bootstrapLocal() {
         try {
+            android.content.SharedPreferences sp =
+                    activity.getSharedPreferences(MainActivity.PREF, android.content.Context.MODE_PRIVATE);
+            if (MainActivity.MODE_PAUSED.equals(sp.getString(MainActivity.K_MODE, ""))) {
+                return "{\"ok\":false,\"paused\":true,\"gateway\":\"\",\"sites\":"
+                        + LocalSites.size() + ",\"message\":\"本机网关已停用\"}";
+            }
             String jar = installBundledJar();
             if (jar.isEmpty()) {
                 return "{\"ok\":false,\"gateway\":\"\",\"sites\":0,\"message\":\"内置 jar 落地失败\"}";
@@ -2045,6 +2084,139 @@ public class TvBridge {
                     + LocalSites.size() + ",\"message\":\"" + msg + "\"}";
         } catch (Throwable t) {
             return "{\"ok\":false,\"gateway\":\"\",\"sites\":0,\"message\":\""
+                    + t.getClass().getSimpleName() + "\"}";
+        }
+    }
+
+    /**
+     * 4B：异步版零配置自启。
+     *
+     * <p>同步 {@link #bootstrapLocal()} 要等 jar 落地 + 网关 bind + 端口可连
+     * （最坏 12 秒），而 `@JavascriptInterface` 调用会**阻塞 JS 线程** ——
+     * 首屏已渲染的 DOM 冻住，用户以为应用卡死。这里立刻返回 `starting:true`，
+     * 后台线程照原来的顺序做，前端轮询 {@link #connState()} 的 gatewayRunning。
+     *
+     * <p>成功后写 prefs 并同步 injectedApi（不 reload：前端拿到地址会自己
+     * 写 localStorage 并 boot；reload 会打断轮询，且多闪一次白屏）。
+     */
+    @JavascriptInterface
+    public String bootstrapLocalFast() {
+        try {
+            android.content.SharedPreferences sp =
+                    activity.getSharedPreferences(MainActivity.PREF, android.content.Context.MODE_PRIVATE);
+            if (MainActivity.MODE_PAUSED.equals(sp.getString(MainActivity.K_MODE, ""))) {
+                return "{\"ok\":false,\"paused\":true,\"starting\":false,\"gateway\":\"\",\"message\":\"本机网关已停用\"}";
+            }
+            if (GatewayServer.isRunning()) {
+                return "{\"ok\":true,\"starting\":false,\"gateway\":\"" + GatewayServer.baseUrl()
+                        + "\",\"message\":\"已就绪\"}";
+            }
+            /*
+             * 32 位不自动起（与同步 bootstrapLocal 同一道设备闸门，用户明确要求
+             * 不在这里改动）。失败原因写进 bootstrapMessage，离线卡会显示出来。
+             */
+            if (!android.os.Process.is64Bit()) {
+                String msg = "本机执行在当前设备不可用";
+                MainActivity.setBootstrapMessage(msg);
+                return "{\"ok\":false,\"starting\":false,\"gateway\":\"\",\"message\":\"" + msg + "\"}";
+            }
+            if (!MainActivity.beginLocalStart()) {
+                // 已有一次启动在跑：前端继续轮询即可，不要再起第二个
+                return "{\"ok\":true,\"starting\":true,\"gateway\":\"\",\"message\":\"正在启动\"}";
+            }
+            final android.content.Context appCtx = activity.getApplicationContext();
+            new Thread(() -> {
+                String msg = "";
+                try {
+                    String jar = installBundledJar();
+                    if (jar.isEmpty()) {
+                        msg = "内置 jar 落地失败";
+                        return;
+                    }
+                    LocalSites.load(activity);
+                    if (LocalSites.size() == 0) LocalSites.addBundled(activity, jar);
+                    boolean up = MainActivity.startGatewayWatched(appCtx);
+                    if (up) {
+                        persistLocalGateway();
+                        // 前端会自己写 localStorage 并 boot；同步 injectedApi，
+                        // 避免下一次 onResume 误判"地址变了"再 reload 一次。
+                        if (activity instanceof MainActivity) {
+                            ((MainActivity) activity).markInjectedApi(GatewayServer.baseUrl());
+                        }
+                        msg = "已就绪";
+                    } else {
+                        msg = "网关启动失败（端口 9978 被占）";
+                    }
+                } catch (Throwable t) {
+                    msg = t.getClass().getSimpleName();
+                } finally {
+                    MainActivity.setBootstrapMessage(msg);
+                    MainActivity.endLocalStart();
+                }
+            }, "meow-bootstrap-fast").start();
+            return "{\"ok\":true,\"starting\":true,\"gateway\":\"\",\"message\":\"正在启动\"}";
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"starting\":false,\"gateway\":\"\",\"message\":\""
+                    + t.getClass().getSimpleName() + "\"}";
+        }
+    }
+
+    /**
+     * 4B：运行时拉活本机网关（网关地址还在、监听没了）。
+     *
+     * <p>只做「起网关」，不碰 jar/站点表（那是 bootstrap 的事）。闸门：
+     * paused → 拒绝；32 位非隔离 → 拒绝；32 位隔离 → 交给 gwKeeper
+     * （它本来就在每 5 秒拉，这里只返回 managed，不重复起）。
+     */
+    @JavascriptInterface
+    public String ensureLocalBackendFast() {
+        try {
+            android.content.SharedPreferences sp =
+                    activity.getSharedPreferences(MainActivity.PREF, android.content.Context.MODE_PRIVATE);
+            if (MainActivity.MODE_PAUSED.equals(sp.getString(MainActivity.K_MODE, ""))) {
+                return "{\"ok\":false,\"paused\":true,\"starting\":false,\"gateway\":\"\",\"message\":\"本机网关已停用\"}";
+            }
+            if (GatewayServer.isRunning()) {
+                return "{\"ok\":true,\"starting\":false,\"gateway\":\"" + GatewayServer.baseUrl()
+                        + "\",\"message\":\"已就绪\"}";
+            }
+            if (!android.os.Process.is64Bit()) {
+                if (GatewayServer.isolateMode()) {
+                    // :spider 的崩溃恢复归 gwKeeper（3/6/12/20s），不要在这里再起一个
+                    MainActivity.setBootstrapMessage("正在自动恢复");
+                    return "{\"ok\":true,\"starting\":true,\"managed\":true,\"gateway\":\"\",\"message\":\"正在自动恢复\"}";
+                }
+                String msg = "本机执行在当前设备不可用";
+                MainActivity.setBootstrapMessage(msg);
+                return "{\"ok\":false,\"starting\":false,\"gateway\":\"\",\"message\":\"" + msg + "\"}";
+            }
+            if (!MainActivity.beginLocalStart()) {
+                return "{\"ok\":true,\"starting\":true,\"gateway\":\"\",\"message\":\"正在启动\"}";
+            }
+            final android.content.Context appCtx = activity.getApplicationContext();
+            new Thread(() -> {
+                String msg = "";
+                try {
+                    boolean up = MainActivity.startGatewayWatched(appCtx);
+                    if (up) {
+                        persistLocalGateway();
+                        if (activity instanceof MainActivity) {
+                            ((MainActivity) activity).markInjectedApi(GatewayServer.baseUrl());
+                        }
+                        msg = "已就绪";
+                    } else {
+                        msg = "网关启动失败（端口 9978 被占）";
+                    }
+                } catch (Throwable t) {
+                    msg = t.getClass().getSimpleName();
+                } finally {
+                    MainActivity.setBootstrapMessage(msg);
+                    MainActivity.endLocalStart();
+                }
+            }, "meow-gateway-ensure").start();
+            return "{\"ok\":true,\"starting\":true,\"gateway\":\"\",\"message\":\"正在启动\"}";
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"starting\":false,\"gateway\":\"\",\"message\":\""
                     + t.getClass().getSimpleName() + "\"}";
         }
     }

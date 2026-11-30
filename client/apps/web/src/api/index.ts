@@ -1675,11 +1675,84 @@ export async function uninstallPlugin(id: string): Promise<void> {
   await tauriInvoke<void>('plugin_uninstall', { id })
 }
 
-/** 从后端 health 判断是否可用 */
+/** 探活结果：`reason` 只用于诊断/文案分支，不上屏原始值 */
+export interface BackendProbe {
+  ok: boolean
+  /** 耗时（毫秒），用于区分「快速拒绝」和「连上但忙」 */
+  ms: number
+  reason: 'ok' | 'timeout' | 'refused' | 'bad-body' | 'no-base'
+}
+
+/**
+ * 轻量探活：`GET /api/_hb`，**不走 `/api/health` 的 8 秒缓存**。
+ *
+ * <p>踩过（2026-11-30）：`ping()` 以前走 `request('/api/health')`，命中 8 秒成功
+ * 缓存时后端刚死也会返回 true；紧接着 `/api/sites` 抛 `Failed to fetch`，
+ * 页面把英文原文当成用户文案（截图里的「后端未连接 / Failed to fetch」）。
+ *
+ * <p>只认响应体恰好是 `ok`：fnOS 网关/反代在会话失效或服务未起时可能 302 到
+ * 登录页、或回 SPA 的 index.html——`res.ok` 为真但根本不是后端。
+ *
+ * <p>故意**不走 `request()`**：那条路径会在网络失败时累计 `net-unhealthy`，
+ * 而探活每 5 秒一次，不能让它自己把恢复横幅顶出来。
+ */
+export async function probeBackend(timeout = 2500): Promise<BackendProbe> {
+  const startedAt = Date.now()
+  if (backendUnavailable()) {
+    return { ok: false, ms: 0, reason: 'no-base' }
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  /*
+   * 老后端可能还没有 `_hb`（看门狗是后加的），或反代把 200 换成了登录页/SPA HTML。
+   * 这时退回 `/api/health`（同样 no-store）：能解析成 JSON 才算后端活着。
+   */
+  const healthFallback = async (): Promise<BackendProbe> => {
+    try {
+      const h = await fetch(`${base()}/api/health`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!h.ok) return { ok: false, ms: Date.now() - startedAt, reason: 'bad-body' }
+      const j = await h.json().catch(() => null)
+      // 必须像 `/api/health`（带 boolean ok）——反代的 JSON 错误页不算后端活着
+      const valid = !!j && typeof j === 'object' && typeof (j as { ok?: unknown }).ok === 'boolean'
+      return valid
+        ? { ok: true, ms: Date.now() - startedAt, reason: 'ok' }
+        : { ok: false, ms: Date.now() - startedAt, reason: 'bad-body' }
+    } catch {
+      return { ok: false, ms: Date.now() - startedAt, reason: 'bad-body' }
+    }
+  }
+  try {
+    const res = await fetch(`${base()}/api/_hb`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    const ms = Date.now() - startedAt
+    if (!res.ok) {
+      // 404：老后端没有 _hb；其余 5xx 是服务真挂了，没必要再打一次
+      return res.status === 404
+        ? await healthFallback()
+        : { ok: false, ms, reason: 'bad-body' }
+    }
+    const text = (await res.text()).trim()
+    if (text === 'ok') return { ok: true, ms, reason: 'ok' }
+    // 200 但不是 ok（登录页/SPA 兜底/老后端）：交给 /api/health 复核
+    return await healthFallback()
+  } catch (e) {
+    const ms = Date.now() - startedAt
+    const name = (e as { name?: string })?.name || ''
+    return { ok: false, ms, reason: name === 'AbortError' ? 'timeout' : 'refused' }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** 从后端是否可达判断可用（保留旧导出名；探活判据见 `probeBackend`） */
 export async function ping(): Promise<boolean> {
   try {
-    await request('/api/health')
-    return true
+    return (await probeBackend()).ok
   } catch {
     return false
   }

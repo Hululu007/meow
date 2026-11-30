@@ -29,6 +29,17 @@ public class GatewayService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         GatewayServer.markServiceProcess();
+        /*
+         * 用户主动停用（paused）后，系统仍可能因 START_STICKY 重建本服务；
+         * 不在这里拦，32 位隔离模式的网关会被系统悄悄拉起来，"停用"又失效。
+         */
+        String mode = getSharedPreferences(MainActivity.PREF, MODE_PRIVATE)
+                .getString(MainActivity.K_MODE, "");
+        if (MainActivity.MODE_PAUSED.equals(mode)) {
+            android.util.Log.i("MeowTv", "GatewayService skip: paused by user");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (ACTION_RESTART.equals(intent == null ? null : intent.getAction())) {
             new Thread(() -> {
                 android.util.Log.i("MeowTv", "GatewayService restart="

@@ -625,6 +625,32 @@ apksigner verify --print-certs <apk> | head -3
 
 ---
 
+## 九附 本机网关的 paused 语义（2026-11-30）
+
+「停用本机执行」以前只停当前进程：地址还指向 `127.0.0.1:9978`，重启 App 又被
+`restoreBackendMode()` 按 `mode=local` 拉起来 —— 用户看到的是"停用不持久"。
+
+现在是显式三态（`MainActivity.K_MODE`）：
+
+| mode | 含义 | 自动拉起 |
+|---|---|---|
+| `local` | 用户启用本机执行 | 冷启动 / onResume / gwKeeper / 前端 ensure |
+| `remote` | 连外部后端 | 否（也绝不自动切回本机） |
+| `paused` | 用户主动停用，地址保留 | **否**（`GatewayService` 收到 START_STICKY 也会自停） |
+
+- 首页错误卡在 `paused` 下显示「本机网关已停用 + 启用本机执行」，点启用会走
+  `startLocalGateway()` 把 mode 写回 `local`；
+- `bootstrapLocal()` / `bootstrapLocalFast()` / `ensureLocalBackendFast()` 都拒绝 paused；
+- 停用时要同时关掉两层自动恢复：原生 `gwKeeper`（看 `K_MODE`）与 ApiServer 自己的
+  看门狗（`GatewayServer.stop()` 反射调 `ApiServer.setWatchdogEnabled(false)`）——
+  否则端口刚停 5 秒就会被看门狗重绑；重新启动网关时再置回 true；
+- 运行时恢复走 4B 异步入口：`bootstrapLocalFast` / `ensureLocalBackendFast` 立即返回
+  `starting:true`，前端轮询 `connState()` 的 `gatewayRunning`，不再冻结 JS 线程；
+- `connState()` 额外暴露 `mode` / `paused` / `gatewayRunning` / `starting` /
+  `retryCount` / `lastError` / `bootstrapMessage`，供离线卡显示"地址 · 形态 · 网关状态"。
+
+---
+
 ## 十、常见问题
 
 | 现象 | 原因 | 解法 |
