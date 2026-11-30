@@ -170,6 +170,24 @@ public final class HealthRoutes {
          * 等于没拉黑（每次搜索照样为这个慢源等 8 秒）。
          */
         public volatile long lastProbeAt;
+        /**
+         * 成功耗时的指数滑动平均（毫秒，α=0.3）。
+         *
+         * <p>为什么不用 {@link #lastCostMs}：那只是**最近一次**，一次抖动就会
+         * 把预算抬到 20 秒、下一次又掉回来，聚合层每轮都在两个预算之间跳。
+         * EMA 让"这个源大体多慢"稳定下来，才敢按它分配预算。
+         */
+        public volatile long costEmaMs;
+        /**
+         * 连续多少次"成功但耗时 ≥ 默认预算"。
+         *
+         * <p>连续 {@link #SLOW_STRONG_STREAK} 次即判定**结构性慢**：这个源
+         * 自己就要跑这么久（jar 内置重试、上游串行查询），不是网络抖动。
+         * 结构性慢源超时不拉黑（见 {@link #isStructurallySlow}），只走慢通道。
+         */
+        public volatile int slowStreak;
+        /** 结构性慢源"被放弃等待"的累计次数（只统计，不参与拉黑）。 */
+        public volatile int softTimeout;
     }
 
     private static final Map<String, SiteHealth> HEALTH = new ConcurrentHashMap<>();
@@ -247,6 +265,22 @@ public final class HealthRoutes {
         if (h == null) return;
         if (success) {
             h.lastCount = count;
+            /*
+             * 耗时 EMA + "结构性慢"计数（2026-11-29）。
+             *
+             * 自适应预算要知道"这个源大体多慢"，不能用 lastCostMs 这种单次值
+             * （一次抖动就把预算抬到上限，下一轮又掉回来）。
+             * α=0.3：约 3~4 次收敛，同时仍能跟上源站变快。
+             *
+             * slowStreak 只认**成功**样本：失败/空结构的耗时可能是 DNS 卡住，
+             * 那不是"这个源就要跑这么久"，不能用来豁免超时拉黑。
+             */
+            if (costMs > 0) {
+                long prev = h.costEmaMs;
+                h.costEmaMs = prev <= 0 ? costMs : (prev * 7 + costMs * 3) / 10;
+                if (costMs >= DEFAULT_SITE_BUDGET_MS) h.slowStreak++;
+                else h.slowStreak = 0;
+            }
             /*
              * ★ "结构合法但零结果"必须与"有内容的成功"区分开。
              *
@@ -341,6 +375,82 @@ public final class HealthRoutes {
     private static final long TIMEOUT_SKIP_TTL_MS = 10L * 60 * 1000;
 
     /**
+     * 单源默认预算（与 {@code ApiServer.resolveSiteTimeout()} 的大堆档一致）。
+     *
+     * <p>放在这里是因为三处判据都要用它：EMA 涨到多少算"结构性慢"、
+     * 自适应预算的下限、慢通道的判定门槛。两边各写一个字面量迟早会漂。
+     */
+    public static final long DEFAULT_SITE_BUDGET_MS = 8_000L;
+    /** 自适应预算的上限：再慢就不该占着交互式搜索的槽了。 */
+    public static final long MAX_SITE_BUDGET_MS = 20_000L;
+    /** 连续几次"成功但耗时 ≥ 默认预算"算结构性慢。3 次≈两三轮搜索，扛得住偶发抖动。 */
+    public static final int SLOW_STRONG_STREAK = 3;
+
+    /**
+     * 单个源本轮该等多久（毫秒）。
+     *
+     * <p>无历史样本 → 默认预算（6s/8s，与设备相关，由调用方在 DEFAULT 之上传 min）。
+     * 有样本 → {@code clamp(EMA × 2, min, 20s)}：×2 是留一次抖动余量，
+     * 上限 20 秒防止"曾经卡过 40 秒"的源把预算钉死在天上。
+     *
+     * @param minBudget 该设备的默认预算（小堆 6s / 大堆 8s）
+     */
+    public static long budgetFor(String site, long minBudget) {
+        if (site == null || site.isEmpty()) return minBudget;
+        SiteHealth h = HEALTH.get(site);
+        if (h == null || h.costEmaMs <= 0) return minBudget;
+        long want = h.costEmaMs * 2;
+        if (want < minBudget) return minBudget;
+        return Math.min(want, MAX_SITE_BUDGET_MS);
+    }
+
+    /**
+     * 这个源要不要走慢通道（独立小并发池 + 更长预算）。
+     *
+     * <p>判据就是 {@link #budgetFor} 高于默认预算：说明历史耗时已经超出
+     * 主流槽能等的时间，放主池只会被 8 秒砍掉、永远拿不到结果（咕噜就是这样）。
+     */
+    public static boolean isSlowSite(String site, long minBudget) {
+        return budgetFor(site, minBudget) > minBudget;
+    }
+
+    /**
+     * 结构性慢：这个源**自己**就要跑这么久，不是网络抖动。
+     *
+     * <p>典型是 jar 内置"3 次重试 + 500/1000/2000ms 退避"（Gulu 实测 9.4~10.7 秒，
+     * 哪怕上游立刻失败也要空耗 3.5 秒）。这种源按"慢源"拉黑没有意义 ——
+     * 拉黑之后它永远拿不到结果，而它其实**是能出结果的**。
+     *
+     * <p>判据：连续 {@value #SLOW_STRONG_STREAK} 次成功且耗时 ≥ 默认预算，
+     * 且累计成功 ≥3 次（新源不给豁免，先按普通慢源处理一轮）。
+     * 只降优先级、走慢通道，不跳过。
+     */
+    public static boolean isStructurallySlow(String site) {
+        if (site == null || site.isEmpty()) return false;
+        SiteHealth h = HEALTH.get(site);
+        return h != null && h.slowStreak >= SLOW_STRONG_STREAK && h.ok >= 3;
+    }
+
+    /**
+     * 被跳过后多久放行一次（指数退避）。
+     *
+     * <p>原先是固定 10 分钟。问题在于**一次冷启动抖动**（连续两次刚好撞上
+     * 8 秒）就要等 10 分钟，用户看到的是"这个源一会儿有一会儿没有"。
+     * 改成按连续超时次数递进：
+     * <ul>
+     *   <li>2 次（刚跨阈值）→ 2 分钟：一轮搜索 20~30 秒，2 分钟≈4 轮，收敛得住</li>
+     *   <li>3 次 → 5 分钟</li>
+     *   <li>≥4 次 → 10 分钟（回到原值，已确认是真慢源）</li>
+     * </ul>
+     * 成功即清零（{@link #recordTimeout(String, boolean)} 的非超时分支）。
+     */
+    public static long skipTtlFor(int streak) {
+        if (streak <= TIMEOUT_SKIP_STREAK) return 2L * 60 * 1000;
+        if (streak == TIMEOUT_SKIP_STREAK + 1) return 5L * 60 * 1000;
+        return TIMEOUT_SKIP_TTL_MS;
+    }
+
+    /**
      * 累计失败多少次才考虑"已失效"。
      *
      * <p>5 次是"跑过两三轮搜索"的量级：偶发网络抖动打不到，
@@ -423,7 +533,12 @@ public final class HealthRoutes {
         if (h.timeoutStreak < TIMEOUT_SKIP_STREAK) return false;
         long now = System.currentTimeMillis();
         long since = Math.max(h.lastTimeoutAt, h.lastProbeAt);
-        if (since > 0 && now - since > TIMEOUT_SKIP_TTL_MS) {
+        /*
+         * TTL 按连续超时次数退避（2026-11-29）：2 次→2 分钟、3 次→5 分钟、
+         * ≥4 次→10 分钟。固定 10 分钟意味着"启动时恰好抖了两次"的源要等
+         * 整整十分钟才回来，用户看到的就是"这个源一会儿有一会儿没有"。
+         */
+        if (since > 0 && now - since > skipTtlFor(h.timeoutStreak)) {
             /*
              * ★ 到期只"放行一次"，**不清计数**。
              *
@@ -464,10 +579,46 @@ public final class HealthRoutes {
      * 混在一起会让"外层放弃了但内层最终成功"这种情形互相覆盖。
      */
     public static void recordTimeout(String site, boolean timedOut) {
+        recordTimeout(site, timedOut, 0L);
+    }
+
+    /**
+     * 带"实际等了多久"的重载。
+     *
+     * <p>为什么超时也要喂 EMA：慢源第一次必然超时，而超时的源**永远走不到**
+     * {@link #record}（call 还没返回就被外层放弃），没有样本 → budgetFor 永远
+     * 等于默认值 → 永远进不了慢通道 → 下一轮照样被砍。用"被放弃时已经等了
+     * 多久"当样本，第二轮就能拿到 2× 预算（8s→16s），10 秒级的源才进得来。
+     *
+     * <p>★ 注意只更新 EMA，**不**加 slowStreak：slowStreak 的语义是
+     * "成功且慢"，用来判定"结构性慢"并豁免拉黑 —— 一次失败不能算数，
+     * 否则一个刚坏的源会被当成"就是慢"而永不拉黑。
+     */
+    public static void recordTimeout(String site, boolean timedOut, long waitedMs) {
         if (site == null || site.isEmpty()) return;
         SiteHealth h = healthOf(site);
         boolean wasSkip = h.timeoutStreak >= TIMEOUT_SKIP_STREAK;
         if (timedOut) {
+            if (waitedMs > 0) {
+                long prev = h.costEmaMs;
+                h.costEmaMs = prev <= 0 ? waitedMs : (prev * 7 + waitedMs * 3) / 10;
+            }
+            /*
+             * ★ 结构性慢源不拉黑（2026-11-29）。
+             *
+             * 判据见 {@link #isStructurallySlow}：连续多次成功但都跑满预算，
+             * 说明"它就要这么久"。这类源（Gulu：jar 内置 3 次重试，实测
+             * 9.4~10.7 秒）如果按超时拉黑，就永远拿不到它的结果 ——
+             * 而它其实每次都能出数据。
+             *
+             * 只计数、不加 streak：它继续参加每轮搜索，但走慢通道（独立小池
+             * + 20 秒预算），不占主流槽。若它哪天不再慢（EMA 掉下来），
+             * slowStreak 会在成功记录里被清零，自动回到普通源。
+             */
+            if (isStructurallySlow(site)) {
+                h.softTimeout++;
+                return;
+            }
             int before = h.timeoutStreak;
             h.timeoutStreak++;
             /*
@@ -713,6 +864,12 @@ public final class HealthRoutes {
                         .put("unsupportedReason", h.unsupportedReason)
                         .put("lastCount", h.lastCount).put("lastCostMs", h.lastCostMs)
                         .put("slowEmpty", h.slowEmpty)
+                        // 超时自适应（2026-11-30）：EMA 决定预算、slowStreak 决定
+                        // "结构性慢"豁免、softTimeout 记录被慢通道放弃的次数。
+                        // 不输出的话设置页/诊断接口看不到这几个判据的依据。
+                        .put("costEmaMs", h.costEmaMs)
+                        .put("slowStreak", h.slowStreak)
+                        .put("softTimeout", h.softTimeout)
                         .put("lastEmpty", h.lastEmpty)
                         // 窗口压成 "1010..." 字符串：16 次调用只占 16 字节，
                         // 比 JSONArray 省一半以上，且读回解析简单。
@@ -785,6 +942,11 @@ public final class HealthRoutes {
                 h.lastCount = o.optInt("lastCount");
                 h.lastCostMs = o.optLong("lastCostMs");
                 h.slowEmpty = o.optBoolean("slowEmpty");
+                // 自适应预算的依据要跟着落盘：重启后 EMA 归零等于把慢源
+                // 重新扔回 8 秒预算砍一刀（每次重启慢一次）
+                h.costEmaMs = o.optLong("costEmaMs");
+                h.slowStreak = o.optInt("slowStreak");
+                h.softTimeout = o.optInt("softTimeout");
                 h.lastEmpty = o.optBoolean("lastEmpty");
                 h.timeoutStreak = o.optInt("timeoutStreak");
                 h.lastTimeoutAt = o.optLong("lastTimeoutAt");

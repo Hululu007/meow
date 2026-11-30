@@ -516,6 +516,38 @@ public class ApiServer {
                     new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
 
     /**
+     * 慢源专用小池（2026-11-29）。
+     *
+     * <p>为什么需要：有些源**自己**就要跑 9~12 秒（jar 内置 3 次重试 + 退避，
+     * Gulu 实测 9.4~10.7 秒）。放在主流槽里只有两种结局：被 8 秒预算砍掉
+     * （永远拿不到结果），或者放宽全局预算把整轮搜索都拖慢。
+     *
+     * <p>所以给它们一条独立通道：容量 3、预算按历史耗时自适应（上限 20 秒）。
+     * 最多同时 3 个慢源在跑，结果到了就并进 merged —— 主流槽不受影响，
+     * 首屏速度不变。
+     */
+    private static final java.util.concurrent.ThreadPoolExecutor SEARCH_SLOW_POOL =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    0, 3, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.SynchronousQueue<>(),
+                    r -> {
+                        Thread t = new Thread(null, r, "meow-site-slow", SEARCH_STACK_BYTES);
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+
+    /**
+     * 慢通道的并发闸门。
+     *
+     * <p>与主 gate 分开：慢源若还用主信号量，就会占掉快源的槽 ——
+     * 那等于没分流。容量 2 是"慢池 3 个线程里最多 2 个同时真在跑网络"，
+     * 留 1 个位置给"已放弃但还没退出"的残骸（与主池 +8 缓冲同理）。
+     */
+    private static final java.util.concurrent.Semaphore SEARCH_SLOW_GATE =
+            new java.util.concurrent.Semaphore(2, true);
+
+    /**
      * 把超时池的上限对齐到本轮并发：{@code effThreads + 8}。
      *
      * <p>+8 是"残骸缓冲"：慢源被 8 秒超时放弃后仍会跑到 jar 内部超时才退出，
@@ -7051,12 +7083,26 @@ public class ApiServer {
                 }
             }
             Future<String> f;
+            /*
+             * 慢源分流（2026-11-29）：历史耗时超出默认预算的源走独立小池 +
+             * 独立闸门 + 自适应预算，不再和快源抢主流槽。
+             *
+             * 判据来自 HealthRoutes.budgetFor（成功耗时 EMA × 2，夹在
+             * [默认预算, 20s]）。没有历史样本的新源一律按普通源处理 ——
+             * 先跑一轮拿到样本，第二轮才可能进慢通道。
+             *
+             * 为什么区分 gate：慢源若还用主信号量，就占掉快源的并发位，
+             * 分流等于没做（实测这类源一旦参与就是每轮 8~12 秒）。
+             */
+            final boolean slowSite = routes.HealthRoutes.isSlowSite(s, SEARCH_SITE_TIMEOUT_MS);
+            final long siteBudget = routes.HealthRoutes.budgetFor(s, SEARCH_SITE_TIMEOUT_MS);
+            final java.util.concurrent.Semaphore siteGate = slowSite ? SEARCH_SLOW_GATE : gate;
             try {
                 f = done.submit(() -> {
                     boolean acquired = false;
                     try {
                         try {
-                            gate.acquire();
+                            siteGate.acquire();
                             acquired = true;
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
@@ -7094,13 +7140,15 @@ public class ApiServer {
                              */
                             java.util.concurrent.Future<String> inner;
                             try {
-                                inner = SITE_TIMEOUT_POOL.submit(() -> call(s, "search",
-                                        new JSONObject().put("wd", wd).put("pg", "1").toString()));
+                                /* 慢源走独立小池：它自己就要跑 9~12 秒，放主池只会被 8 秒砍掉 */
+                                inner = (slowSite ? SEARCH_SLOW_POOL : SITE_TIMEOUT_POOL)
+                                        .submit(() -> call(s, "search",
+                                                new JSONObject().put("wd", wd).put("pg", "1").toString()));
                             } catch (java.util.concurrent.RejectedExecutionException rex) {
                                 return "";
                             }
                             try {
-                                String got = inner.get(SEARCH_SITE_TIMEOUT_MS,
+                                String got = inner.get(siteBudget,
                                         java.util.concurrent.TimeUnit.MILLISECONDS);
                                 // 正常返回（无论有没有结果）：清掉超时计数，
                                 // 源站恢复后能立刻回到正常轮次
@@ -7129,7 +7177,8 @@ public class ApiServer {
                                 // 放弃等待并尽量取消；取消不掉由 effThreads+8 的缓冲位兜住。
                                 // 记一次超时：连续 2 次下一轮就不再提交这个源。
                                 inner.cancel(true);
-                                routes.HealthRoutes.recordTimeout(s, true);
+                                // 把"已经等了多久"交给健康记录：慢源靠它拿到第二轮预算
+                                routes.HealthRoutes.recordTimeout(s, true, siteBudget);
                                 return "";
                             } catch (Throwable t) {
                                 inner.cancel(true);
@@ -17343,6 +17392,12 @@ public class ApiServer {
                         .put("lastCount", h.lastCount)
                         .put("lastCostMs", h.lastCostMs)
                         .put("slowEmpty", h.slowEmpty)
+                        // 超时自适应（2026-11-30）：EMA 决定预算、slowStreak 决定
+                        // "结构性慢"豁免、softTimeout 记录被慢通道放弃的次数。
+                        // 不输出的话设置页/诊断接口看不到这几个判据的依据。
+                        .put("costEmaMs", h.costEmaMs)
+                        .put("slowStreak", h.slowStreak)
+                        .put("softTimeout", h.softTimeout)
                         .put("timeoutStreak", h.timeoutStreak)
                         .put("lastTimeoutAt", h.lastTimeoutAt)
                         .put("lastOkAt", h.lastOkAt)

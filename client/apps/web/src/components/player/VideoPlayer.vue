@@ -585,11 +585,51 @@ function onPrefs(e: Event) {
   prefs.value = (e as CustomEvent<Prefs>).detail || getPrefs()
 }
 
-/** 画面缩放：contain 留黑边 / cover 裁边铺满 / fill 拉伸 */
+/**
+ * 画面缩放 / 画面模式（2026-11-30 对齐大厂播放器的「画面控制」）。
+ *
+ * <p>三档 object-fit 能表达的（原比例 / 自适应 / 填充 / 拉伸）走 class；
+ * 「拉高 / 拉宽」是**以某一边为基准等比缩放**，object-fit 做不到
+ * （cover 无论以哪边为基准结果都一样），只能改元素自身尺寸：
+ * 高度撑满 → 画面纵向更多、左右被裁；宽度撑满 → 横向更多、上下被裁。
+ * 这两种在电视盒子上就是「拉高 / 拉宽」。
+ */
 const fitClass = computed(() => {
-  const m = { contain: 'object-contain', cover: 'object-cover', fill: 'object-fill' }
+  const m: Record<string, string> = {
+    original: 'object-none',
+    contain: 'object-contain',
+    cover: 'object-cover',
+    fill: 'object-fill',
+  }
+  // 拉高/拉宽不设 object-fit：元素尺寸已经决定结果，再叠 contain 会把它箍回去
   return m[prefs.value.videoFit] || 'object-contain'
 })
+const fitStyle = computed(() => {
+  if (prefs.value.videoFit === 'stretchHigh') return { height: '100%', width: 'auto' }
+  if (prefs.value.videoFit === 'stretchWide') return { width: '100%', height: 'auto' }
+  return {}
+})
+
+/**
+ * 「更多」面板里的画面控制（2026-11-30 用户要求）。
+ *
+ * <p>与设置页「画面缩放」共用同一个偏好键 `videoFit`，两处随时互相同步 ——
+ * 面板上改完回设置页看到的就是新值，不会出现"两处各存一份"。
+ * 标签按大厂播放器的叫法：原比例 / 自适应 / 填充 / 拉伸 / 拉高 / 拉宽。
+ */
+const fitOptions: Array<{ value: Prefs['videoFit']; label: string }> = [
+  { value: 'original', label: '原比例' },
+  { value: 'contain', label: '自适应' },
+  { value: 'cover', label: '填充' },
+  { value: 'fill', label: '拉伸' },
+  { value: 'stretchHigh', label: '拉高' },
+  { value: 'stretchWide', label: '拉宽' },
+]
+
+function setFit(v: Prefs['videoFit']) {
+  if (prefs.value.videoFit === v) return
+  prefs.value = savePrefs({ videoFit: v })
+}
 
 const wrap = ref<HTMLDivElement>()
 const video = ref<HTMLVideoElement>()
@@ -8364,6 +8404,7 @@ defineExpose({
         ref="video"
         class="h-full w-full bg-black"
         :class="fitClass"
+        :style="fitStyle"
         :poster="poster"
         playsinline
         @timeupdate="onTimeUpdate"
@@ -9411,6 +9452,29 @@ defineExpose({
       data-tv-scope
       @click.stop
     >
+      <!--
+        画面模式（2026-11-30 用户要求）：与设置页「画面缩放」同一份偏好。
+        放在最前面：它是"这一集看起来对不对"的第一入口，比下载/投屏常用得多。
+        三列网格在 TV 上两三个方向键就能摸到全部六档，不用滚。
+      -->
+      <div class="px-1 pb-1.5 pt-1">
+        <div class="mb-1 px-1 text-[10px] text-ink-3">画面</div>
+        <div class="grid grid-cols-3 gap-1">
+          <button
+            v-for="o in fitOptions"
+            :key="o.value"
+            class="rounded-md py-1.5 text-[11px] transition"
+            :class="
+              prefs.videoFit === o.value
+                ? 'bg-player/25 font-medium text-player'
+                : 'bg-white/8 text-ink-2 hover:bg-white/14'
+            "
+            @click="setFit(o.value)"
+          >
+            {{ o.label }}
+          </button>
+        </div>
+      </div>
       <!--
         分组顺序（2026-11-04 用户要求）：播放控制 → 播放选项 → 下载/投屏 → 工具。
         窄屏专属项（选集/线路/片头片尾/搜索弹幕）包了一层 div：

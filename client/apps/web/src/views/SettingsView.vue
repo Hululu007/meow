@@ -1057,10 +1057,19 @@ const densityOptions = [
   { value: 'dense', label: '密集', hint: '尽量多显示，飞得更快' },
   { value: 'custom', label: '自定义', hint: '手动调过速度或区域' },
 ]
+/*
+ * 画面模式（2026-11-30 用户要求对齐大厂 App 的画面控制）：
+ * 原比例 / 自适应 / 填充 / 拉伸 / 拉高 / 拉宽。
+ * 「拉高 / 拉宽」= 以高 / 宽为基准等比缩放（电视盒子的叫法），
+ * 与播放页「更多」面板里的同名按钮是同一份偏好。
+ */
 const fitOptions = [
-  { value: 'contain', label: '适应' },
-  { value: 'cover', label: '铺满' },
-  { value: 'fill', label: '拉伸' },
+  { value: 'original', label: '原比例', hint: '按视频原始像素显示，不缩放' },
+  { value: 'contain', label: '自适应', hint: '完整显示，多余留黑边' },
+  { value: 'cover', label: '填充', hint: '等比铺满屏幕，边缘裁掉' },
+  { value: 'fill', label: '拉伸', hint: '拉满全屏，画面会变形' },
+  { value: 'stretchHigh', label: '拉高', hint: '高度撑满，左右裁切' },
+  { value: 'stretchWide', label: '拉宽', hint: '宽度撑满，上下裁切' },
 ]
 const layoutOptions = [
   { value: 'grid', label: '缩略图' },

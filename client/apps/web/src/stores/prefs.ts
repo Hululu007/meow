@@ -107,7 +107,14 @@ export interface Prefs {
    */
   danmakuHeat: 'bar' | 'inline' | 'off'
   /** 画面缩放：contain 适应 / cover 铺满 / fill 拉伸 */
-  videoFit: 'contain' | 'cover' | 'fill'
+  /**
+   * 画面模式：原比例 / 自适应 / 填充 / 拉伸 / 拉高 / 拉宽（2026-11-30）。
+   *
+   * 前四档是 object-fit 语义：none / contain / cover / fill；
+   * 拉高/拉宽是"以某一边为基准等比缩放"（元素尺寸撑满一边），
+   * object-fit 表达不了 —— 电视盒子上的叫法就是拉高 / 拉宽。
+   */
+  videoFit: 'original' | 'contain' | 'cover' | 'fill' | 'stretchHigh' | 'stretchWide'
   /**
    * 播完一集之后的行为。
    *  - immediate：立刻播下一集
@@ -424,7 +431,9 @@ export function getPrefs(): Prefs {
   // GitHub 加速：嵌套对象，单独规范化（内置项补齐、非法前缀丢弃）
   out.gitAccel = normalizeGitAccel((raw as { gitAccel?: unknown }).gitAccel)
   // 枚举字段白名单
-  if (!['contain', 'cover', 'fill'].includes(out.videoFit)) out.videoFit = 'contain'
+  if (!['original', 'contain', 'cover', 'fill', 'stretchHigh', 'stretchWide'].includes(out.videoFit)) {
+    out.videoFit = 'contain'
+  }
   if (!['list', 'grid'].includes(out.searchLayout)) out.searchLayout = 'grid'
   if (!['immediate', 'countdown', 'off'].includes(out.autoNextMode)) out.autoNextMode = 'countdown'
   // 主题风格：非法值回落默认（老数据没有这个字段时也走这里）

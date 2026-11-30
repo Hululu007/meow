@@ -122,7 +122,8 @@ describe('直播「分类-台」面板：点击语义对齐心智', () => {
     const i = LIVE.indexOf('async function pickGuideChannel(')
     expect(i).toBeGreaterThan(-1)
     const body = LIVE.slice(i, i + 700)
-    expect(body).toContain('showGuide.value = false')
+    // 关闭统一走 closeGuide()（2026-11-30：关面板要把底栏还回来并重排计时）
+    expect(body).toContain('closeGuide()')
     // 命中"同一个台"时要在调 guideOk 之前返回
     expect(body.indexOf('return')).toBeLessThan(body.indexOf('await guideOk()'))
     // 模板必须走 pickGuideChannel，不能再写成内联的重播

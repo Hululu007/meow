@@ -1069,7 +1069,7 @@ async function openPlaylist(p: { name: string; url: string }, force = false) {
     }
     activeKey.value = firstKey
     // 换源成功才关面板：失败时留在面板里，错误就显示在信号源列表下方
-    showGuide.value = false
+    closeGuide()
   } finally {
     playlistBusy.value = ''
   }
@@ -1370,6 +1370,20 @@ function cycleLine(dir: 1 | -1) {
  *   `div role="button"`；候选集为空 → tv-nav 走"把键派发给页面"分支
  *   → 本页的 onKeydown 收得到键。
  */
+/**
+ * 关闭「分类-台」面板：把底栏还回来并重排自动隐藏。
+ *
+ * <p>2026-11-30 用户要求：「返回或关闭时继续弹出底栏」。所有收面板的路径
+ * （返回键 / 选台 / 切源 / Esc）都要走这里，否则各写一遍
+ * `showGuide = false` 就会出现"某条路径关完底栏不在"。
+ * 大屏 TV 本来就没有底栏，wake() 只负责重排计时，无副作用。
+ */
+function closeGuide() {
+  if (!showGuide.value) return
+  showGuide.value = false
+  wake()
+}
+
 function openGuide() {
   showGuide.value = true
   // 光标落在"当前分类 + 当前台"（从右列开始），按 OK 之前就知道自己在哪
@@ -1380,7 +1394,12 @@ function openGuide() {
   const at = list.findIndex((c) => c.name === current.value?.name)
   guideChannel.value = at >= 0 ? at : 0
   guideColumn.value = 'channel'
-  wake()
+  /*
+   * ★ 不开底栏（2026-11-30 用户口径）：打开「分类-台」时底栏同步隐藏
+   *   （模板 v-if="!showGuide" 已经这么做），关闭时由 closeGuide() 把它
+   *   还回来并重排 5 秒计时。原来这里调 wake()，等于"开面板的同时唤醒底栏"，
+   *   面板一关底栏也早就被计时器收了，用户以为"关了就什么都没了"。
+   */
   /*
    * 打开时把"当前分类 + 当前台"滚到列表靠前位置。
    *
@@ -1425,7 +1444,7 @@ async function pickGuideChannel(i: number) {
   const sameGroup = !groups.value[guideGroup.value]
     || keyOf(groups.value[guideGroup.value]) === activeKey.value
   if (ch && sameGroup && current.value && ch.name === current.value.name) {
-    showGuide.value = false
+    closeGuide()
     return
   }
   await guideOk()
@@ -1514,7 +1533,7 @@ async function guideOk() {
     const p = playlists.value[guideSource.value]
     if (p) {
       // 切源等于换了一套分组/台，面板里的旧坐标已经失效 → 直接收起
-      showGuide.value = false
+      closeGuide()
       await openPlaylist(p)
     }
     return
@@ -1533,7 +1552,7 @@ async function guideOk() {
   const ch = guideChannels.value[guideChannel.value]
   if (!g || !ch) return
   activeKey.value = keyOf(g)
-  showGuide.value = false
+  closeGuide()
   await playChannel(ch)
   flashZap(`${g.group} · ${ch.name} (${guideChannel.value + 1}/${guideChannels.value.length})`)
 }
@@ -1962,33 +1981,23 @@ function onStageClick() {
     return
   }
   /*
-   * 单击语义按形态分：
-   *   横屏 + 有底栏（web / PC） → 切换底栏显隐。
-   *   横屏 TV（无底栏） → 播放/暂停。
-   *   竖屏手机（已全屏） → 播放/暂停（触屏习惯，与点播一致）。
-   * 双击在两种形态下都是切全屏（220ms 判定窗共用）。
+   * 单击画面 = 切换底栏显隐，**任何形态都不暂停**。
    *
-   * ★ 2026-11-28 用户口径：点屏幕**不再**呼出「分类-台」—— 那个面板只由
-   *   底栏的频道按钮打开。原来横屏点一下就弹面板，底栏可见时更是"想收底栏
-   *   却被弹出一个大面板"。遥控器 OK 键那条路径（onKeydown）保留，不经过这里。
+   * ★ 2026-11-30 用户口径（覆盖 11-28 的"竖屏保留暂停"）：直播暂停本来
+   *   就没意义（一暂停就追不上了），点画面的唯一预期是"把控制栏叫出来 /
+   *   收回去"。所以竖屏也不再用 togglePlay —— 原来手机全屏后点一下画面
+   *   直播就停了，用户莫名其妙。
+   *
+   * ★ 大屏 TV 例外：底栏不渲染（见模板 `!isBigScreenLandscape()`），
+   *   点画面没有可显隐的东西，直接不处理；遥控器走 OK 键呼出「分类-台」。
+   *
+   * ★ 也不在这里呼出「分类-台」（2026-11-28 口径不变）：那个面板只由
+   *   底栏的频道按钮 / 遥控器 OK 打开。
    */
   clickTimer = window.setTimeout(() => {
-    /*
-     * 横屏（电视 / 投屏 / 手机横屏）→ 切换底栏显隐。
-     *
-     * ★ 2026-11-28 回归修正：先前把横屏 TV 改成"播放/暂停"，用户点一下画面
-     *   直播就停了（"点击屏幕就暂停了。。不应该呼出控制栏？"）。直播暂停本就没有
-     *   意义，点画面的唯一预期是**呼出/收起控制栏**。底栏因此在横屏也渲染
-     *   （见模板注释），否则唤出等于没反应。
-     *
-     * 竖屏手机保留"点一下暂停"（触屏肌肉记忆，与点播一致）。
-     */
-    if (landscape.value) {
-      if (showCtrl.value) hideCtrl()
-      else wake()
-      return
-    }
-    togglePlay()
+    if (isBigScreenLandscape()) return
+    if (showCtrl.value) hideCtrl()
+    else wake()
   }, 220)
 }
 
@@ -2265,7 +2274,7 @@ function onKeydown(e: KeyboardEvent) {
       case 'Escape':
       case 'Backspace':
         e.preventDefault()
-        showGuide.value = false
+        closeGuide()
         break
       default:
         return
@@ -2612,7 +2621,7 @@ function onFsChange() {
  */
 function handleTvMenuHere(): boolean {
   if (showGuide.value) {
-    showGuide.value = false
+    closeGuide()
     return true
   }
   if (showCtrl.value) {
@@ -2661,7 +2670,7 @@ onMounted(() => {
   prevConsumeBack = (window as any).__meowTvConsumeBack ?? null
   ownConsumeBack = () => {
     if (showGuide.value) {
-      showGuide.value = false
+      closeGuide()
       return true
     }
     if (pseudoFs.value || document.fullscreenElement) {
@@ -3109,7 +3118,7 @@ onBeforeUnmount(() => {
               （TV 焦点落点）。直播没有进度条/音量/倍速，其余按直播语义排。
           -->
           <div
-            v-if="!showGuide"
+            v-if="!showGuide && !isBigScreenLandscape()"
             class="meow-ctrl-bar absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/85 via-black/50 to-transparent px-3 pb-[calc(0.625rem+var(--tabbar-clear))] pt-12 sm:px-5 sm:pb-4 sm:pt-14"
             :class="showCtrl ? 'opacity-100' : 'pointer-events-none invisible opacity-0'"
             data-ctrl-root

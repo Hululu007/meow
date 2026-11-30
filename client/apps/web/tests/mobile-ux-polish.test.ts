@@ -453,7 +453,8 @@ describe('⑦ 直播页：返回键跟面板同显隐 + 信号源可导航 + 面
     const i = live.indexOf('async function guideOk()')
     const body = live.slice(i, i + 900)
     expect(body).toContain("if (guideColumn.value === 'source')")
-    expect(body).toContain('showGuide.value = false')
+    // 收面板统一 closeGuide()：关完底栏要回来（2026-11-30 用户口径）
+    expect(body).toContain('closeGuide()')
     expect(body).toContain('await openPlaylist(p)')
   })
 
@@ -540,7 +541,8 @@ describe('⑦ 直播页：返回键跟面板同显隐 + 信号源可导航 + 面
     expect(body).toContain('debugOn.value')
     expect(body).toContain('leaveLive()')
     // 面板开着时由 guide 分支先吃掉了 ESC，不会走到这里直接退页
-    expect(live).toContain('showGuide.value = false')
+    expect(live).toContain("case 'Escape':")
+    expect(live).toContain('closeGuide()')
   })
 
   it('方向键提示只给非触屏设备；手机上行内提示整条不渲染', () => {
