@@ -122,16 +122,6 @@ meow/
 
 ---
 
-## ⭐ Star 趋势
-
-<p align="center">
-  <a href="https://star-history.com/#upchr/meow&Date">
-    <img src="https://api.star-history.com/svg?repos=upchr/meow&type=Date" alt="Star History Chart" width="760">
-  </a>
-</p>
-
----
-
 ## 参考项目
 
 以下项目只作协议、契约与交互参考，不作为运行时依赖：
@@ -245,3 +235,13 @@ Vite 已把 `/api` 代理到 `127.0.0.1:9979`，浏览器里没有跨域问题�
 **不允许任何商业使用**。这不是 OSI 认可的开源许可证，属于「源码可见」（source-available）。
 
 本项目不提供任何内容源，用户自行承担合规责任。
+
+---
+
+## ⭐ Star 趋势
+
+<p align="center">
+  <a href="https://star-history.com/#upchr/meow&Date">
+    <img src="https://api.star-history.com/svg?repos=upchr/meow&type=Date" alt="Star History Chart" width="760">
+  </a>
+</p>
