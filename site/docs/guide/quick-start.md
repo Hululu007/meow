@@ -62,7 +62,7 @@ docker compose up -d
 3. 进入 设置 →「本机插件」，插件源**留空**（内置官方源）。正常情况列表里直接有「影视后端」，点「下载」即可。清单拉取失败、列表为空时，用离线安装（见 [PC 桌面端](/guide/pc)）。
 4. 装完自动启动，首页恢复。
 
-![设置 →「本机插件」：插件源留空（标着「当前」），下面直接有「影视后端」](/screenshots/pc-install.png)
+<img src="/screenshots/pc-install.png" alt="设置 →「本机插件」：插件源留空（标着「当前」），下面直接有「影视后端」" width="2163" height="1397" loading="lazy" decoding="async">
 
 插件源留空即用内置官方源；自建或换镜像才需要填地址。
 详细步骤与插件升级、回滚见 [PC 桌面端](/guide/pc)。

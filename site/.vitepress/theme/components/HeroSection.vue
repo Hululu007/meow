@@ -79,6 +79,23 @@ onMounted(() => {
       <div ref="visual" class="mw-hero-visual">
         <KernelDiagram />
       </div>
+
+      <!-- 窄屏用简化架构条替代完整架构图：完整图缩到一半后文字不可读 -->
+      <div class="mw-hero-mini" role="img" aria-label="架构示意：Web、Windows、Android、iOS 四个客户端连到同一 JVM 宿主，再加载源包">
+        <div class="mw-mini-row">
+          <span>Web</span>
+          <span>Windows</span>
+          <span>Android</span>
+          <span>iOS</span>
+        </div>
+        <i class="mw-mini-arrow" aria-hidden="true"></i>
+        <div class="mw-mini-core">
+          <b>JVM 宿主</b>
+          <em>一条 /api 契约</em>
+        </div>
+        <i class="mw-mini-arrow" aria-hidden="true"></i>
+        <div class="mw-mini-src">源包 · spider jar / dex</div>
+      </div>
     </div>
 
     <div class="mw-hero-fade" aria-hidden="true"></div>
@@ -318,6 +335,78 @@ onMounted(() => {
   will-change: transform;
 }
 
+/* 简化架构条：只在窄屏出现（桌面用完整 KernelDiagram） */
+.mw-hero-mini {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.mw-mini-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.mw-mini-row span {
+  padding: 5px 11px;
+  border: 1px solid var(--mw-line-strong);
+  border-radius: 999px;
+  color: var(--mw-text-2);
+  font-size: 12px;
+}
+
+.mw-mini-arrow {
+  position: relative;
+  width: 1px;
+  height: 16px;
+  background: linear-gradient(var(--mw-line-strong), var(--mw-cyan));
+}
+
+.mw-mini-arrow::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -1px;
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid var(--mw-cyan);
+  border-bottom: 1px solid var(--mw-cyan);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.mw-mini-core {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 16px;
+  border: 1px solid var(--mw-cyan);
+  border-radius: 10px;
+  background: var(--mw-panel-hover);
+}
+
+.mw-mini-core b {
+  color: var(--mw-text);
+  font-size: 13.5px;
+}
+
+.mw-mini-core em {
+  color: var(--mw-text-2);
+  font-size: 11.5px;
+  font-style: normal;
+}
+
+.mw-mini-src {
+  padding: 7px 14px;
+  border: 1px dashed var(--mw-line-strong);
+  border-radius: 10px;
+  color: var(--mw-text-2);
+  font-size: 12px;
+}
+
 .mw-hero-scroll {
   position: absolute;
   left: 50%;
@@ -397,9 +486,13 @@ onMounted(() => {
 }
 
 @media (max-width: 768px) {
-  /* 架构图在窄屏缩到 0.5 倍后文字不可读，直接让位给文案 */
+  /* 架构图在窄屏缩到 0.5 倍后文字不可读，换成简化架构条 */
   .mw-hero-visual {
     display: none;
+  }
+
+  .mw-hero-mini {
+    display: flex;
   }
 
   .mw-hero {

@@ -15,7 +15,7 @@
 - 浮层右上「全屏」切到独立页，**会话内容不会丢**；独立页右上「设置」直接跳到设置页的「AI」分区（模型配置）。
 - 标题旁只有两种状态：**已启用模型** 或 **仅本地判断**。
 
-![AI 助手独立页：标题旁显示「仅本地判断」，右上角「设置」跳到设置页](/screenshots/ai-panel.png)
+<img src="/screenshots/ai-panel.png" alt="AI 助手独立页：标题旁显示「仅本地判断」，右上角「设置」跳到设置页" width="808" height="290" loading="lazy" decoding="async">
 
 ## 它能查什么
 
@@ -68,7 +68,7 @@
 
 在输入框打 `/` 会列出可直接用的命令：上下键选、Enter 填充、Esc 关掉。命令**不经过模型**，所以没配模型也能用，也不存在"AI 猜错"的环节。
 
-![输入框打 / 弹出命令列表：每条都标着参数格式，选中后下方给出示例（如 /搜索 庆余年）](/screenshots/ai-slash.png)
+<img src="/screenshots/ai-slash.png" alt="输入框打 / 弹出命令列表：每条都标着参数格式，选中后下方给出示例（如 /搜索 庆余年）" width="1400" height="788" loading="lazy" decoding="async">
 
 | 命令 | 例子 | 说明 |
 |---|---|---|

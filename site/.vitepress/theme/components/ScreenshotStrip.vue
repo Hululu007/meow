@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import { Swiper, SwiperSlide } from 'swiper/vue'
 import { Autoplay, EffectFade, Keyboard, A11y } from 'swiper/modules'
@@ -45,7 +45,18 @@ function onSwiper(inst: SwiperLike) {
 
 function onSlideChange(inst: { realIndex: number }) {
   index.value = inst.realIndex
+  preload(inst.realIndex)
 }
+
+// 5 张合计约 1.2MB：只 eager 第一张，其余在切换前一帧才拉，避免首屏抢带宽
+function preload(i: number) {
+  const next = shots[(i + 1) % shots.length]
+  if (!next) return
+  const img = new Image()
+  img.src = withBase(next.src)
+}
+
+onMounted(() => preload(0))
 
 function go(i: number) {
   swiper.value?.slideToLoop(i)
@@ -82,14 +93,16 @@ function prev() {
           @swiper="onSwiper"
           @slide-change="onSlideChange"
         >
-          <SwiperSlide v-for="s in shots" :key="s.src">
+          <SwiperSlide v-for="(s, i) in shots" :key="s.src">
             <div class="mw-slide-frame">
               <img
                 class="mw-carousel-img"
                 :src="withBase(s.src)"
                 :alt="s.cap"
-                loading="lazy"
+                :loading="i === 0 ? 'eager' : 'lazy'"
+                :fetchpriority="i === 0 ? 'high' : 'low'"
                 decoding="async"
+                draggable="false"
               />
             </div>
           </SwiperSlide>
@@ -158,6 +171,7 @@ function prev() {
   display: block;
   width: 100%;
   height: auto;
+  cursor: zoom-in;
   transform: scale(1.045);
   transition: transform 6.5s ease-out;
 }
@@ -301,17 +315,9 @@ function prev() {
     padding: 0;
   }
 
+  /* 触屏上箭头与图 100% 重叠、还挡手势，移动端只留指示点 + 滑动 */
   .mw-carousel-arrow {
-    top: 40%;
-    background: rgba(0, 0, 0, 0.45);
-  }
-
-  .mw-carousel-arrow.is-prev {
-    left: 10px;
-  }
-
-  .mw-carousel-arrow.is-next {
-    right: 10px;
+    display: none;
   }
 }
 </style>

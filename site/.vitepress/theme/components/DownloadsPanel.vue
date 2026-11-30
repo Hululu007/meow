@@ -156,7 +156,9 @@ onMounted(async () => {
 
       <article class="mw-dl-card">
         <h3>飞牛 fnOS</h3>
-        <p class="mw-dl-file">meow_{{ appVersion || '<版本>' }}_x86 / _arm.fpk</p>
+        <p class="mw-dl-file">
+          meow_{{ appVersion || '<版本>' }}_x86.fpk<br />meow_{{ appVersion || '<版本>' }}_arm.fpk
+        </p>
         <p class="mw-dl-meta">按机器架构选；也可走 FnDepot 源</p>
         <a
           class="mw-dl-btn"
@@ -222,11 +224,11 @@ onMounted(async () => {
 
 .mw-dl-ver.is-muted {
   border-color: var(--mw-line-strong);
-  color: var(--mw-text-3);
+  color: var(--mw-text-2);
 }
 
 .mw-dl-date {
-  color: var(--mw-text-3);
+  color: var(--mw-text-2);
   font-size: 12px;
 }
 
@@ -267,10 +269,11 @@ onMounted(async () => {
 
 .mw-dl-file {
   margin: 6px 0 0;
-  color: var(--mw-text-3);
+  color: var(--mw-text-2);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
-  word-break: break-all;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .mw-dl-meta {
@@ -280,35 +283,64 @@ onMounted(async () => {
   line-height: 1.5;
 }
 
+/* 默认（浅色）用亮青实心 + 深色字：白底上的 #00897b 描边按钮对比度只有 2.4~3.0，
+   不满足 AA；实心亮青底 + #04120f 字是站点 hero 主按钮同一套，对比度 > 10:1。 */
 .mw-dl-btn {
   display: block;
   margin-top: auto;
   padding: 7px 10px;
-  border: 1px solid rgba(3, 218, 197, 0.5);
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: rgba(3, 218, 197, 0.12);
-  color: var(--mw-cyan);
+  background: linear-gradient(135deg, #7ef8ea, #03dac5 48%, #00b9a8);
+  color: #04120f;
   font-size: 12px;
-  font-weight: 650;
+  font-weight: 700;
   text-align: center;
   text-decoration: none;
-  transition: background 0.2s ease, border-color 0.2s ease;
+  transition: filter 0.2s ease, border-color 0.2s ease, background 0.2s ease;
 }
 
 .mw-dl-btn:hover {
-  border-color: var(--mw-cyan);
-  background: rgba(3, 218, 197, 0.2);
+  filter: brightness(1.07);
 }
 
 .mw-dl-btn.is-ghost {
   border-color: var(--mw-line-strong);
   background: transparent;
-  color: var(--mw-text-2);
+  color: var(--mw-text);
 }
 
 .mw-dl-btn.is-ghost:hover {
+  border-color: var(--mw-cyan);
+  color: var(--mw-text);
+  filter: none;
+}
+
+/* 深色主题恢复原来的柔和描边风格（深底上 #03dac5 字对比度已经够） */
+html.dark .mw-dl-btn {
+  border-color: rgba(3, 218, 197, 0.5);
+  background: rgba(3, 218, 197, 0.12);
+  color: var(--mw-cyan);
+  font-weight: 650;
+}
+
+html.dark .mw-dl-btn:hover {
+  border-color: var(--mw-cyan);
+  background: rgba(3, 218, 197, 0.2);
+  filter: none;
+}
+
+html.dark .mw-dl-btn.is-ghost {
+  border-color: var(--mw-line-strong);
+  background: transparent;
+  color: var(--mw-text-2);
+  font-weight: 650;
+}
+
+html.dark .mw-dl-btn.is-ghost:hover {
   color: var(--mw-text);
   border-color: var(--mw-cyan);
+  background: transparent;
 }
 
 .mw-dl-sha {
@@ -316,7 +348,7 @@ onMounted(async () => {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--mw-text-3);
+  color: var(--mw-text-2);
   font-size: 11px;
   text-align: left;
   cursor: pointer;

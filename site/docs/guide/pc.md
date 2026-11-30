@@ -21,7 +21,7 @@ Windows 桌面应用，Tauri 2 外壳 + 内嵌 Vue 前端 + 按需下载的 side
 
 **第一步**：设置 →「本机插件」。**插件源地址留空即可**——应用内置官方源，列表会直接加载官方清单，正常点「下载」即可。
 
-![设置 →「本机插件」：插件源这行用内置默认（标着「当前」），下面是已装插件与运行状态](/screenshots/pc-install.png)
+<img src="/screenshots/pc-install.png" alt="设置 →「本机插件」：插件源这行用内置默认（标着「当前」），下面是已装插件与运行状态" width="2163" height="1397" loading="lazy" decoding="async">
 
 只有三种情况才需要动这个地址：自建 / 换镜像源填你的 `packages.json` 地址；本机测试填 `http://127.0.0.1:9000/packages.json`；没有网络就点「粘贴 JSON」把清单内容贴进去（存成 `file://` 源）。
 

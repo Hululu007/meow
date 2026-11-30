@@ -8,8 +8,9 @@ import { useRoute } from 'vitepress'
  * 文档列宽 688px，而安装步骤截图普遍 1400–2300px 宽（缩到 30% 时
  * 图里的按钮文字看不清）。这里用最小实现补一个灯箱，不引第三方库。
  *
- * 只接管 `.vp-doc` 内的图片：小图标（naturalWidth < 160）、被链接包住的图、
- * 标了 `.no-zoom` 的图都跳过，避免抢掉原本的点击行为。
+ * 只接管 `.vp-doc` 内的图片与首页轮播图（`.mw-carousel-img`）：小图标
+ * （naturalWidth < 160）、被链接包住的图、标了 `.no-zoom` 的图都跳过，
+ * 避免抢掉原本的点击行为。
  */
 const route = useRoute()
 const src = ref('')
@@ -20,7 +21,8 @@ let prevOverflow = ''
 
 function isZoomable(el: HTMLElement): el is HTMLImageElement {
   if (el.tagName !== 'IMG') return false
-  if (!el.closest('.vp-doc')) return false
+  const inDoc = !!el.closest('.vp-doc')
+  if (!inDoc && !el.classList.contains('mw-carousel-img')) return false
   if (el.closest('a')) return false
   if (el.classList.contains('no-zoom')) return false
   const img = el as HTMLImageElement

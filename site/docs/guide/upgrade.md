@@ -19,7 +19,7 @@
 
 想回看每个版本改了什么：设置 →「关于」→ 版本历史，应用内直接拉 `history.json`，不用跳 GitHub。
 
-![设置 →「更新」：更新中心逐项检查；更新源留空 = 内置默认源，备用源可选](/screenshots/update-center.png)
+<img src="/screenshots/update-center.png" alt="设置 →「更新」：更新中心逐项检查；更新源留空 = 内置默认源，备用源可选" width="1400" height="788" loading="lazy" decoding="async">
 
 ### Web / Docker
 

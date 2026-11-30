@@ -7,6 +7,11 @@
 
 ## 下哪个
 
+上方面板已经按设备给了一键下载；需要对照文件名与安装入口时展开下表。
+
+<details>
+<summary>按设备对照表（点击展开）</summary>
+
 | 你要装在哪 | 下这个文件 | 怎么装 |
 |---|---|---|
 | Windows 电脑 | `meow-setup-<版本>.exe`（安装版）<br>`meow-bare-<版本>.exe`（免安装） | [PC](/guide/pc) |
@@ -14,6 +19,8 @@
 | 飞牛 fnOS | `meow_<版本>_x86.fpk` / `meow_<版本>_arm.fpk` | [飞牛](/guide/fnos) |
 | iPhone / iPad | `Meow-unsigned.ipa`（固定名，始终最新；未签名，要自己签） | [iPhone / iPad](/guide/ios) |
 | NAS / 服务器 / Mac | **不用下载**：Docker 起后端，浏览器打开 | [Docker](/guide/web-docker) |
+
+</details>
 
 - 不确定该走哪条路：先看 [快速开始 · 路线选择](/guide/quick-start#路线选择)。
 - 已经装过、只是想升级：看 [升级与迁移](/guide/upgrade)，不用重新下。

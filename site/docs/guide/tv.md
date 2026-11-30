@@ -56,14 +56,14 @@ iOS 有独立客户端（未签名 IPA，自签安装），见 [iPhone / iPad](/
 
 装好后的首页长这样（电视横屏，顶栏 + 分类胶囊 + 海报墙，焦点停在分类胶囊上）：
 
-![电视上的横屏首页：顶栏（直播 / 片库 / 收藏 / 历史 / AI / 设置）、分类胶囊与海报墙，焦点停在分类胶囊上](/screenshots/tv.png)
+<img src="/screenshots/tv.png" alt="电视上的横屏首页：顶栏（直播 / 片库 / 收藏 / 历史 / AI / 设置）、分类胶囊与海报墙，焦点停在分类胶囊上" width="1400" height="788" loading="lazy" decoding="async">
 
 ### 手机 / 平板（触屏操作）
 
 同一个 APK 直接装在安卓手机或平板上（Android 8.0+）就是一台触屏客户端：
 首页、搜索、播放、弹幕与电视版一致，布局自动切竖屏，底部是「首页 / 直播 / AI / 设置 / 我的」导航。
 
-![安卓手机上的 TV 版：顶栏站点与搜索、分类胶囊、海报墙与底部导航](/screenshots/android-phone.png)
+<img src="/screenshots/android-phone.png" alt="安卓手机上的 TV 版：顶栏站点与搜索、分类胶囊、海报墙与底部导航" width="720" height="1520" loading="lazy" decoding="async">
 
 触屏和遥控器不同（遥控器按键表见 [播放与弹幕 · 遥控器操作](/guide/playback#遥控器操作)）：
 

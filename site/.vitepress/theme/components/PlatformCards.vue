@@ -81,6 +81,7 @@ const platforms = [
   border-radius: 16px;
   background: var(--mw-panel-flat);
   overflow: hidden;
+  cursor: pointer;
   transition:
     border-color 0.3s ease,
     transform 0.3s ease,
@@ -229,6 +230,21 @@ const platforms = [
   font-size: 13px;
   font-weight: 650;
   text-decoration: none;
+}
+
+/* 整卡可点：按钮文字仍是链接本体，点击热区铺满卡片 */
+.mw-platform a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+}
+
+.mw-platform:focus-within {
+  border-color: var(--mw-cyan);
+  outline: 2px solid var(--mw-cyan);
+  outline-offset: 2px;
 }
 
 .mw-platform a span {

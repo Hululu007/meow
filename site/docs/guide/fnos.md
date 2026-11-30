@@ -17,7 +17,7 @@
 
 打开应用中心 → 左下角「手动安装」→ 选择存储空间 → 「从电脑上传」（文件已在 NAS 上就选「从 NAS 添加」）。
 
-![飞牛应用中心「手动安装」：选存储空间，从电脑上传 fpk](/screenshots/fnos-manual-install.png)
+<img src="/screenshots/fnos-manual-install.png" alt="飞牛应用中心「手动安装」：选存储空间，从电脑上传 fpk" width="2316" height="1364" loading="lazy" decoding="async">
 
 ::: tip 装不上的两种情况
 - **架构不对**：x86 机器装 arm 包会直接拒绝
@@ -38,11 +38,11 @@
    （国内访问慢可用 Gitee 镜像 `https://gitee.com/upchr/FnDepot`，自动同步自 GitHub）
 4. 保存后等列表里状态变成「成功」，到「应用仓库」搜「猫窝」→ 进详情 → 「下载」
 
-![FnDepot 的「外部源管理」：左侧进入，右上「添加源」，列表里能看到每个源的同步状态](/screenshots/fndepot-add-source.png)
+<img src="/screenshots/fndepot-add-source.png" alt="FnDepot 的「外部源管理」：左侧进入，右上「添加源」，列表里能看到每个源的同步状态" width="1944" height="1326" loading="lazy" decoding="async">
 
-![添加 Meow 商店源：名称随意，源地址填 CHRPLUS 应用源的仓库根地址](/screenshots/fndepot-meow-source.png)
+<img src="/screenshots/fndepot-meow-source.png" alt="添加 Meow 商店源：名称随意，源地址填 CHRPLUS 应用源的仓库根地址" width="1940" height="1323" loading="lazy" decoding="async">
 
-![FnDepot 里的猫窝详情：来源 CHRPLUS 应用源，按机器架构自动匹配安装包](/screenshots/fndepot-install-meow.png)
+<img src="/screenshots/fndepot-install-meow.png" alt="FnDepot 里的猫窝详情：来源 CHRPLUS 应用源，按机器架构自动匹配安装包" width="1947" height="1322" loading="lazy" decoding="async">
 
 源同步失败（状态显示「全部失败」）时，先确认 NAS 能访问 GitHub。注意 Meow 的包体也在
 GitHub Release 上（1.2.27 之后的镜像不再带包），NAS 连不上 GitHub 时无法安装/更新。

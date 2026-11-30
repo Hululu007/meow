@@ -48,7 +48,7 @@ docker run -d --name meow-sources -p 18080:8080 \
 
 没有「上传文件」入口：本地文件请先放到一个电视/电脑能访问的 http 地址（局域网静态服务、对象存储都行），再填它的 URL。
 
-![设置页的「搜索与源」区块：配置地址、读取结果、追加/替换、同名站点处理与 jar 地址覆盖](/screenshots/settings-source.png)
+<img src="/screenshots/settings-source.png" alt="设置页的「搜索与源」区块：配置地址、读取结果、追加/替换、同名站点处理与 jar 地址覆盖" width="1400" height="788" loading="lazy" decoding="async">
 
 *读完才弹出导入选项；它们决定最终写入的结果*
 

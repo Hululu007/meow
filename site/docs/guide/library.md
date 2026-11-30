@@ -8,7 +8,7 @@
 
 顶部导航点「片库」进来。页面顶部两个页签：**本地片库** 和 **我的缓存**；右上角的「添加片库」和「刷新」只在本地片库页签显示。
 
-![片库页空态：上方是「本地片库 / 我的缓存」页签，右上角是「添加片库」和「刷新」，中间提示还没配置片库](/screenshots/library-empty.png)
+<img src="/screenshots/library-empty.png" alt="片库页空态：上方是「本地片库 / 我的缓存」页签，右上角是「添加片库」和「刷新」，中间提示还没配置片库" width="1440" height="300" loading="lazy" decoding="async">
 
 第一次进来是空态，页面会提示还没配置片库，从右上角「添加片库」开始。
 
@@ -50,31 +50,31 @@
 
 **1. 确认挂载目录** —— 飞牛「文件管理 → 远程挂载」里能看到挂载点和它的子目录。
 
-![飞牛文件管理里的「远程挂载 / 视频」：下面是电视剧、电影、动漫、其他分类](/screenshots/library-fnos-remote-mount.png)
+<img src="/screenshots/library-fnos-remote-mount.png" alt="飞牛文件管理里的「远程挂载 / 视频」：下面是电视剧、电影、动漫、其他分类" width="1386" height="540" loading="lazy" decoding="async">
 
 *这里挂载的是「视频」，片库要选的是它下面某一层分类*
 
 **2. 给猫窝授权** —— 飞牛「应用设置 → 猫窝 Meow → 访问权限 → 添加」，把挂载目录加进「允许访问以下文件夹」（至少给「读」；截图里给的是「读写」，猫窝不会改你的影片文件）。
 
-![飞牛应用设置的访问权限页：允许访问的文件夹里加了「远程挂载/…」，权限为读写](/screenshots/library-fnos-permission.png)
+<img src="/screenshots/library-fnos-permission.png" alt="飞牛应用设置的访问权限页：允许访问的文件夹里加了「远程挂载/…」，权限为读写" width="906" height="708" loading="lazy" decoding="async">
 
 *`应用文件/meow/library` 是猫窝自己的数据目录；片库要用的是「远程挂载/…」那一条。没授权时猫窝能看到路径却列不出目录，或直接 403*
 
 **3. 选「服务器目录」** —— 猫窝 →「片库」→ 右上「添加片库」→ 存盘类型选「服务器目录」。
 
-![添加片库弹框：存盘类型列表里选中「服务器目录」](/screenshots/library-fnos-pick-type.png)
+<img src="/screenshots/library-fnos-pick-type.png" alt="添加片库弹框：存盘类型列表里选中「服务器目录」" width="1470" height="852" loading="lazy" decoding="async">
 
 *连的是 NAS 上的后端，所以这一项叫「服务器目录」；本机后端下显示为「本地目录」，是同一个东西*
 
 **4. 选到具体分类目录** —— 目录选择器里进入挂载点，选中具体分类（电视剧 / 电影 / 动漫…任选一层），点右上角「选中此目录」；回到表单点「测试连接」，成功后「保存」。
 
-![目录选择器：左侧进「视频」，右侧选中「电影」，右上角「选中此目录」](/screenshots/library-fnos-pick-dir.png)
+<img src="/screenshots/library-fnos-pick-dir.png" alt="目录选择器：左侧进「视频」，右侧选中「电影」，右上角「选中此目录」" width="1467" height="855" loading="lazy" decoding="async">
 
 *图里演示的是选中「电影」这一层；`/vol02/1000-0-…` 是飞牛的内部卷路径，不用手抄，选出来就是它*
 
 **5. 确认结果** —— 片库页出现「已配置」行，海报随后自动补。
 
-![片库页：已配置的 nas 行与海报墙](/screenshots/library-fnos-done.png)
+<img src="/screenshots/library-fnos-done.png" alt="片库页：已配置的 nas 行与海报墙" width="1461" height="854" loading="lazy" decoding="async">
 
 *示例最终保存的是「电视剧」这一层；同一个后端下，手机和电视看到的也是这一份片库*
 

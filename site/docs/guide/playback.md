@@ -8,7 +8,7 @@
 
 点开一集就自动起播。点一下画面是播放 / 暂停，同时唤出底部控制栏。
 
-![播放页：顶部显示「弹幕 15471 条 · 弹幕聚合」，画面叠彩色弹幕，底部是控制栏（选集 / 线路 / 片头片尾 / 倍速 / 弹幕开关）](/screenshots/player-danmaku.png)
+<img src="/screenshots/player-danmaku.png" alt="播放页：顶部显示「弹幕 15471 条 · 弹幕聚合」，画面叠彩色弹幕，底部是控制栏（选集 / 线路 / 片头片尾 / 倍速 / 弹幕开关）" width="1400" height="788" loading="lazy" decoding="async">
 
 控制栏 5 秒没有操作会自己收起；选集、线路、弹幕设置这些面板开着时不会收，免得你还没选完它就跑了。
 
@@ -202,7 +202,7 @@
 
 播放页上不显示 AI 悬浮面板（免得挡住控件），想追问得先退出这一集，再到顶栏「AI」或底部导航的「AI」进去问。
 
-![AI 助手：可以直接问「为什么播不了」这类问题](/screenshots/ai-panel.png)
+<img src="/screenshots/ai-panel.png" alt="AI 助手：可以直接问「为什么播不了」这类问题" width="808" height="290" loading="lazy" decoding="async">
 
 ## 相关
 
