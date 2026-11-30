@@ -722,7 +722,7 @@ watch(
       v-if="classes.length"
       ref="chipsEl"
       :data-fade="chipsFadeAttr"
-      class="cat-chips no-scrollbar -mx-6 mb-3 flex gap-1.5 overflow-x-auto overflow-y-hidden px-6 py-3 -my-3 max-sm:sticky max-sm:top-[var(--header-h)] max-sm:z-20 max-sm:-mx-3 max-sm:my-0 max-sm:mb-2 max-sm:border-b max-sm:border-line/60 max-sm:bg-[var(--color-strip-veil)] max-sm:px-3 max-sm:py-2.5 max-sm:backdrop-blur-xl max-sm:backdrop-saturate-[180%]"
+      class="cat-chips no-scrollbar -mx-6 mb-3 flex gap-1.5 overflow-x-auto overflow-y-hidden px-6 py-3 -my-3 max-sm:sticky max-sm:top-[var(--header-h)] max-sm:z-20 max-sm:-mx-3 max-sm:my-0 max-sm:mb-2 max-sm:border-b max-sm:border-line/60 max-sm:bg-[var(--color-strip-veil)] max-sm:px-3 max-sm:py-2.5 max-sm:shadow-[0_6px_16px_-12px_rgba(0,0,0,0.55)] max-sm:backdrop-blur-xl max-sm:backdrop-saturate-[180%]"
       @focusin="onChipFocus"
       @scroll="updateChipsFade"
       @wheel="onChipsWheel"

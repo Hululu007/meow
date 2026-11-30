@@ -818,7 +818,7 @@ onBeforeUnmount(() => {
       </div>
       <button
         type="submit"
-        class="h-12 shrink-0 rounded-full bg-accent px-7 text-sm font-semibold text-on-accent transition hover:bg-accent-dim"
+        class="h-12 shrink-0 rounded-full bg-accent px-7 text-sm font-semibold text-on-accent transition hover:bg-accent-dim max-sm:px-4 max-sm:text-[13px]"
       >
         搜索
       </button>
