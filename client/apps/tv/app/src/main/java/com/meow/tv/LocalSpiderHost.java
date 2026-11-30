@@ -102,7 +102,7 @@ public final class LocalSpiderHost {
      */
     static synchronized boolean prepare(Context ctx, String jarUrl, String md5) {
         if (jarUrl == null || jarUrl.isEmpty()) {
-            lastError = "jar 地址为空";
+            lastError = "源包地址为空";
             return false;
         }
         if (LOADERS.containsKey(jarUrl)) return true;
@@ -110,7 +110,7 @@ public final class LocalSpiderHost {
         Long failedAt = FAILED_AT.get(jarUrl);
         if (failedAt != null) {
             if (android.os.SystemClock.elapsedRealtime() - failedAt < FAILED_TTL_MS) {
-                lastError = "jar 近期下载失败，暂不重试：" + jarUrl;
+                lastError = "源包暂时不可用（约 2 分钟后自动重试）：" + jarUrl;
                 return false;
             }
             FAILED_AT.remove(jarUrl);
@@ -138,7 +138,7 @@ public final class LocalSpiderHost {
                 File src = new File(jarUrl.startsWith("file:")
                         ? java.net.URI.create(jarUrl).getPath() : jarUrl);
                 if (!src.isFile()) {
-                    lastError = "内置 jar 不存在：" + jarUrl;
+                    lastError = "内置源包不存在：" + jarUrl;
                     return false;
                 }
                 // 已经拷到目标位置且大小一致就不重复拷（1MB 每次启动拷一遍没必要）
@@ -154,7 +154,7 @@ public final class LocalSpiderHost {
                 // 缓存命中且 md5 一致就不重复下载（Fongmi 同样做法）
                 if (!download(jarUrl, jar, md5)) {
                     FAILED_AT.put(jarUrl, android.os.SystemClock.elapsedRealtime());
-                    lastError = "jar 下载失败：" + jarUrl;
+                    lastError = "源包下载失败：" + jarUrl;
                     return false;
                 }
             }
@@ -166,7 +166,7 @@ public final class LocalSpiderHost {
                     //noinspection ResultOfMethodCallIgnored
                     jar.delete();
                     FAILED_AT.put(jarUrl, android.os.SystemClock.elapsedRealtime());
-                    lastError = "jar 校验失败：期望 " + md5 + "，实际 " + got;
+                    lastError = "源包校验失败：期望 " + md5 + "，实际 " + got;
                     return false;
                 }
             }
@@ -182,7 +182,7 @@ public final class LocalSpiderHost {
             //noinspection ResultOfMethodCallIgnored
             jar.setReadOnly();
             if (jar.canWrite()) {
-                lastError = "无法把 jar 设为只读（Android 10+ 拒绝加载可写 dex）";
+                lastError = "无法把源包设为只读（Android 10+ 拒绝加载可写 dex）";
                 return false;
             }
             // parent 用 App 的 ClassLoader：catvod-api（Spider 抽象类等）由我们提供，
@@ -211,7 +211,7 @@ public final class LocalSpiderHost {
             lastError = "";
             return true;
         } catch (Throwable t) {
-            lastError = "jar 加载异常：" + t.getClass().getSimpleName();
+            lastError = "源包加载异常：" + t.getClass().getSimpleName();
             Log.w(TAG, "prepare failed", t);
             return false;
         }
@@ -542,6 +542,12 @@ public final class LocalSpiderHost {
         BY_HASH.clear();
         // 换配置 = 用户明确给了新 jar 集，负缓存一并失效允许重试
         FAILED_AT.clear();
+        /*
+         * 失败文案也必须清：换配置后网关会重新探活，旧文案（「源包暂时不可用」）
+         * 留在 lastError 里会被 UI 当成**这次**的结果展示，实测把人带偏过一次
+         * （adb reverse 占端口导致 EADDRINUSE，界面却一直说 jar 下载失败）。
+         */
+        lastError = "";
         File dir = new File(ctx.getCodeCacheDir(), DIR);
         File[] files = dir.listFiles();
         if (files != null) for (File f : files) {

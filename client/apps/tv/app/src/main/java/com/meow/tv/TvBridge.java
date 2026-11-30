@@ -2013,11 +2013,17 @@ public class TvBridge {
                         + LocalSites.size() + ",\"message\":\"本机网关已停用\"}";
             }
             String jar = installBundledJar();
-            if (jar.isEmpty()) {
-                return "{\"ok\":false,\"gateway\":\"\",\"sites\":0,\"message\":\"内置 jar 落地失败\"}";
-            }
             LocalSites.load(activity);
-            int added = LocalSites.size() == 0 ? LocalSites.addBundled(activity, jar) : 0;
+            /*
+             * 公开壳不带内置源包：只要用户导入过站点，没有内置 jar 也能起网关。
+             * 只有「内置 jar 没有 + 站点表也空」才是真的没内容可跑，那时才提示导入。
+             */
+            if (jar.isEmpty() && LocalSites.size() == 0) {
+                return "{\"ok\":false,\"gateway\":\"\",\"sites\":0,\"message\":\"未导入源包，本机执行不可用；请先导入源包\"}";
+            }
+            int added = LocalSites.size() == 0 && !jar.isEmpty()
+                    ? LocalSites.addBundled(activity, jar)
+                    : 0;
             /*
              * ★ 零配置自启也必须过"本机能不能起网关"这道闸。
              *
@@ -2078,8 +2084,8 @@ public class TvBridge {
                 }
             }
             String msg = up
-                    ? (added > 0 ? "已就绪（内置 jar + " + added + " 个内置站）" : "已就绪")
-                    : (allowed ? "网关启动失败（端口 9978 被占）" : "本机执行在当前设备不可用");
+                    ? (added > 0 ? "已就绪（内置源包 + " + added + " 个内置站）" : "已就绪")
+                    : (allowed ? "本机网关启动失败（端口 9978 被占用）" : "本机执行在当前设备不可用");
             return "{\"ok\":" + up + ",\"gateway\":\"" + gw + "\",\"sites\":"
                     + LocalSites.size() + ",\"message\":\"" + msg + "\"}";
         } catch (Throwable t) {
@@ -2129,12 +2135,13 @@ public class TvBridge {
                 String msg = "";
                 try {
                     String jar = installBundledJar();
-                    if (jar.isEmpty()) {
-                        msg = "内置 jar 落地失败";
+                    LocalSites.load(activity);
+                    // 与 bootstrapLocal 同一判据：导过源包就算能跑（公开壳没内置 jar）
+                    if (jar.isEmpty() && LocalSites.size() == 0) {
+                        msg = "未导入源包，本机执行不可用；请先导入源包";
                         return;
                     }
-                    LocalSites.load(activity);
-                    if (LocalSites.size() == 0) LocalSites.addBundled(activity, jar);
+                    if (LocalSites.size() == 0 && !jar.isEmpty()) LocalSites.addBundled(activity, jar);
                     boolean up = MainActivity.startGatewayWatched(appCtx);
                     if (up) {
                         persistLocalGateway();
@@ -2661,7 +2668,7 @@ public class TvBridge {
             String jarPath = installBundledJar();
             if (jarPath.isEmpty()) {
                 return "{\"ok\":false,\"total\":0,\"imported\":0,\"skipped\":0,"
-                        + "\"message\":\"内置 jar 落地失败\"}";
+                        + "\"message\":\"未导入源包，本机执行不可用；请先导入源包\"}";
             }
             LocalSites.load(activity);
             int imported = LocalSites.addBundled(activity, jarPath);

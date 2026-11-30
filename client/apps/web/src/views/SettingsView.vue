@@ -4203,11 +4203,18 @@ function startLocalExec() {
   }
   localBusy.value = true
   try {
-    // 1) 内置 jar 落地（幂等，已落地会跳过）
+    // 1) 内置源包落地（幂等，已落地会跳过）
+    refreshLocalExec() // 先拿准确站点数：已导入源包的用户不该看到「缺源包」
     let jarMsg = ''
     if (typeof b.installBundledJar === 'function') {
       const p = b.installBundledJar()
-      jarMsg = p ? '' : '（内置 jar 落地失败）'
+      /*
+       * 不要在用户界面上说「内置 jar 落地失败」：公开壳本来就不带源包，
+       * 这句话既像 BUG 又不可行动。真正要做的是「导入源包」，直接这么说。
+       * 判据是「有没有可用站点」而不是「APK 里有没有自带 jar」——用户导入过
+       * 源包（localSites > 0）时，内置 jar 缺失完全不影响使用。
+       */
+      jarMsg = p || localSites.value > 0 ? '' : '源包未导入，本机执行不可用；请先导入源包'
     }
 
     // 2) 起网关 + 同步后端地址（弹幕依赖它）
@@ -4216,7 +4223,7 @@ function startLocalExec() {
       ? b.startLocalGatewayWith(base)
       : b.startLocalGateway()
     if (!url) {
-      localMsg.value = '启动失败：端口 9978 被占用'
+      localMsg.value = '本机网关启动失败（端口 9978 被占用）'
       return
     }
     localGw.value = url
@@ -4235,7 +4242,9 @@ function startLocalExec() {
     // 4) 切后端地址到网关
     switchToGateway()
 
-    localMsg.value = '已启用' + jarMsg + extra + '。后端地址已切到 ' + url
+    localMsg.value = jarMsg
+      ? '本机网关已启动，但' + jarMsg + '。后端地址已切到 ' + url
+      : '已启用' + extra + '。后端地址已切到 ' + url
     refreshLocalExec()
   } finally {
     localBusy.value = false

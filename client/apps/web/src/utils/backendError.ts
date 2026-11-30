@@ -19,7 +19,7 @@ export interface BackendErrorInput {
   mode?: TvBackendMode
   /** 原始错误，只作为诊断附注，不整段透传 */
   detail?: string
-  /** TV 原生 bootstrap/ensure 给的 message（端口占用、jar 落地失败等） */
+  /** TV 原生 bootstrap/ensure 给的 message（端口占用、源包未导入等） */
   nativeMessage?: string
   /** 桌面插件是否已安装；false 时文案改成安装引导 */
   pluginInstalled?: boolean
