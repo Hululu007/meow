@@ -122,6 +122,16 @@ meow/
 
 ---
 
+## ⭐ Star 趋势
+
+<p align="center">
+  <a href="https://star-history.com/#upchr/meow&Date">
+    <img src="https://api.star-history.com/svg?repos=upchr/meow&type=Date" alt="Star History Chart" width="760">
+  </a>
+</p>
+
+---
+
 ## 参考项目
 
 以下项目只作协议、契约与交互参考，不作为运行时依赖：
