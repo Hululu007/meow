@@ -243,7 +243,9 @@ describe('直播播放页：全屏退出按钮（手机唯一出口）', () => {
   })
 
   it('控制栏唤出时隐藏，且点击就是退出全屏', () => {
-    expect(src, '按钮要和底栏互斥').toMatch(/showExitFsButton = computed\([\s\S]{0,300}!showCtrl\.value/)
+    // 2026-11-30 用户口径改成「与底栏同步」：唤出控制栏就带出返回，收起一起收走。
+    // 原契约是"互斥"（!showCtrl），唤出底栏时返回反而消失，反直觉。
+    expect(src, '按钮要和底栏同步').toMatch(/showExitFsButton = computed\([\s\S]{0,400}showCtrl\.value/)
     expect(src, '按钮点击应调 toggleFullscreen').toMatch(/title="退出全屏"[\s\S]{0,120}toggleFullscreen/)
   })
 })

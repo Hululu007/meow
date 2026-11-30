@@ -360,6 +360,21 @@ const showLinePanel = ref(false)
 const showDmPanel = ref(false)
 /** 二级菜单（低频项：重播/刷新/弹幕搜索/字幕/画中画） */
 const showMore = ref(false)
+/**
+ * 「更多」面板自动收起（2026-11-30 用户口径「对齐倒计时那种展示/收缩效果」）。
+ *
+ * <p>原来打开就一直挂着，盖住右下画面。现在 6 秒没动就收；在面板上移动/点按
+ * 都会重新计时，切画面模式时不会切一半被收走。
+ */
+let moreTimer: number | undefined
+function armMoreAutoClose() {
+  if (typeof window === 'undefined') return
+  if (moreTimer) window.clearTimeout(moreTimer)
+  moreTimer = window.setTimeout(() => {
+    moreTimer = undefined
+    showMore.value = false
+  }, 6000)
+}
 /** 快捷键说明面板。一堆快捷键在界面上没有任何入口，等于只对开发者可见 */
 const showHelp = ref(false)
 /**
@@ -618,14 +633,26 @@ const fitStyle = computed(() => {
  * 面板上改完回设置页看到的就是新值，不会出现"两处各存一份"。
  * 标签按大厂播放器的叫法：原比例 / 自适应 / 填充 / 拉伸 / 拉高 / 拉宽。
  */
-const fitOptions: Array<{ value: Prefs['videoFit']; label: string }> = [
-  { value: 'original', label: '原比例' },
-  { value: 'contain', label: '自适应' },
-  { value: 'cover', label: '填充' },
-  { value: 'fill', label: '拉伸' },
-  { value: 'stretchHigh', label: '拉高' },
-  { value: 'stretchWide', label: '拉宽' },
+const fitOptions: Array<{ value: Prefs['videoFit']; label: string; hint: string }> = [
+  // 「100%」= 原始像素 1:1（object-fit:none）。4K 片源在 1080p 屏上只能看到
+  // 中心 1/4 —— 这正是用户看到的"直接放大"。大厂（MX Player）就叫 100%，
+  // 叫「原比例」会被理解成"不做处理"，跟预期相反。
+  { value: 'original', label: '100%', hint: '原始像素 1:1，分辨率高于屏幕时会裁切放大' },
+  { value: 'contain', label: '自适应', hint: '等比缩放完整显示，多出的边留黑（默认）' },
+  { value: 'cover', label: '填充', hint: '等比放大到铺满，超出部分裁掉' },
+  { value: 'fill', label: '拉伸', hint: '非等比铺满，画面会变形' },
+  { value: 'stretchHigh', label: '拉高', hint: '按高度撑满，左右可能被裁' },
+  { value: 'stretchWide', label: '拉宽', hint: '按宽度撑满，上下可能被裁' },
 ]
+
+watch(showMore, (v) => {
+  if (typeof window === 'undefined') return
+  if (moreTimer) {
+    window.clearTimeout(moreTimer)
+    moreTimer = undefined
+  }
+  if (v) armMoreAutoClose()
+})
 
 function setFit(v: Prefs['videoFit']) {
   if (prefs.value.videoFit === v) return
@@ -7650,6 +7677,8 @@ onBeforeUnmount(() => {
   stopMedia()
   dm.value?.destroy()
   dm.value = null
+  // 「更多」面板的自动收起定时器（见 armMoreAutoClose）
+  if (moreTimer) window.clearTimeout(moreTimer)
   // 片头片尾提示的定时器
   if (marksTipTimer) window.clearTimeout(marksTipTimer)
   // 暂停浮层的延迟显示定时器
@@ -9479,7 +9508,8 @@ defineExpose({
       class="absolute bottom-16 z-40 max-h-[calc(100%-5rem)] w-44 overflow-y-auto rounded-xl border border-white/10 bg-black/90 p-1 text-ink shadow-2xl"
       :style="panelStyle('more')"
       data-tv-scope
-      @click.stop
+      @click.stop="armMoreAutoClose"
+      @pointermove.passive="armMoreAutoClose"
     >
       <!--
         画面模式（2026-11-30 用户要求）：与设置页「画面缩放」同一份偏好。
@@ -9498,6 +9528,7 @@ defineExpose({
                 ? 'bg-player/25 font-medium text-player'
                 : 'bg-white/8 text-ink-2 hover:bg-white/14'
             "
+            :title="o.hint"
             @click="setFit(o.value)"
           >
             {{ o.label }}

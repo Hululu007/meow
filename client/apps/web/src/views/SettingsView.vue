@@ -1059,17 +1059,20 @@ const densityOptions = [
 ]
 /*
  * 画面模式（2026-11-30 用户要求对齐大厂 App 的画面控制）：
- * 原比例 / 自适应 / 填充 / 拉伸 / 拉高 / 拉宽。
+ * 100%（原始像素）/ 自适应 / 填充 / 拉伸 / 拉高 / 拉宽。
  * 「拉高 / 拉宽」= 以高 / 宽为基准等比缩放（电视盒子的叫法），
  * 与播放页「更多」面板里的同名按钮是同一份偏好。
  */
 const fitOptions = [
-  { value: 'original', label: '原比例', hint: '按视频原始像素显示，不缩放' },
-  { value: 'contain', label: '自适应', hint: '完整显示，多余留黑边' },
-  { value: 'cover', label: '填充', hint: '等比铺满屏幕，边缘裁掉' },
-  { value: 'fill', label: '拉伸', hint: '拉满全屏，画面会变形' },
-  { value: 'stretchHigh', label: '拉高', hint: '高度撑满，左右裁切' },
-  { value: 'stretchWide', label: '拉宽', hint: '宽度撑满，上下裁切' },
+  // 与播放页「更多 → 画面」同一份偏好、同一套标签（2026-11-30）。
+  // 「100%」= 原始像素 1:1；叫「原比例」会被理解成"不处理"，4K 片源一裁切就
+  // 显得像"莫名放大了"（用户实测反馈）。
+  { value: 'original', label: '100%', hint: '原始像素 1:1，分辨率高于屏幕时会裁切放大' },
+  { value: 'contain', label: '自适应', hint: '等比缩放完整显示，多出的边留黑（默认）' },
+  { value: 'cover', label: '填充', hint: '等比放大到铺满，超出部分裁掉' },
+  { value: 'fill', label: '拉伸', hint: '非等比铺满，画面会变形' },
+  { value: 'stretchHigh', label: '拉高', hint: '按高度撑满，左右可能被裁' },
+  { value: 'stretchWide', label: '拉宽', hint: '按宽度撑满，上下可能被裁' },
 ]
 const layoutOptions = [
   { value: 'grid', label: '缩略图' },

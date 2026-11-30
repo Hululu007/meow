@@ -13,7 +13,7 @@ import { join } from 'node:path'
  *      （所有关闭路径统一走 closeGuide，各写一遍 showGuide=false 必漏）。
  *
  * 画面：
- *   ④ 六档：原比例 / 自适应 / 填充 / 拉伸 / 拉高 / 拉宽，播放页「更多」与
+ *   ④ 六档：100%（原始像素）/ 自适应 / 填充 / 拉伸 / 拉高 / 拉宽，播放页「更多」与
  *      设置页共用同一个偏好键；拉高/拉宽靠元素尺寸而不是 object-fit。
  */
 const REPO = join(__dirname, '..', '..', '..', '..')
@@ -59,6 +59,26 @@ describe('直播页：底栏显隐与「分类-台」联动', () => {
   })
 })
 
+describe('直播页：音量 HUD 位置 + 返回按钮与控制栏同步', () => {
+  it('音量 HUD 走屏幕右侧、亮度走左侧（对齐左右手势语义）', () => {
+    // 原来都居中：调音量时浮层压在画面正中，挡字幕和弹幕（用户截图指出）
+    const at = live.indexOf('data-swipe-hint')
+    expect(at).toBeGreaterThan(-1)
+    const body = live.slice(Math.max(0, at - 400), at + 200)
+    expect(body).toContain("swipeHint.kind === 'volume' ? 'right-6 sm:right-10' : 'left-6 sm:left-10'")
+    expect(body).not.toContain('left-1/2 top-1/2 -translate-x-1/2')
+  })
+
+  it('左上角返回与控制栏（底栏）同步显隐', () => {
+    const at = live.indexOf('const showExitFsButton = computed(')
+    expect(at).toBeGreaterThan(-1)
+    const body = live.slice(at, at + 700)
+    // 用户口径：唤出底栏就带出返回，收起一起收走（原来是 !showCtrl，反着来）
+    expect(body).toContain('showCtrl.value &&')
+    expect(body).not.toContain('!showCtrl.value')
+  })
+})
+
 describe('画面模式：六档 + 两处共用', () => {
   it('prefs 接受六档并保留旧值兜底', () => {
     expect(prefs).toContain("'original' | 'contain' | 'cover' | 'fill' | 'stretchHigh' | 'stretchWide'")
@@ -66,7 +86,7 @@ describe('画面模式：六档 + 两处共用', () => {
   })
 
   it('设置页下拉列出六档', () => {
-    for (const label of ['原比例', '自适应', '填充', '拉伸', '拉高', '拉宽']) {
+    for (const label of ['100%', '自适应', '填充', '拉伸', '拉高', '拉宽']) {
       expect(settings).toContain(`label: '${label}'`)
     }
   })
@@ -75,11 +95,20 @@ describe('画面模式：六档 + 两处共用', () => {
     const at = player.indexOf('const fitOptions')
     expect(at).toBeGreaterThan(-1)
     const body = player.slice(at, at + 600)
-    for (const label of ['原比例', '自适应', '填充', '拉伸', '拉高', '拉宽']) {
+    for (const label of ['100%', '自适应', '填充', '拉伸', '拉高', '拉宽']) {
       expect(body).toContain(`label: '${label}'`)
     }
     expect(player).toContain("savePrefs({ videoFit: v })")
     expect(player).toContain('v-for="o in fitOptions"')
+  })
+
+  it('「更多」面板 6 秒无操作自动收起，面板内移动/点击会重置计时', () => {
+    expect(player).toContain('function armMoreAutoClose')
+    expect(player).toContain('}, 6000)')
+    expect(player).toContain('watch(showMore, (v) => {')
+    // 面板上的 pointermove / click 都要重置，否则切档切一半被收走
+    expect(player).toContain('@pointermove.passive="armMoreAutoClose"')
+    expect(player).toContain('@click.stop="armMoreAutoClose"')
   })
 
   it('拉高/拉宽用元素尺寸，不是 object-fit', () => {

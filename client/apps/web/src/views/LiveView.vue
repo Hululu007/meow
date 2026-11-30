@@ -323,12 +323,18 @@ function syncCompactViewport() {
  *   用方向判会把刚转过来的按钮又藏掉 —— 正是用户说的"竖屏设备切换横屏后
  *   要正常显示"那个场景。所以用 isTouch + compactViewport。
  *
- * ★ 控制栏唤出时隐藏（与点播同款）：否则和底栏左上角按钮重叠。
+ * ★ 与底栏（控制栏）同步显隐：唤出底栏就带出返回，收起底栏一起收走。
  */
 const showExitFsButton = computed(
   () =>
     (fullscreen.value || pseudoFs.value) &&
-    !showCtrl.value &&
+    /*
+     * 与控制栏同步显示（2026-11-30 用户口径「显隐逻辑对齐底栏」）。
+     * 原来写的是 `!showCtrl`：点画面唤出控制栏，返回反而消失，用户想退出
+     * 还得再点一次画面把它藏起来 —— 反直觉。控制栏里没有返回按钮
+     * （只有播放/暂停/台名/换台），所以不会叠。
+     */
+    showCtrl.value &&
     // 面板打开时让位：面板自带返回键，两个圆形箭头在同一位置会叠在一起
     !showGuide.value &&
     isTouch.value &&
@@ -2981,7 +2987,8 @@ onBeforeUnmount(() => {
           <div
             v-if="swipeHint"
             data-swipe-hint
-            class="pointer-events-none absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2"
+            class="pointer-events-none absolute top-1/2 z-30 -translate-y-1/2"
+            :class="swipeHint.kind === 'volume' ? 'right-6 sm:right-10' : 'left-6 sm:left-10'"
           >
             <div class="flex flex-col items-center gap-2 rounded-xl bg-black/75 px-5 py-4 text-white shadow-2xl backdrop-blur">
               <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">

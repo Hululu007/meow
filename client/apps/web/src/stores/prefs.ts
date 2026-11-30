@@ -108,7 +108,7 @@ export interface Prefs {
   danmakuHeat: 'bar' | 'inline' | 'off'
   /** 画面缩放：contain 适应 / cover 铺满 / fill 拉伸 */
   /**
-   * 画面模式：原比例 / 自适应 / 填充 / 拉伸 / 拉高 / 拉宽（2026-11-30）。
+   * 画面模式：100%（原始像素）/ 自适应 / 填充 / 拉伸 / 拉高 / 拉宽（2026-11-30）。
    *
    * 前四档是 object-fit 语义：none / contain / cover / fill；
    * 拉高/拉宽是"以某一边为基准等比缩放"（元素尺寸撑满一边），

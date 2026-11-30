@@ -775,10 +775,15 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mx-auto max-w-6xl px-6 py-6 max-sm:px-3 max-sm:py-4">
-    <!-- 海报氛围层：只在 PC/Web 生效（TV 与老内核由 ambientAllowed 挡掉） -->
+    <!--
+      海报氛围层：只在 PC/Web 生效（TV 与老内核由 ambientAllowed 挡掉）。
+      ★ 高度跟简介展开走（2026-11-30 用户反馈）：固定 46vh 时，简介一展开
+        「收起简介」按钮就掉到填色区外，视觉上像是漏了一块。
+    -->
     <div
       v-if="ambientStyle"
-      class="pointer-events-none fixed inset-x-0 top-0 -z-10 h-[46vh] overflow-hidden"
+      class="pointer-events-none fixed inset-x-0 top-0 -z-10 overflow-hidden"
+      :class="descExpanded ? 'h-[88vh]' : 'h-[46vh]'"
       aria-hidden="true"
     >
       <!-- 模糊海报铺顶（2026-11-30，对齐大厂详情页）：比纯色氛围更有"这部剧"的辨识度。
