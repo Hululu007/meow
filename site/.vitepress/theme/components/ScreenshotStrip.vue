@@ -111,7 +111,6 @@ function prev() {
         <Transition name="mw-fade" mode="out-in">
           <span :key="index" class="mw-carousel-cap">{{ shots[index]?.cap }}</span>
         </Transition>
-        <span class="mw-carousel-count">{{ index + 1 }} / {{ shots.length }}</span>
       </div>
 
       <div class="mw-carousel-dots" role="tablist" aria-label="选择截图">
@@ -125,6 +124,7 @@ function prev() {
           :class="['mw-carousel-dot', i === index ? 'is-on' : '']"
           @click="go(i)"
         />
+        <span class="mw-carousel-count">{{ index + 1 }} / {{ shots.length }}</span>
       </div>
     </div>
   </ClientOnly>
@@ -183,18 +183,18 @@ function prev() {
 
 .mw-carousel-meta {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 12px;
+  justify-content: center;
+  margin-top: 14px;
 }
 
 .mw-carousel-cap {
   color: var(--mw-text-2);
   font-size: 13px;
+  text-align: center;
 }
 
 .mw-carousel-count {
+  margin-left: 4px;
   color: var(--mw-text-3);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
@@ -269,6 +269,29 @@ function prev() {
 .mw-fade-enter-from,
 .mw-fade-leave-to {
   opacity: 0;
+}
+
+/* VitePress 默认主题在 prefers-reduced-motion 下对 `*` 下 `transition-duration:0s !important`，
+   会把 Swiper 的 fade 过渡削成瞬切，且 transitionend 不触发 → Swiper 的 animating 永挂 true，
+   自动轮播与左右箭头（slideNext）全部失效，只剩指示点（slideToLoop）能走。
+   轮播是首页主视觉，这里用更高特异性恢复过渡时长。 */
+@media (prefers-reduced-motion: reduce) {
+  .mw-swiper :deep(.swiper-wrapper) {
+    transition-duration: 900ms !important;
+  }
+
+  .mw-swiper :deep(.swiper-slide) {
+    transition-duration: 900ms !important;
+  }
+
+  .mw-carousel-img {
+    transition-duration: 6.5s !important;
+  }
+
+  .mw-fade-enter-active,
+  .mw-fade-leave-active {
+    transition-duration: 0.35s !important;
+  }
 }
 
 @media (max-width: 900px) {
