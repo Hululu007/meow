@@ -13,8 +13,10 @@ import { join } from 'node:path'
  *      （所有关闭路径统一走 closeGuide，各写一遍 showGuide=false 必漏）。
  *
  * 画面：
- *   ④ 六档：100%（原始像素）/ 自适应 / 填充 / 拉伸 / 拉高 / 拉宽，播放页「更多」与
- *      设置页共用同一个偏好键；拉高/拉宽靠元素尺寸而不是 object-fit。
+ *   ④ 五档：自适应 / 填充 / 拉伸 / 拉高 / 拉宽，播放页「更多 → 画面」与
+ *      设置页共用同一个偏好键；拉高/拉宽靠元素尺寸而不是 object-fit；
+ *   ⑤ 播放页入口折叠成一行「画面：当前档位」，点开才列出档位
+ *      （用户口径：对齐「定时电源动作」，不是把五档铺在面板上）。
  */
 const REPO = join(__dirname, '..', '..', '..', '..')
 
@@ -26,6 +28,7 @@ const live = read('client', 'apps', 'web', 'src', 'views', 'LiveView.vue')
 const player = read('client', 'apps', 'web', 'src', 'components', 'player', 'VideoPlayer.vue')
 const settings = read('client', 'apps', 'web', 'src', 'views', 'SettingsView.vue')
 const prefs = read('client', 'apps', 'web', 'src', 'stores', 'prefs.ts')
+const danmaku = read('client', 'apps', 'web', 'src', 'components', 'player', 'danmaku.ts')
 
 describe('直播页：底栏显隐与「分类-台」联动', () => {
   it('大屏 TV 不渲染底栏', () => {
@@ -79,36 +82,47 @@ describe('直播页：音量 HUD 位置 + 返回按钮与控制栏同步', () =>
   })
 })
 
-describe('画面模式：六档 + 两处共用', () => {
-  it('prefs 接受六档并保留旧值兜底', () => {
-    expect(prefs).toContain("'original' | 'contain' | 'cover' | 'fill' | 'stretchHigh' | 'stretchWide'")
+describe('画面模式：五档 + 两处共用', () => {
+  it('prefs 只保留五档，旧值 original 回落 contain', () => {
+    expect(prefs).toContain("videoFit: 'contain' | 'cover' | 'fill' | 'stretchHigh' | 'stretchWide'")
+    expect(prefs).not.toContain("'original' |")
+    expect(prefs).toContain(
+      "if (!['contain', 'cover', 'fill', 'stretchHigh', 'stretchWide'].includes(out.videoFit)) {",
+    )
     expect(prefs).toContain("out.videoFit = 'contain'")
   })
 
-  it('设置页下拉列出六档', () => {
-    for (const label of ['100%', '自适应', '填充', '拉伸', '拉高', '拉宽']) {
+  it('设置页下拉列出五档', () => {
+    for (const label of ['自适应', '填充', '拉伸', '拉高', '拉宽']) {
       expect(settings).toContain(`label: '${label}'`)
     }
+    // 只查 fitOptions 这一段（页面别处也有 100% 的档位，例如不透明度）
+    const at = settings.indexOf('const fitOptions')
+    const body = settings.slice(at, settings.indexOf('const layoutOptions'))
+    expect(body).not.toContain("label: '100%'")
   })
 
-  it('播放页「更多」面板也列出六档，并与设置页共用 videoFit', () => {
+  it('播放页「更多 → 画面」也列出五档，并与设置页共用 videoFit', () => {
     const at = player.indexOf('const fitOptions')
     expect(at).toBeGreaterThan(-1)
-    const body = player.slice(at, at + 600)
-    for (const label of ['100%', '自适应', '填充', '拉伸', '拉高', '拉宽']) {
+    const body = player.slice(at, at + 700)
+    for (const label of ['自适应', '填充', '拉伸', '拉高', '拉宽']) {
       expect(body).toContain(`label: '${label}'`)
     }
+    expect(body).not.toContain("label: '100%'")
     expect(player).toContain("savePrefs({ videoFit: v })")
     expect(player).toContain('v-for="o in fitOptions"')
   })
 
-  it('「更多」面板 6 秒无操作自动收起，面板内移动/点击会重置计时', () => {
-    expect(player).toContain('function armMoreAutoClose')
-    expect(player).toContain('}, 6000)')
-    expect(player).toContain('watch(showMore, (v) => {')
-    // 面板上的 pointermove / click 都要重置，否则切档切一半被收走
-    expect(player).toContain('@pointermove.passive="armMoreAutoClose"')
-    expect(player).toContain('@click.stop="armMoreAutoClose"')
+  it('画面入口折叠成一行，点开才列出档位（对齐「定时电源动作」）', () => {
+    // 用户明确否决了「五档一直铺在面板顶上」和「面板 6 秒自动收起」
+    expect(player).toContain('const fitMenu = ref(false)')
+    expect(player).toContain('function toggleFitMenu()')
+    expect(player).toContain('画面：{{ fitLabel }}')
+    expect(player).toContain('@click.stop="toggleFitMenu"')
+    expect(player).toContain('<div v-if="fitMenu"')
+    expect(player).not.toContain('armMoreAutoClose')
+    expect(player).not.toContain('moreTimer')
   })
 
   it('拉高/拉宽用元素尺寸，不是 object-fit', () => {
@@ -121,5 +135,23 @@ describe('画面模式：六档 + 两处共用', () => {
     expect(body).toContain("width: '100%', height: 'auto'")
     // 视频元素要真的绑上 style，否则上面白写
     expect(player).toContain(':style="fitStyle"')
+  })
+
+  it('视频居中：拉高/拉宽缩出来的空边左右（上下）对称，不堆成单侧黑块', () => {
+    // 用户实报：21:9 容器里 16:9 片源选「拉高」，黑边全堆在右侧
+    const at = player.indexOf('ref="stage"')
+    expect(at).toBeGreaterThan(-1)
+    expect(player.slice(at, at + 200)).toContain(
+      'class="absolute inset-0 flex items-center justify-center"',
+    )
+  })
+
+  it('画面模式只改视频元素，弹幕层仍是容器满幅（比例不受影响）', () => {
+    // 弹幕容器是 stage 里的绝对定位覆盖层，canvas 按容器尺寸绘制；
+    // 拉伸/拉高只作用于 <video>，绝不能跟着变形（用户口径 2026-11-30）
+    expect(danmaku).toContain("'position:absolute'")
+    expect(danmaku).toContain("this.canvas.style.cssText = 'display:block;width:100%;height:100%'")
+    expect(player).toContain('new DanmakuRenderer(s')
+    expect(player.split(':style="fitStyle"').length - 1).toBe(1)
   })
 })

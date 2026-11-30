@@ -5,7 +5,7 @@
   "capability": "runtime",
   "required": false,
   "fatal": false,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "exec": "python/python.exe",
   "execFallback": [
     "python3",

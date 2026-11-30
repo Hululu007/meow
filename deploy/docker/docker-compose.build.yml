@@ -126,7 +126,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.pyrt
-    image: ${PYRT_IMAGE:-chrplus/meow-pyrt:${PYRT_VERSION:-0.1.4}}
+    image: ${PYRT_IMAGE:-chrplus/meow-pyrt:${PYRT_VERSION:-0.1.5}}
     container_name: meow-pyrt
     ports:
       - "${PYRT_PORT:-30014}:19331"

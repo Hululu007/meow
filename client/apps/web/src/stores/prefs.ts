@@ -108,13 +108,15 @@ export interface Prefs {
   danmakuHeat: 'bar' | 'inline' | 'off'
   /** 画面缩放：contain 适应 / cover 铺满 / fill 拉伸 */
   /**
-   * 画面模式：100%（原始像素）/ 自适应 / 填充 / 拉伸 / 拉高 / 拉宽（2026-11-30）。
+   * 画面模式：自适应 / 填充 / 拉伸 / 拉高 / 拉宽（2026-11-30）。
    *
-   * 前四档是 object-fit 语义：none / contain / cover / fill；
+   * 前三档是 object-fit 语义 contain / cover / fill；
    * 拉高/拉宽是"以某一边为基准等比缩放"（元素尺寸撑满一边），
    * object-fit 表达不了 —— 电视盒子上的叫法就是拉高 / 拉宽。
+   * ★ 原来的「original / 100%」已删除（用户实测 1080p 片源只显示中心一块，
+   *   没有使用场景）；老数据在 normalizePrefs 里回落 contain。
    */
-  videoFit: 'original' | 'contain' | 'cover' | 'fill' | 'stretchHigh' | 'stretchWide'
+  videoFit: 'contain' | 'cover' | 'fill' | 'stretchHigh' | 'stretchWide'
   /**
    * 播完一集之后的行为。
    *  - immediate：立刻播下一集
@@ -430,8 +432,8 @@ export function getPrefs(): Prefs {
   }
   // GitHub 加速：嵌套对象，单独规范化（内置项补齐、非法前缀丢弃）
   out.gitAccel = normalizeGitAccel((raw as { gitAccel?: unknown }).gitAccel)
-  // 枚举字段白名单
-  if (!['original', 'contain', 'cover', 'fill', 'stretchHigh', 'stretchWide'].includes(out.videoFit)) {
+  // 枚举字段白名单（老数据的 'original' 不在这里 → 自动回落 contain）
+  if (!['contain', 'cover', 'fill', 'stretchHigh', 'stretchWide'].includes(out.videoFit)) {
     out.videoFit = 'contain'
   }
   if (!['list', 'grid'].includes(out.searchLayout)) out.searchLayout = 'grid'

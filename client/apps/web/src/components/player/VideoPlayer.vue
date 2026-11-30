@@ -360,21 +360,6 @@ const showLinePanel = ref(false)
 const showDmPanel = ref(false)
 /** 二级菜单（低频项：重播/刷新/弹幕搜索/字幕/画中画） */
 const showMore = ref(false)
-/**
- * 「更多」面板自动收起（2026-11-30 用户口径「对齐倒计时那种展示/收缩效果」）。
- *
- * <p>原来打开就一直挂着，盖住右下画面。现在 6 秒没动就收；在面板上移动/点按
- * 都会重新计时，切画面模式时不会切一半被收走。
- */
-let moreTimer: number | undefined
-function armMoreAutoClose() {
-  if (typeof window === 'undefined') return
-  if (moreTimer) window.clearTimeout(moreTimer)
-  moreTimer = window.setTimeout(() => {
-    moreTimer = undefined
-    showMore.value = false
-  }, 6000)
-}
 /** 快捷键说明面板。一堆快捷键在界面上没有任何入口，等于只对开发者可见 */
 const showHelp = ref(false)
 /**
@@ -604,15 +589,16 @@ function onPrefs(e: Event) {
 /**
  * 画面缩放 / 画面模式（2026-11-30 对齐大厂播放器的「画面控制」）。
  *
- * <p>三档 object-fit 能表达的（原比例 / 自适应 / 填充 / 拉伸）走 class；
+ * <p>三档 object-fit 能表达的（自适应 / 填充 / 拉伸）走 class；
  * 「拉高 / 拉宽」是**以某一边为基准等比缩放**，object-fit 做不到
  * （cover 无论以哪边为基准结果都一样），只能改元素自身尺寸：
- * 高度撑满 → 画面纵向更多、左右被裁；宽度撑满 → 横向更多、上下被裁。
+ * 高度撑满 → 画面纵向更多、左右可能留黑或被裁；宽度撑满 → 横向更多、上下被裁。
  * 这两种在电视盒子上就是「拉高 / 拉宽」。
+ * ★ 视频元素放在 flex 居中的 stage 里：拉高/拉宽缩出来的空边**左右/上下对称**，
+ *   否则块级元素默认靠左上，会在单侧堆成一块黑边（用户实报「拉高右侧黑块」）。
  */
 const fitClass = computed(() => {
   const m: Record<string, string> = {
-    original: 'object-none',
     contain: 'object-contain',
     cover: 'object-cover',
     fill: 'object-fill',
@@ -627,32 +613,26 @@ const fitStyle = computed(() => {
 })
 
 /**
- * 「更多」面板里的画面控制（2026-11-30 用户要求）。
+ * 「更多」面板里的画面控制（2026-11-30 用户口径）。
  *
  * <p>与设置页「画面缩放」共用同一个偏好键 `videoFit`，两处随时互相同步 ——
  * 面板上改完回设置页看到的就是新值，不会出现"两处各存一份"。
- * 标签按大厂播放器的叫法：原比例 / 自适应 / 填充 / 拉伸 / 拉高 / 拉宽。
+ * ★ 交互对齐「定时电源动作」：菜单里只有一行「画面：当前档位」，
+ *   点开才展开档位列表；不默认把五档铺在面板顶上（用户明确要求）。
+ * 标签按大厂播放器的叫法：自适应 / 填充 / 拉伸 / 拉高 / 拉宽。
  */
 const fitOptions: Array<{ value: Prefs['videoFit']; label: string; hint: string }> = [
-  // 「100%」= 原始像素 1:1（object-fit:none）。4K 片源在 1080p 屏上只能看到
-  // 中心 1/4 —— 这正是用户看到的"直接放大"。大厂（MX Player）就叫 100%，
-  // 叫「原比例」会被理解成"不做处理"，跟预期相反。
-  { value: 'original', label: '100%', hint: '原始像素 1:1，分辨率高于屏幕时会裁切放大' },
   { value: 'contain', label: '自适应', hint: '等比缩放完整显示，多出的边留黑（默认）' },
   { value: 'cover', label: '填充', hint: '等比放大到铺满，超出部分裁掉' },
   { value: 'fill', label: '拉伸', hint: '非等比铺满，画面会变形' },
-  { value: 'stretchHigh', label: '拉高', hint: '按高度撑满，左右可能被裁' },
-  { value: 'stretchWide', label: '拉宽', hint: '按宽度撑满，上下可能被裁' },
+  { value: 'stretchHigh', label: '拉高', hint: '按高度撑满，宽度按比例（左右可能留黑或被裁）' },
+  { value: 'stretchWide', label: '拉宽', hint: '按宽度撑满，高度按比例（上下可能留黑或被裁）' },
 ]
-
-watch(showMore, (v) => {
-  if (typeof window === 'undefined') return
-  if (moreTimer) {
-    window.clearTimeout(moreTimer)
-    moreTimer = undefined
-  }
-  if (v) armMoreAutoClose()
-})
+const fitMenu = ref(false)
+const fitLabel = computed(() => fitOptions.find((o) => o.value === prefs.value.videoFit)?.label || '自适应')
+function toggleFitMenu() {
+  fitMenu.value = !fitMenu.value
+}
 
 function setFit(v: Prefs['videoFit']) {
   if (prefs.value.videoFit === v) return
@@ -7677,8 +7657,6 @@ onBeforeUnmount(() => {
   stopMedia()
   dm.value?.destroy()
   dm.value = null
-  // 「更多」面板的自动收起定时器（见 armMoreAutoClose）
-  if (moreTimer) window.clearTimeout(moreTimer)
   // 片头片尾提示的定时器
   if (marksTipTimer) window.clearTimeout(marksTipTimer)
   // 暂停浮层的延迟显示定时器
@@ -8447,7 +8425,7 @@ defineExpose({
     <!-- 视频 + 弹幕层 -->
     <div
       ref="stage"
-      class="absolute inset-0"
+      class="absolute inset-0 flex items-center justify-center"
       style="touch-action: none"
       @click="onStageClick"
       @dblclick="onStageDblClick"
@@ -9508,32 +9486,41 @@ defineExpose({
       class="absolute bottom-16 z-40 max-h-[calc(100%-5rem)] w-44 overflow-y-auto rounded-xl border border-white/10 bg-black/90 p-1 text-ink shadow-2xl"
       :style="panelStyle('more')"
       data-tv-scope
-      @click.stop="armMoreAutoClose"
-      @pointermove.passive="armMoreAutoClose"
+      @click.stop
     >
       <!--
-        画面模式（2026-11-30 用户要求）：与设置页「画面缩放」同一份偏好。
-        放在最前面：它是"这一集看起来对不对"的第一入口，比下载/投屏常用得多。
-        三列网格在 TV 上两三个方向键就能摸到全部六档，不用滚。
+        画面模式（2026-11-30 用户口径）：与设置页「画面缩放」同一份偏好。
+        交互对齐「定时电源动作」：默认只显示一行「画面：当前档位」，
+        点开才展开档位列表；不要把五档一直铺在面板顶上（用户明确要求）。
       -->
-      <div class="px-1 pb-1.5 pt-1">
-        <div class="mb-1 px-1 text-[10px] text-ink-3">画面</div>
-        <div class="grid grid-cols-3 gap-1">
-          <button
-            v-for="o in fitOptions"
-            :key="o.value"
-            class="rounded-md py-1.5 text-[11px] transition"
-            :class="
-              prefs.videoFit === o.value
-                ? 'bg-player/25 font-medium text-player'
-                : 'bg-white/8 text-ink-2 hover:bg-white/14'
-            "
-            :title="o.hint"
-            @click="setFit(o.value)"
-          >
-            {{ o.label }}
-          </button>
-        </div>
+      <button class="menu-item" @click.stop="toggleFitMenu">
+        <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="5" width="18" height="14" rx="2" />
+          <path d="M7 9h4v6H7zM14 9h3v6h-3z" />
+        </svg>
+        画面：{{ fitLabel }}
+        <svg
+          class="ml-auto h-3 w-3 shrink-0 text-ink-3 transition-transform"
+          :class="fitMenu ? 'rotate-180' : ''"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      <div v-if="fitMenu" class="mb-1 rounded-md bg-white/5 p-1" @click.stop>
+        <button
+          v-for="o in fitOptions"
+          :key="o.value"
+          class="block w-full rounded px-2 py-1 text-left transition hover:bg-white/10"
+          :class="prefs.videoFit === o.value ? 'text-accent' : 'text-ink-2'"
+          @click="setFit(o.value); fitMenu = false"
+        >
+          <span class="block text-[11px]">{{ o.label }}</span>
+          <span class="block text-[10px] leading-snug text-ink-3">{{ o.hint }}</span>
+        </button>
       </div>
       <!--
         分组顺序（2026-11-04 用户要求）：播放控制 → 播放选项 → 下载/投屏 → 工具。
