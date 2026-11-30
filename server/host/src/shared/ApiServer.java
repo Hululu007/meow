@@ -1020,6 +1020,12 @@ public class ApiServer {
             for (;;) {
                 try {
                     Thread.sleep(5_000L);
+                    /*
+                     * 端内壳主动停用网关（TV 设置页「停用本机执行」）时，
+                     * GatewayServer.stop() 会把看门狗关掉；否则 5 秒后它发现
+                     * 端口连不上，会「好心」重绑 —— 用户刚停用又被拉起来。
+                     */
+                    if (!WATCHDOG_ENABLED) continue;
                     int st = probeState(port);
                     long now = System.currentTimeMillis();
                     if (st > 0) {
@@ -1045,6 +1051,7 @@ public class ApiServer {
                          */
                         System.out.println("[watchdog] connect failed; confirming");
                         Thread.sleep(1_200L);
+                        if (!WATCHDOG_ENABLED) continue;
                         if (probeState(port) < 0) {
                             rebindListener(port, threads);
                         } else {
@@ -1065,6 +1072,22 @@ public class ApiServer {
 
     /** 看门狗线程；端内壳回前台时 {@link #kickWatchdog()} 唤醒它。 */
     private static volatile Thread WATCHDOG;
+
+    /**
+     * 看门狗是否允许自动重绑。
+     *
+     * <p>端内壳「停用本机执行」会调 {@code setWatchdogEnabled(false)}：用户明确要求
+     * 停掉网关时，看门狗不能 5 秒后又把它拉起来。重新启动网关（GatewayServer.start）
+     * 会再置 true；线程本身只睡不退出，重开即可继续探活。
+     */
+    private static volatile boolean WATCHDOG_ENABLED = true;
+
+    /** 端内壳用（反射调用）：暂停/恢复看门狗的自动重绑。 */
+    public static void setWatchdogEnabled(boolean enabled) {
+        WATCHDOG_ENABLED = enabled;
+        // 关/开都踢一下：关掉要立刻停止（避免正好在重绑窗口），开启要立刻恢复探活
+        kickWatchdog();
+    }
 
     /**
      * 端内壳回前台时踢一下看门狗。

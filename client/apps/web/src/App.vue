@@ -32,8 +32,10 @@ import {
   runCheck as runUpdateCheck,
 } from '@/stores/appUpdate'
 import { fpkMarkPrompted, fpkPromptDue } from '@/api/fpkUpgrade'
-import { currentBase, holdNetFailures, isDesktop, listPlugins, tauriInvoke } from '@/api'
+import { holdNetFailures, isDesktop, probeBackend, tauriInvoke } from '@/api'
 import { markChecked, runBackgroundChecks } from '@/stores/updateCenter'
+import BackendOfflineCard from '@/components/common/BackendOfflineCard.vue'
+import { createBackendRecovery } from '@/composables/useBackendRecovery'
 
 const store = useAppStore()
 const route = useRoute()
@@ -168,75 +170,15 @@ function syncLightMode() {
 /** applyTheme 切完会派发，浅色/深色的 scrim 取向靠它纠正 */
 window.addEventListener('meow:theme', syncLightMode)
 
-/** 后端插件是否已安装（未装时引导去设置页下载，而不是让用户反复点重试） */
-const backendInstalled = ref(true)
-
 /**
- * 桌面端启动宽限期（2026-11-09）。
+ * 后端恢复调度器（2026-11-30）。
  *
- * <p>插件 autostart 与页面首轮 ping 之间有 ~1–2 秒竞态：这段时间里
- * `store.error` 可能已经是 `Failed to fetch`，但后端其实马上就好。
- * 宽限期内只显示「正在启动后端…」的轻提示，不弹「后端未连接」大红卡片。
+ * 旧实现把「每 5 秒 store.boot()」写死在这里，且只在有地址时启用——结果是
+ * 无地址的 TV 零配置失败后无人再试、有地址时每轮重试又把 error 清空导致卡片
+ * 闪烁。现在所有判定（形态、退避、原生拉活、静默探活）都收敛在 composable
+ * 里，App 只负责接线与渲染。
  */
-const bootGraceOver = ref(!desktop)
-let bootGraceTimer: number | undefined
-
-/**
- * 后端掉线时定时重试。
- *
- * 为什么需要：用户在设置页装完插件/点「启动」后，首页不会自己变好，
- * 得手动刷新才看得到数据——这会让"装完了但没生效"的错觉非常真实。
- * 用 watch 盯 error：一出现就每 5s 轻量 ping 一次，恢复即自动渲染。
- * 只 ping 不拉数据，代价可忽略。
- */
-let retryTimer: number | undefined
-
-/**
- * 后端已经配好才自动重试。
- *
- * 踩过（2026-11-04）：TV 壳里没配后端（localStorage 没有 meow.api）时，
- * error 恒为真 → 每 5 秒 store.boot() 一次 → 首页每 5 秒闪一下
- * （"未连接"卡片消失又出现），看起来像页面在不停刷新。
- * 没地址时重试永远不会成功，必须等用户去设置里配。
- */
-function backendConfigured(): boolean {
-  try {
-    const saved = (localStorage.getItem('meow.api') || '').trim()
-    if (saved) return true
-    // 浏览器 / 桌面端：同源空串是合法后端（Docker 编排），值得重试
-    const w = window as unknown as { meowTv?: unknown }
-    return !w.meowTv
-  } catch {
-    return true
-  }
-}
-
-watch(
-  () => store.error,
-  (err) => {
-    if (err && !retryTimer && backendConfigured()) {
-      retryTimer = window.setInterval(() => {
-        void store.boot()
-      }, 5000)
-    } else if (!err && retryTimer) {
-      window.clearInterval(retryTimer)
-      retryTimer = undefined
-    }
-  },
-  { immediate: true },
-)
-
-async function refreshInstallState() {
-  if (!desktop) return
-  try {
-    const list = await listPlugins()
-    const backend = list.find((p) => p.required)
-    backendInstalled.value = !!backend?.installed
-  } catch {
-    // 拿不到就按"已安装"处理，避免误导
-    backendInstalled.value = true
-  }
-}
+const recovery = createBackendRecovery(store)
 
 /**
  * 把「是否有壁纸」+「可见度档位」同步到 <html>。
@@ -269,10 +211,6 @@ onMounted(async () => {
   // 首次关闭提示：壳只负责 eval 这个全局函数，弹层在本组件里
   if (desktop) {
     ;(window as unknown as { __meowTrayHint?: () => void }).__meowTrayHint = showTrayHint
-    // 启动宽限期：后端在 bind 之前先别弹「后端未连接」大红卡片
-    bootGraceTimer = window.setTimeout(() => {
-      bootGraceOver.value = true
-    }, 4000)
   }
   // 主题：先应用一次（防闪烁脚本已在 head 里做过，这里兜住 SPA 内跳转
   // 与「恢复默认设置」这类批量写入），再挂监听
@@ -281,10 +219,11 @@ onMounted(async () => {
   offTvMenu = installTvMenuBridge()
   syncLightMode()
   syncWallpaperAttr(!!bgSrc.value)
-  await refreshInstallState()
-  // TV 零配置自启：必须在 boot() 之前，否则第一轮请求打到一个不存在的后端
-  bootstrapTvLocal()
-  await store.boot()
+  /*
+   * 首屏启动由调度器接管：TV 零配置 gateway 必须先起（旧实现写在本文件里，
+   * 且失败后不再重试）。它会按形态决定「先 bootstrap 再 boot」还是直接 boot。
+   */
+  await recovery.start()
   // 全屏状态：真全屏有标准事件，伪全屏靠 LiveView 广播（见 syncFullscreen）
   syncFullscreen()
   document.addEventListener('fullscreenchange', syncFullscreen)
@@ -470,50 +409,10 @@ function startBackOwnerObserver() {
   window.addEventListener('meow:tv-pageback', syncTvBackOwnership)
 }
 
-/**
- * TV 没配后端地址时，自动用内置 jar 起本机执行。
- *
- * 为什么要在启动时做：用户装了 APK 没填后端，首页只会显示「后端未连接 +
- * 去设置」，得手动走「启用本机执行 → 填配置 → 导入」三步才看得到内容。
- * 而 APK 里已经带了 dex jar，这一步完全可以自动完成。
- *
- * 三个前提，缺一不可（否则会覆盖用户在设置页做的选择）：
- *   1. 在 TV 壳里（有原生桥）
- *   2. **用户没配后端地址**（localStorage 里没有 meow.api）
- *   3. 原生侧有这个能力（老版本没有 bootstrapLocal）
+/*
+ * 「清空后端地址」后的 TV 零配置自启由恢复调度器监听 `meow:apibase` 处理
+ * （见 composables/useBackendRecovery.ts 的 onAddressCleared），这里不再重复挂。
  */
-function bootstrapTvLocal() {
-  try {
-    const w = window as unknown as { meowTv?: { bootstrapLocal?: () => string } }
-    const b = w.meowTv
-    if (!b || typeof b.bootstrapLocal !== 'function') return
-    // 已有地址（用户手填或上次自启成功）：尊重它，不覆盖
-    if (typeof localStorage !== 'undefined' && localStorage.getItem('meow.api')) return
-    const raw = b.bootstrapLocal()
-    const o = JSON.parse(raw) as { ok?: boolean; gateway?: string }
-    if (o.ok && o.gateway) {
-      // 让后续所有请求打到本机网关；不带 scope（这是自动值，不是用户手填）
-      localStorage.setItem('meow.api', o.gateway)
-    } else {
-      // 自启失败是"用户会看到未连接页"的前兆，必须留一条可查的痕迹
-      console.warn('[tv-boot] 自启未成功：', raw)
-    }
-  } catch (e) {
-    // 自启失败就退回「后端未连接」提示，不影响其他功能
-    console.warn('[tv-boot] 自启异常', e)
-  }
-}
-
-/**
- * 用户清掉后端地址（回到「同源 /api」）后，也尝试自启。
- *
- * 设置页的「恢复插件托管 / 清空地址」会 removeItem，但那次操作在另一个
- * 组件里，这一层只能靠监听 storage 之外的事件——用 meow:apibase 广播。
- */
-function onApiBaseCleared() {
-  bootstrapTvLocal()
-}
-window.addEventListener('meow:apibase', onApiBaseCleared)
 
 // 设置页改完外观会派发 meow:prefs，这里同步到本地 ref 触发重渲染
 function onPrefsChanged() {
@@ -847,8 +746,7 @@ onBeforeUnmount(() => {
   // 只清自己挂的钩子，避免覆盖别的会话/组件设置的函数
   const w = window as unknown as { __meowTrayHint?: () => void }
   if (desktop && w.__meowTrayHint === showTrayHint) w.__meowTrayHint = undefined
-  if (retryTimer) window.clearInterval(retryTimer)
-  if (bootGraceTimer !== undefined) window.clearTimeout(bootGraceTimer)
+  recovery.stop()
   // 卸载前取消待执行的自动检查：它 5 秒后才跑，期间 App 可能已被替换
   if (autoUpdateTimer !== undefined) window.clearTimeout(autoUpdateTimer)
   if (bgUpdateTimer !== undefined) window.clearTimeout(bgUpdateTimer)
@@ -859,7 +757,6 @@ onBeforeUnmount(() => {
   uninstallTvBackHandler()
   window.removeEventListener('meow:prefs', onPrefsChanged)
   window.removeEventListener('meow:theme', syncLightMode)
-  window.removeEventListener('meow:apibase', onApiBaseCleared)
   document.removeEventListener('fullscreenchange', syncFullscreen)
   window.removeEventListener('meow:pseudofs', onPseudoFs)
 })
@@ -908,13 +805,14 @@ function onPseudoFs(e: Event) {
 }
 
 /**
- * 桌面端启动宽限期内的轻提示（替代大红卡片）。
+ * 启动中（替代大红卡片）的轻提示。
  *
- * <p>仅首页；播放页/设置页不显示，避免打扰。
+ * <p>由 store.phase 驱动：TV 原生 bootstrap / PC 插件等待 / 各端启动宽限
+ * 都落成 `starting`，只有它结束仍不通才显示离线卡。
  */
 const showStartupTip = computed(() => {
-  if (!desktop || bootGraceOver.value || !store.error) return false
   if (isPlay.value) return false
+  if (store.phase !== 'starting' && store.phase !== 'boot') return false
   return route.name === 'home' || !route.name
 })
 
@@ -937,20 +835,9 @@ const netBroken = ref(false)
 let netShowTimer: number | undefined
 let netProbeTimer: number | undefined
 
-/** 轻量探活：只认 HTTP 响应，不走 request()（避免失败再触发同类事件）。 */
+/** 轻量探活：与恢复调度器共用同一判据（响应体必须是 ok，防 302/SPA 兜底假阳性） */
 async function netHealthOk(): Promise<boolean> {
-  try {
-    const ctrl = new AbortController()
-    const timer = window.setTimeout(() => ctrl.abort(), 2500)
-    const res = await fetch(`${currentBase()}/api/_hb`, {
-      cache: 'no-store',
-      signal: ctrl.signal,
-    })
-    window.clearTimeout(timer)
-    return res.ok
-  } catch {
-    return false
-  }
+  return (await probeBackend()).ok
 }
 
 function stopNetProbe() {
@@ -1023,25 +910,87 @@ const netBannerStyle = computed(() => {
 })
 
 /**
- * 是否显示「后端未连接」大卡片。
+ * 是否显示「后端未连接」主卡。
  *
- * 只在**首页**且确实拿不到数据时显示。其他页面（设置/历史/搜索）必须能正常进入——
- * 用户去设置页就是为了装插件，如果卡片把路由顶掉，按钮看起来就是坏的。
- *
- * 另外：设置页自己知道后端状态，不需要这层提示。
+ * 只在**首页**且已经确认离线（`phase === 'offline'`）时显示。其他页面
+ * （设置/历史/搜索）必须能正常进入——用户去设置页就是为了修，如果卡片把路由
+ * 顶掉，按钮看起来就是坏的。设置页自己有状态区，不需要这层提示。
  */
 const showOfflineCard = computed(() => {
   if (isPlay.value) return false
-  if (!store.error) return false
-  // 启动宽限期内先显示轻提示，别把「正在 bind」误报成「后端未连接」
-  if (showStartupTip.value) return false
-  // 只有首页（以及没有 name 的兜底路由）才让大卡片占位
-  return route.name === 'home' || !route.name
+  // 只有首页（以及没有 name 的兜底路由）才让卡片占位
+  if (route.name !== 'home' && route.name) return false
+  return store.phase === 'offline'
 })
 
-/** 跳设置页。用 push 而不是 replace，用户能返回 */
-function goSettings() {
-  void router.push({ name: 'settings' })
+/**
+ * 网络恢复横幅与首页大卡**互斥**：首页已经有本卡时再叠一条横幅，就是
+ * 2026-11-30 截图里"一个页面三张贴纸"的观感。设置页有自己的连接状态，也不叠。
+ */
+const showNetBanner = computed(
+  () =>
+    netBroken.value &&
+    !showOfflineCard.value &&
+    !showStartupTip.value &&
+    route.name !== 'settings',
+)
+
+/** 跳设置页指定分区（`SettingsView` 已支持 `?sec=`）；用 push 让用户能返回 */
+function goSettings(sec?: string) {
+  void router.push({ name: 'settings', query: sec ? { sec } : undefined })
+}
+
+/**
+ * 离线卡按钮 → 恢复动作。
+ *
+ * 为什么由这里分派而不是卡片自己调：动作需要组件外的东西（router / 恢复
+ * 调度器 / iOS 桥），卡片只负责"长什么样、该点哪个"。
+ */
+function onOfflineAction(action: string) {
+  switch (action) {
+    case 'enable':
+      void recovery.enableLocalNow()
+      break
+    case 'start-gateway':
+      void recovery.ensureNow(true)
+      break
+    case 'bootstrap':
+      void recovery.bootstrapNow()
+      break
+    case 'retry':
+      void recovery.retryNow()
+      break
+    case 'install':
+    case 'plugin':
+      goSettings('plugin')
+      break
+    case 'settings-conn':
+      goSettings('conn')
+      break
+    case 'settings-localexec':
+      goSettings('localexec')
+      break
+    case 'settings-maint':
+      goSettings('maint')
+      break
+    case 'reload':
+      reloadPage()
+      break
+    case 'restore-embedded': {
+      // iOS 新壳：清掉外部后端覆盖，回到端内 JVM（与设置页同一入口）
+      const bridge = (window as unknown as { meowIos?: { setApiBackend?: (u: string) => void } }).meowIos
+      if (typeof bridge?.setApiBackend !== 'function') break
+      store.markStarting('正在恢复端内后端…', 9000)
+      bridge.setApiBackend('')
+      /*
+       * 壳收到空值后要先探活并重写 policy.jsRuntime（最多等 drpy 6 秒）再重载；
+       * 立刻 reload 会在对齐完成前用旧脚本刷新，页面短暂连回外部后端。
+       * 8 秒与设置页 restoreEmbeddedBackend 的兜底一致。
+       */
+      window.setTimeout(() => reloadPage(), 8000)
+      break
+    }
+  }
 }
 
 /*
@@ -1205,7 +1154,7 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
       ★ 「重载」不是唯一恢复路径：探活通了会自动收起（见 netBannerStyle 上方注释）。
     -->
     <div
-      v-if="netBroken"
+      v-if="showNetBanner"
       class="sticky z-[200] mx-2 flex items-center gap-2.5 rounded-xl border border-hot/40 px-3 py-2.5 text-ink shadow-2"
       :style="netBannerStyle"
       role="status"
@@ -1302,63 +1251,12 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
         <p class="mt-3 text-sm text-ink-3">正在启动后端…</p>
       </div>
 
-      <!-- 有壁纸时用实底：hot/10 只有 10% 红，压在图片上几乎看不出边界，
-           而且正文会直接落在壁纸上 -->
-      <div
+      <!-- 唯一的首页离线出口：标题/诊断/按钮都由 provider 决定（见组件注释） -->
+      <BackendOfflineCard
         v-if="showOfflineCard"
-        class="mx-auto mt-16 max-w-lg rounded-lg border border-hot/30 px-6 py-5 text-center"
-        :class="bgSrc ? 'bg-card-sunken' : 'bg-hot/10'"
-      >
-        <div class="text-lg font-semibold text-hot">后端未连接</div>
-        <p class="mt-2 text-sm text-ink-2">{{ store.error }}</p>
-
-        <!-- 桌面端且没装后端插件：首次使用最常见的情况，直接给下载入口 -->
-        <template v-if="desktop && !backendInstalled">
-          <p class="mt-3 text-xs text-ink-3">
-            应用本身不含后端，需要先装「影视后端」插件（约 37MB）。步骤：
-            设置页 → 配插件源 → 点「下载」；装完会自动启动，不用重启应用。
-          </p>
-          <button
-            class="mt-4 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-dim"
-            @click="goSettings"
-          >
-            去设置页安装
-          </button>
-        </template>
-
-        <template v-else>
-          <p v-if="desktop" class="mt-3 text-xs text-ink-3">
-            桌面版后端是随应用启动的本机服务，正常情况下不需要手动操作。
-            如果反复失败，请到「设置 → 本机插件」查看后端状态。
-          </p>
-          <p v-else class="mt-3 text-xs text-ink-3">
-            请在设置页填写后端地址，或确认服务已启动。
-          </p>
-          <button
-            class="mt-4 rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-dim"
-            @click="store.boot()"
-          >
-            重试
-          </button>
-          <!-- ★ Web/TV 都要有「去设置」：只给「重试」时用户不知道去哪儿改地址。
-               TV 尤其重要——遥控器用户没有别的路可走，而设置页里
-               有「局域网自动发现 / 扫码填写」的弹层。 -->
-          <button
-            v-if="!desktop || !backendInstalled"
-            class="ml-2 mt-4 rounded-md bg-card px-4 py-2 text-sm hover:bg-card-hover"
-            @click="goSettings"
-          >
-            去设置页填写
-          </button>
-          <button
-            v-if="desktop"
-            class="ml-2 mt-4 rounded-md bg-card px-4 py-2 text-sm hover:bg-card-hover"
-            @click="goSettings"
-          >
-            检查插件
-          </button>
-        </template>
-      </div>
+        :plugin-installed="store.pluginInstalled"
+        @action="onOfflineAction"
+      />
 
       <!-- 路由始终渲染：设置/历史/搜索等页面在无后端时也要能进 -->
       <!--

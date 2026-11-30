@@ -653,6 +653,9 @@ public final class GatewayServer {
                      */
                     .invoke(null, "127.0.0.1", PORT, 24);
             started = true;
+            // 重新启用看门狗：上一次 stop() 为「暂停」把它关了，重启后必须恢复，
+            // 否则运行中监听线程真死了就没人重绑
+            setApiWatchdog(true);
             android.util.Log.i(TAG, "gateway up on " + baseUrl()
                     + " sites=" + LocalSites.size());
             /*
@@ -1268,6 +1271,13 @@ public final class GatewayServer {
 
     public static synchronized void stop() {
         started = false;
+        /*
+         * 先关看门狗：ApiServer 每 5 秒自探活，发现端口连不上会重绑 ——
+         * 不关就等于用户点「停用」后 5 秒又被拉起来（2026-11-30 实测推演）。
+         * ★ 隔离模式下主进程没有 ApiServer：Class.forName 会把 44 个站点的
+         *   静态初始化拉进 32 位主进程（内存/崩溃风险），必须跳过。
+         */
+        if (!isolateMode() || serviceProcess) setApiWatchdog(false);
         HttpServer s = server;
         server = null;
         if (s != null) {
@@ -1277,6 +1287,17 @@ public final class GatewayServer {
             }
         }
         Bridge.reset();
+    }
+
+    /**
+     * 通知 ApiServer 看门狗暂停/恢复自动重绑（默认包，只能反射；老版本没有此法）。
+     */
+    private static void setApiWatchdog(boolean enabled) {
+        try {
+            Class<?> api = Class.forName("ApiServer");
+            api.getMethod("setWatchdogEnabled", boolean.class).invoke(null, enabled);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

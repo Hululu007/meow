@@ -59,20 +59,33 @@ describe('桌面端启动竞态的门禁', () => {
     expect(api).toContain('isLoopbackUrl(manual) && desktopBase && manual !== desktopBase')
   })
 
-  it('store.boot 桌面端先重试，且回环地址给友好错误', () => {
+  it('store.boot 桌面端先重试，文案不含原始异常', () => {
     expect(store).toContain('pingWithStartupRetry')
     // iOS 壳（进程内 JVM，导入时会被 dex2jar 压住几十秒）也要重试 —— 2026-11-24
     expect(store).toContain('isDesktop() || isIosShell() ? 4 : 1')
-    expect(store).toContain('暂时没有响应')
+    // 2026-11-30：友好文案收敛到 backendError.ts（含桌面回环的"暂时没有响应"）
+    const errText = read('src/utils/backendError.ts')
+    expect(errText).toContain('暂时没有响应')
     // 不能再把裸 Failed to fetch 当用户文案
-    expect(store).not.toContain("this.error = isDesktop()\n            ? where")
+    expect(store).not.toContain('this.error = e?.message')
+    expect(store).toContain('backendErrorText')
   })
 
-  it('App.vue 有启动宽限期与轻提示', () => {
-    expect(app).toContain('bootGraceOver')
+  it('App.vue 有启动态与轻提示（宽限由 store.phase / 调度器给）', () => {
     expect(app).toContain('showStartupTip')
     expect(app).toContain('正在启动后端…')
-    expect(app).toContain('bootGraceTimer')
+    expect(app).toContain("store.phase !== 'starting'")
+    const recovery = read('src/composables/useBackendRecovery.ts')
+    expect(recovery).toContain('beginGrace')
+    expect(recovery).toContain('BACKOFF')
+  })
+
+  it('探活不再走 /api/health 的 8 秒缓存，且校验响应体', () => {
+    expect(api).toContain('export async function probeBackend')
+    expect(api).toContain("cache: 'no-store'")
+    expect(api).toContain("text === 'ok'")
+    // 旧实现：ping() 直接 request('/api/health') —— 缓存命中会假成功
+    expect(api).not.toContain("await request('/api/health')\n    return true")
   })
 })
 

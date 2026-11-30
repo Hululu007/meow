@@ -435,6 +435,46 @@ if (!v.paused && !v.seeking && watchedTickAt) {
 
 ---
 
+## 第三章附 后端状态机与离线界面（2026-11-30）
+
+「连不上后端」不是一个布尔状态：同一个失败在六种环境里修法完全不同。前端把判定收敛为
+`provider × phase`，**界面只保留一个错误出口**。
+
+### 状态
+
+- `phase`：`boot` / `starting` / `online` / `degraded` / `offline`
+- `provider`（`utils/backendProfile.ts`）：
+  `same-origin` / `remote` / `desktop-plugin` / `tv-local` / `ios-embedded` / `none`
+
+| 环境 | provider | 谁能恢复 | 前端允许的自动动作 |
+|---|---|---|---|
+| 浏览器 / Docker / fnOS App | `same-origin` | 容器 / 服务重启 | 只 probe，通了再 boot |
+| fpk | `same-origin`（shell=fpk） | meowd 自动拉起 Java（1s 起退避） | 只 probe |
+| PC 插件托管 | `desktop-plugin` | Rust 插件管理器 / 用户 | 只刷新端口与安装态，**不自动 start/stop** |
+| PC / Web / TV / iOS 手填远端 | `remote` | 用户 / 远端 | 只 probe，**绝不切回本机** |
+| TV 端内网关 | `tv-local` | 前端 `ensureLocalBackendFast` + 原生 gwKeeper / ApiServer watchdog | `paused` 不拉活；`none` 退避 bootstrap |
+| iOS 端内 JVM | `ios-embedded` | JVM watchdog + 回前台 kick | 只 probe（没有 JS 重启入口） |
+
+### 六条硬规则
+
+1. `probeBackend()` 走 `GET /api/_hb` 且**校验响应体 === `ok`**；不能只看 `res.ok`
+   （fnOS 网关 302 登录页、SPA 兜底返回 200 HTML 都会假阳性）。
+2. 周期重试用 `boot({ silent: true })`：**不清 `error/phase`**，否则离线卡每 5 秒闪一次。
+3. `provider === 'none'`（TV 无地址）只重试原生 bootstrap，**不调 `store.boot()`**。
+4. 首页离线时只渲染 `BackendOfflineCard`：横幅与之互斥；HomeView 不再渲染自己的
+   EmptyState，续播 hero（2A 决策）也不显示。
+5. 恢复成功后派发 `meow:backend-online`，HomeView 自己重拉 `/home`（不能只 watch
+   `store.current`，掉线期间它没变）。
+6. **在线也低频探活**：`tv-local` 每 5 秒（回环，便宜），其余 30 秒；收到
+   `meow:net-unhealthy` 立刻探一次。否则后端运行中悄悄死掉时页面会一直显示旧内容。
+
+代码：`stores/app.ts`、`composables/useBackendRecovery.ts`、
+`utils/backendError.ts`、`components/common/BackendOfflineCard.vue`。
+测试：`backend-profile` / `backend-recovery` / `backend-offline-ux` /
+`backend-boot-race` / `tv-backend-mode-restore`。
+
+---
+
 ## 第四章 测试与验证
 
 ### 4.1 单测

@@ -1,6 +1,9 @@
 import { defineStore } from 'pinia'
-import { apiBase, fetchSites, isDesktop, isLoopbackUrl, ping } from '@/api'
-import { isIosShell } from '@/compat/shell'
+import { fetchSites, isDesktop, ping } from '@/api'
+import { currentShell, isIosShell } from '@/compat/shell'
+import type { BackendProvider, TvBackendMode } from '@/utils/backendProfile'
+import { currentBackendProfile } from '@/utils/backendProfile'
+import { backendErrorText } from '@/utils/backendError'
 import type { Site } from '@/api/types'
 
 /**
@@ -30,12 +33,50 @@ async function pingWithStartupRetry(): Promise<boolean> {
   return false
 }
 
+/**
+ * 后端状态机（2026-11-30）。
+ *
+ * - `boot`：首屏还在探活（配合 App 的启动宽限）
+ * - `starting`：已知有人在启动后端（TV bootstrap / PC 插件 / 宽限期）
+ * - `online`：health + sites 都拿到了
+ * - `degraded`：后端活着，但站点表拿不到（接口/代理层问题）
+ * - `offline`：连不上
+ *
+ * `error` 只放**用户文案**（`utils/backendError.ts`），原始异常放 `detail`。
+ * 旧代码把 `e.message` 直接塞进 `error`，于是 `Failed to fetch` 被贴到首页。
+ */
+export type BackendPhase = 'boot' | 'starting' | 'online' | 'degraded' | 'offline'
+
 interface State {
   sites: Site[]
   current: string
   online: boolean
   loading: boolean
   error: string
+  phase: BackendPhase
+  provider: BackendProvider
+  /** 生效地址（同源为空串） */
+  backendBase: string
+  /** TV 原生记录的形态：local / remote / paused */
+  mode: TvBackendMode
+  gatewayRunning: boolean | null
+  gatewayRetryCount: number
+  /** TV 原生 bootstrap/ensure 的 message */
+  nativeMessage: string
+  /** 原始错误（诊断用；不直接上屏） */
+  detail: string
+  /** 启动宽限截止时间：在此之前失败显示 starting 而不是 offline */
+  graceUntil: number
+  /** PC 插件是否已安装（错误卡据此给安装引导） */
+  pluginInstalled: boolean
+}
+
+function emit(name: string) {
+  try {
+    window.dispatchEvent(new CustomEvent(name))
+  } catch {
+    /* 非浏览器环境（测试）忽略 */
+  }
 }
 
 export const useAppStore = defineStore('app', {
@@ -45,6 +86,16 @@ export const useAppStore = defineStore('app', {
     online: false,
     loading: false,
     error: '',
+    phase: 'boot',
+    provider: 'same-origin',
+    backendBase: '',
+    mode: '',
+    gatewayRunning: null,
+    gatewayRetryCount: 0,
+    nativeMessage: '',
+    detail: '',
+    graceUntil: 0,
+    pluginInstalled: true,
   }),
 
   getters: {
@@ -65,43 +116,122 @@ export const useAppStore = defineStore('app', {
     currentSite(state): Site | undefined {
       return state.sites.find((s) => s.key === state.current)
     },
+    /** 首页是否该渲染内容（starting/boot 走骨架，offline 让位给错误卡） */
+    contentReady(state): boolean {
+      return state.online
+    },
   },
 
   actions: {
-    async boot() {
-      this.loading = true
-      this.error = ''
+    /** 由恢复调度器写入：形态 / 地址 / TV 原生状态 */
+    setBackendProfile(p: {
+      provider: BackendProvider
+      base: string
+      mode?: TvBackendMode
+      gatewayRunning?: boolean | null
+      gatewayRetryCount?: number
+      nativeMessage?: string
+    }) {
+      this.provider = p.provider
+      this.backendBase = p.base
+      if (p.mode !== undefined) this.mode = p.mode
+      if (p.gatewayRunning !== undefined) this.gatewayRunning = p.gatewayRunning
+      if (p.gatewayRetryCount !== undefined) this.gatewayRetryCount = p.gatewayRetryCount
+      if (p.nativeMessage !== undefined) this.nativeMessage = p.nativeMessage
+    },
+
+    /** 设置启动宽限（毫秒）。宽限内失败显示 starting，不弹大红卡片。 */
+    beginGrace(ms: number) {
+      this.graceUntil = Math.max(this.graceUntil, Date.now() + Math.max(0, ms))
+    },
+
+    /** 进入「已知有人在启动」态（TV bootstrap / 原生 ensure） */
+    markStarting(reason = '', graceMs = 0) {
+      this.online = false
+      this.phase = 'starting'
+      this.error = reason
+      if (graceMs > 0) this.beginGrace(graceMs)
+    },
+
+    /** 只更新离线原因，不切换 phase（静默重试不得清空/闪烁卡片） */
+    markOffline(detail = '') {
+      this.online = false
+      if (detail) this.detail = detail
+      this.applyOfflinePhase()
+    },
+
+    applyOfflinePhase() {
+      this.phase = Date.now() < this.graceUntil ? 'starting' : 'offline'
+      this.error = backendErrorText({
+        provider: this.provider,
+        shell: currentShell(),
+        base: this.backendBase,
+        mode: this.mode,
+        detail: this.detail,
+        nativeMessage: this.nativeMessage,
+        pluginInstalled: this.pluginInstalled,
+      })
+    },
+
+    /**
+     * 探活 + 拉站点表。
+     *
+     * `silent`：恢复调度器的周期重试用它 —— **不能清空 error/phase**，否则
+     * 离线大卡每 5 秒消失又出现（旧实现的闪烁根因）。成功/失败只按结果写状态。
+     */
+    async boot(opts: { silent?: boolean } = {}) {
+      const silent = opts.silent === true
+      // 每次 boot 都重算形态：设置页改地址/启停插件后直接调 boot，不依赖调度器先刷新
+      const profile = currentBackendProfile(this.mode)
+      this.provider = profile.provider
+      this.backendBase = profile.base
+
+      if (!silent) {
+        this.phase = 'boot'
+        this.error = ''
+        this.detail = ''
+      }
+      this.loading = !silent
+      const wasOnline = this.online
+      let probeOk = false
       try {
-        this.online = await pingWithStartupRetry()
-        if (!this.online) {
-          // 地址从插件管理器来，不再假设 9979；把实际地址显示出来才便于排障
-          const where = apiBase()
-          if (!isDesktop()) {
-            this.error = `后端未连接：${where || '同源 /api'}`
-          } else if (!where) {
-            this.error =
-              '影视后端未就绪：插件没安装、已被停止，或还没启动完成。到「设置 → 本机插件」启动它，或在「连接」里填一个可访问的后端地址。'
-          } else if (isLoopbackUrl(where)) {
-            // 不要直接把 Failed to fetch 甩给用户：启动窗口期内它只是还没 bind
-            this.error = `本机后端（${where}）暂时没有响应。若刚启动应用请稍等几秒；仍失败请到「设置 → 本机插件」查看后端状态。`
-          } else {
-            this.error = `后端（${where}）暂时无法连接。请检查地址、网络或服务状态；也可到设置页更换后端地址。`
-          }
-          // ★ 后端不可达不等于整个应用不可用：本地片库与已落盘的离线内容
-          //   都在本地，不能让 online=false 把它们一起挡在门外。
-          //   这里保留空站点表但**不提前 return 到不可用状态**，
-          //   片库页（/library）照常可进、可播本机/局域网文件。
+        probeOk = await pingWithStartupRetry()
+        if (!probeOk) {
+          this.online = false
+          this.detail = this.detail || 'probe failed'
+          this.applyOfflinePhase()
           return
         }
-        this.sites = await fetchSites()
+        const sites = await fetchSites()
+        this.sites = sites
         if (!this.current || !this.sites.some((s) => s.key === this.current)) {
           this.current = this.sites[0]?.key || ''
         }
+        this.online = true
+        this.phase = 'online'
+        this.error = ''
+        this.detail = ''
+        this.nativeMessage = ''
+        if (!wasOnline) emit('meow:backend-online')
       } catch (e: any) {
-        this.error = e?.message || String(e)
-        this.online = false
+        const detail = String(e?.message || e || '')
+        this.detail = detail
+        if (probeOk) {
+          /*
+           * health 通了但站点表失败：后端活着，问题在接口/代理层。
+           * 不能报「连不上后端」——设置页会显示「已连接」，两处必须一致。
+           */
+          this.online = true
+          this.phase = 'degraded'
+          this.error = '已连接后端，但站点表读取失败。点刷新重试。'
+          if (!wasOnline) emit('meow:backend-online')
+        } else {
+          this.online = false
+          this.applyOfflinePhase()
+        }
       } finally {
         this.loading = false
+        if (!this.online && wasOnline) emit('meow:backend-offline')
       }
     },
 

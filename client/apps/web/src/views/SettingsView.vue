@@ -4242,7 +4242,7 @@ function startLocalExec() {
   }
 }
 
-/** 停用本机网关：只停网关，不改后端地址（避免自动切错，交给用户改） */
+/** 停用本机网关：持久停用（paused），地址保留给首页「启用本机执行」入口 */
 function stopLocalExec() {
   const b = bridge()
   if (!b) return
@@ -4252,7 +4252,15 @@ function stopLocalExec() {
     /* 桥坏了也继续把界面状态复位 */
   }
   localGw.value = ''
-  localMsg.value = '已停用本机网关。后端地址未改动——若仍指向 127.0.0.1:9978，请到「后端地址」改回 NAS。'
+  // 让返回首页立刻显示「已停用」而不是等下一轮探活（5 秒）
+  store.setBackendProfile({
+    provider: 'tv-local',
+    base: 'http://127.0.0.1:9978',
+    mode: 'paused',
+    gatewayRunning: false,
+  })
+  store.markOffline()
+  localMsg.value = '已停用本机网关（重启后保持停用）。要恢复请点「启用本机执行」，或把后端地址改回 NAS。'
   refreshLocalExec()
 }
 
@@ -4261,6 +4269,8 @@ function switchToGateway() {
   const gw = 'http://127.0.0.1:9978'
   setRuntimeBase(gw)
   apiUrl.value = gw
+  // 从 paused 切回来：先归位形态，否则 boot 里的文案还按「已停用」算
+  store.setBackendProfile({ provider: 'tv-local', base: gw, mode: 'local', gatewayRunning: true })
   void store.boot()
   /*
    * ★ 必须整页刷新（2026-11-16）。

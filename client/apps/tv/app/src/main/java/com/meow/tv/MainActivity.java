@@ -66,6 +66,8 @@ public class MainActivity extends Activity {
      * 有了标记，启动时能明确恢复：local → 起网关，remote → 保持原地址。
      */
     static final String K_MODE = "api_mode";
+    /** 用户明确停用本机网关：保留地址供展示，但重启/看护都不许自动拉起。 */
+    static final String MODE_PAUSED = "paused";
     /**
      * 本机网关"正在启动"的时间戳。
      *
@@ -862,6 +864,15 @@ public class MainActivity extends Activity {
                 prefs.edit().remove(K_GW_BOOT).apply();
             }
         }
+        /*
+         * 用户明确停用过：保留地址（首页要显示"已停用 + 启用"），但本次启动
+         * **不自动起网关**。旧实现只停当前进程，重启后又被 mode=local 拉起来，
+         * 等于"停用不持久"（2026-11-30 用户拍板改为 paused 语义）。
+         */
+        if (MODE_PAUSED.equals(mode)) {
+            gwWanted = false;
+            return api;
+        }
         if (!"local".equals(mode)) return api;
         /*
          * ★ 自动拉起网关的两道闸（2026-11-04 用户报"一进就闪退"）：
@@ -926,6 +937,10 @@ public class MainActivity extends Activity {
      */
     private void ensureLocalGateway(String api) {
         if (!isLocalGateway(api)) return;
+        // 用户主动停用：地址还在，但谁都不许自动拉起（重启、onResume、看护都一样）
+        if (MODE_PAUSED.equals(prefs.getString(K_MODE, ""))) return;
+        // 前端 4B 的后台启动线程正在跑：不要再起第二个（会 12 秒后误报失败）
+        if (isLocalStartInFlight()) return;
         // 时钟核对与"网关是不是刚启动"无关：同一进程里 Activity 重建（切后台回来、
         // 改完设置回首页）都会再走 onCreate，而那种情况下 isRunning() 已是 true，
         // 把检查放在"刚启动"分支里就永远不会执行 —— 实测漏过。
@@ -951,10 +966,20 @@ public class MainActivity extends Activity {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
             if (GatewayServer.isRunning()) return;
             new Thread(() -> {
-                startGatewayWatched(ctx);
-                // 首屏那一轮请求打的是"还没在听的端口"，必须让前端重来一次。
-                // 已经加载成功时这次 reload 也只是白闪一下，比永远连不上好得多。
-                applyBootstrappedApiBase();
+                // 前端 4B 的启动线程可能刚拿到启动权：不要并发起第二个
+                if (!beginLocalStart()) return;
+                try {
+                    /*
+                     * 只在**真的起来**之后 reload：旧实现失败也 reload，onResume 每次
+                     * 补拉失败一次就白闪一次；成功路径的行为不变。
+                     */
+                    if (startGatewayWatched(ctx)) {
+                        // 首屏那一轮请求打的是"还没在听的端口"，必须让前端重来一次。
+                        applyBootstrappedApiBase();
+                    }
+                } finally {
+                    endLocalStart();
+                }
             }, "meow-gateway-boot").start();
         }, GW_BOOT_DELAY_MS);
     }
@@ -1052,6 +1077,44 @@ public class MainActivity extends Activity {
     static volatile boolean gwWanted = false;
 
     /**
+     * 前端异步启动网关的进行中标记（4B：JS 不再被同步 JNI 冻住）。
+     *
+     * <p>两个入口（冷启动 bootstrap / 运行时 ensure）可能同时被前端调到；
+     * 没有这个闸，会并发 `startGatewayWatched()` 两次，第二次在 12 秒超时后
+     * 报失败，把已经起来的网关误报成"启动失败"。
+     */
+    private static final Object LOCAL_START_LOCK = new Object();
+    private static volatile boolean sLocalStartInFlight = false;
+    private static volatile String sBootstrapMessage = "";
+
+    /** @return true = 本次调用拿到了启动权；false = 已有人在启动 */
+    static boolean beginLocalStart() {
+        synchronized (LOCAL_START_LOCK) {
+            if (sLocalStartInFlight) return false;
+            sLocalStartInFlight = true;
+            return true;
+        }
+    }
+
+    static void endLocalStart() {
+        synchronized (LOCAL_START_LOCK) {
+            sLocalStartInFlight = false;
+        }
+    }
+
+    static boolean isLocalStartInFlight() {
+        return sLocalStartInFlight;
+    }
+
+    static void setBootstrapMessage(String msg) {
+        sBootstrapMessage = msg == null ? "" : msg;
+    }
+
+    static String lastBootstrapMessage() {
+        return sBootstrapMessage;
+    }
+
+    /**
      * 看护重试的退避表（ms）：崩一次可能启动时再崩，密集重试只会连环崩。
      * 表用完后**不放弃**，按最后一档持续重试：这台设备（32 位 ART）的
      * :spider 是"崩-拉回-再崩"的常态，放弃重试等于功能永久不可用。
@@ -1080,7 +1143,8 @@ public class MainActivity extends Activity {
                  * 真正的判据是"当前后端地址指向本机网关"，这个状态落在 prefs 里，
                  * 跨进程重启也在。
                  */
-                boolean want = gwWanted || isLocalGateway(prefs.getString(K_API, ""));
+                boolean want = !MODE_PAUSED.equals(prefs.getString(K_MODE, ""))
+                        && (gwWanted || isLocalGateway(prefs.getString(K_API, "")));
                 if (want && GatewayServer.isolateMode() && !GatewayServer.httpListening()) {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now >= gwNextTryAt) {
@@ -1135,6 +1199,20 @@ public class MainActivity extends Activity {
         if (s == null || s.isEmpty()) return null;
         if (!s.startsWith("/")) s = "/" + s;
         return "#" + s;
+    }
+
+    /** 看护已重试次数（前端离线卡显示"自动恢复第 N 次"）。 */
+    int gwRetryCount() {
+        return gwRetry;
+    }
+
+    /**
+     * 异步启动成功后同步 `injectedApi`，避免 onResume 误判"地址变了"再 reload 一次。
+     * 可从后台线程调用。
+     */
+    void markInjectedApi(String api) {
+        final String v = api == null ? "" : api;
+        runOnUiThread(() -> injectedApi = v);
     }
 
     /**
@@ -1738,6 +1816,18 @@ public class MainActivity extends Activity {
                     // 重载不挂看门狗：都是本机 assets，慢≠打不开（见 armLoadWatchdog 注释）
                     web.reload();
                 }
+            }
+        }
+        /*
+         * 本机形态在**运行中**被停/崩后，onCreate 不会再跑：旧实现只有 32 位
+         * 隔离模式的 gwKeeper 会拉回，64 位进程内网关死了就没人管（首页永远
+         * 「后端未连接」，只能杀应用重开）。回前台补一次 ensure；
+         * paused 由 ensureLocalGateway 自己跳过。
+         */
+        if (prefs != null) {
+            String mode = prefs.getString(K_MODE, "");
+            if ("local".equals(mode) && !GatewayServer.isRunning()) {
+                ensureLocalGateway(prefs.getString(K_API, ""));
             }
         }
     }

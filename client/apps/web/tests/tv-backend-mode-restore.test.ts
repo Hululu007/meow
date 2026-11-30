@@ -124,10 +124,49 @@ describe('本机网关的设备级闸门（防"一进就闪退"）', () => {
     expect(body).toContain('startGatewayWatched')
   })
 
-  it('没配后端时不要每 5 秒重试（首页会一直闪）', () => {
+  it('没配后端时不要每 5 秒 boot（首页会一直闪）—— 改为退避 bootstrap', () => {
     const APP = readFileSync(join(__dirname, '..', 'src', 'App.vue'), 'utf8')
-    expect(APP).toContain('function backendConfigured()')
-    expect(APP).toContain('err && !retryTimer && backendConfigured()')
+    const RECOVERY = readFileSync(
+      join(__dirname, '..', 'src', 'composables', 'useBackendRecovery.ts'),
+      'utf8',
+    )
+    // 旧实现靠 backendConfigured() 关掉整个轮询；新实现把「没地址」单独分支：
+    // 只重试原生 bootstrap，绝不反复 store.boot()
+    expect(APP).toContain('createBackendRecovery')
+    expect(RECOVERY).toContain("if (provider === 'none')")
+    expect(RECOVERY).toContain('bootstrapIfNeeded')
+    expect(RECOVERY).toContain('BOOTSTRAP_BACKOFF')
+    const noneBranch = RECOVERY.slice(
+      RECOVERY.indexOf("if (provider === 'none')"),
+      RECOVERY.indexOf("if (provider === 'tv-local')"),
+    )
+    expect(noneBranch, 'none 分支又调了 store.boot，会重新出现每 5 秒闪烁').not.toContain(
+      'store.boot',
+    )
+  })
+
+  it('停用语义 = paused：重启/看护都不自动拉起，地址保留', () => {
+    const stop = methodBody(BRIDGE, 'public void stopLocalGateway()', 800)
+    expect(stop).toContain('MODE_PAUSED')
+    expect(stop).toContain('putString(MainActivity.K_MODE')
+    // 必须保留 K_API 供首页显示「已停用 + 启用」，不能 remove
+    expect(stop).not.toContain('remove(MainActivity.K_API)')
+    const restore = methodBody(MAIN, 'private String restoreBackendMode()', 4000)
+    expect(restore).toContain('MODE_PAUSED.equals(mode)')
+    // paused 分支要 return，不能继续走到自动启动
+    expect(restore).toMatch(/MODE_PAUSED\.equals\(mode\)\)\s*\{[\s\S]{0,160}return api;/)
+  })
+
+  it('4B：异步启动入口存在，且 connState 暴露恢复所需状态', () => {
+    expect(BRIDGE).toContain('public String bootstrapLocalFast()')
+    expect(BRIDGE).toContain('public String ensureLocalBackendFast()')
+    expect(BRIDGE).toContain('beginLocalStart()')
+    expect(MAIN).toContain('static boolean beginLocalStart()')
+    expect(MAIN).toContain('static void endLocalStart()')
+    const bridgeBody = methodBody(BRIDGE, 'public String connState()', 1600)
+    expect(bridgeBody).toContain('gatewayRunning')
+    expect(bridgeBody).toContain('retryCount')
+    expect(bridgeBody).toContain('bootstrapMessage')
   })
 
   it('手动启用不受"自动启动"闸门影响（用户明确要求就用）', () => {
