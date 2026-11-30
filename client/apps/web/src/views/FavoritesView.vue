@@ -379,6 +379,29 @@ onBeforeUnmount(() => {
         </p>
       </div>
       <div v-if="!isEmpty" class="ml-auto flex shrink-0 items-center gap-1.5">
+        <!--
+          排序（2026-11-30）：最近添加 / 名称，纯前端排序。
+          与管理/清空放同一行 —— 竖屏 390px 一行放得下（排序 118 + 管理 52 +
+          清空 52），比原来独占一行省 44px，首屏能多露出半排海报。
+        -->
+        <button
+          v-for="o in [
+            { v: 'recent', t: '最近添加' },
+            { v: 'name', t: '名称' },
+          ]"
+          :key="o.v"
+          type="button"
+          class="whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition"
+          :class="
+            sortBy === o.v
+              ? 'border-accent bg-accent/15 font-medium text-accent'
+              : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
+          "
+          @click="sortBy = o.v as 'recent' | 'name'"
+        >
+          {{ o.t }}
+        </button>
+        <span aria-hidden="true" class="mx-0.5 h-4 w-px shrink-0 bg-line/80" />
         <button
           class="whitespace-nowrap rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink max-sm:px-3.5 max-sm:py-2"
           @click="selectMode ? exitSelect() : (selectMode = true)"
@@ -399,28 +422,6 @@ onBeforeUnmount(() => {
       更新检查状态 + 手动检查按钮。
       手机上是"状态药丸 + 右侧按钮"一行；桌面同样一行，只是间距大一点。
     -->
-    <!-- 排序（2026-11-30）：最近添加 / 名称，纯前端排序 -->
-    <div v-if="!isEmpty" class="mt-3 flex items-center gap-1.5">
-      <span class="text-[11px] text-ink-3">排序</span>
-      <button
-        v-for="o in [
-          { v: 'recent', t: '最近添加' },
-          { v: 'name', t: '名称' },
-        ]"
-        :key="o.v"
-        type="button"
-        class="rounded-full border px-2.5 py-1 text-[11px] transition"
-        :class="
-          sortBy === o.v
-            ? 'border-accent bg-accent/15 font-medium text-accent'
-            : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
-        "
-        @click="sortBy = o.v as 'recent' | 'name'"
-      >
-        {{ o.t }}
-      </button>
-    </div>
-
     <div v-if="!isEmpty" class="mt-3 flex flex-wrap items-center gap-2">
       <span
         class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px]"

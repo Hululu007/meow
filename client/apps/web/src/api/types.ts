@@ -144,6 +144,13 @@ export interface Candidate {
   site_name: string
   vod_id: string
   remarks?: string
+  /**
+   * 该源的播放串（CatVod brief 的 vod_play_from，`$$$` 分段）。
+   *
+   * <p>搜索阶段只有部分源会带（豆瓣/CMS 多数不带），前端用它算「N 线路」
+   * —— 空串表示源没给，不显示，不要写成 0 线路。
+   */
+  play_from?: string
 }
 
 /** 聚合搜索结果（同名影片合并后的分组） */

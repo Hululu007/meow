@@ -7571,7 +7571,11 @@ public class ApiServer {
                             .put("site", name)
                             .put("site_name", SITES.getOrDefault(name, name))
                             .put("vod_id", item.optString("vod_id", ""))
-                            .put("remarks", item.optString("vod_remarks", "")));
+                            .put("remarks", item.optString("vod_remarks", ""))
+                            /* 线路数（2026-11-30）：搜索卡片要显示「N 线路」。
+                               搜索结果的 brief 不一定带播放串（实测豆瓣/CMS 多数不带），
+                               带就带出去、不带就是空串，前端只在 >1 时显示。 */
+                            .put("play_from", item.optString("vod_play_from", "")));
                 }
             }
         } catch (Exception ignored) {

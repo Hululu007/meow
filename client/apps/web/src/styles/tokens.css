@@ -1007,6 +1007,11 @@ html[data-shell='ios'] .has-tabbar {
  * env() 是 0，直接覆盖会把留白清零。
  *
  * 只到 767px：TV / PC 的宽度在 768 以上，弹层按原样（且 Chromium 66 不支持 max()）。
+ *
+ * ★ 贴底的 bottom sheet 要自己把这层 padding 置 0（否则面板离屏幕底悬空 32px，
+ *   实测 wrap padding-bottom=32px、面板底边 812 而视口 844），安全区改由面板
+ *   内部 pb-[env(safe-area-inset-bottom)] 处理。加在遮罩根的 class 里写
+ *   `@media (max-width: 767px) { .your-sheet { padding-block: 0 } }` 即可。
  */
 @media (max-width: 767px) {
   body > .fixed {
