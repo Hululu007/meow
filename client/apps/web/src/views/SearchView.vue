@@ -1223,12 +1223,12 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div
       v-if="picker"
-      class="fixed inset-0 z-[120] flex items-end justify-center bg-black/60 p-3 sm:items-center"
+      class="sheet-layer fixed inset-0 z-[120] flex items-end justify-center bg-black/60 sm:items-center sm:p-3"
       @click.self="picker = null"
     >
       <div
         data-tv-scope
-        class="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-elevated shadow-2xl"
+        class="w-full max-w-md overflow-hidden rounded-t-2xl border border-line bg-elevated shadow-2xl max-sm:pb-[env(safe-area-inset-bottom)] sm:rounded-2xl"
       >
         <div class="flex items-center gap-2 border-b border-line px-4 py-3">
           <div class="min-w-0 flex-1">
@@ -1262,6 +1262,20 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/*
+ * 底部贴底的选源面板（2026-11-30）。
+ *
+ * tokens.css 的 `body > .fixed` 在 ≤767px 给所有 Teleport 遮罩加
+ * `padding: max(env(safe-area-inset-*), 2rem)` —— 用来让居中弹窗躲开刘海。
+ * 但贴底的 bottom sheet 会因此离屏幕底悬空 32px（实测 wrap padding-bottom=32px，
+ * 面板底边 812 而视口 844）。安全区改由面板内部 pb 处理，遮罩层置 0。
+ */
+@media (max-width: 767px) {
+  .sheet-layer {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+}
 /*
  * 最近搜索的单条删除。
  *

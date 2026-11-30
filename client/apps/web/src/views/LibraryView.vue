@@ -75,6 +75,19 @@ const loading = ref(true)
 const overview = ref<LibraryOverview | null>(null)
 /** 当前路径栈：每级是 {lib, path, name}，用于面包屑与返回 */
 const trail = ref<Array<{ lib: string; path: string; name: string }>>([])
+
+/**
+ * 面包屑（2026-11-30，竖屏 #C）：长路径折叠成「… › 上一级 › 当前」。
+ *
+ * <p>手机上 `/vol02/1000-0-a4d36b4c/电视剧/某剧` 这种整串会把标题挤成一行省略号；
+ * 大厂（网盘/相册）都是只露最近两级 + 省略号。这里只做**显示折叠**，
+ * 回退仍走「返回」按钮（每级都可点要额外接跳转，收益不大）。
+ */
+const crumb = computed(() => {
+  const names = trail.value.map((t) => t.name)
+  if (names.length <= 2) return names
+  return ['…', names[names.length - 2], names[names.length - 1]]
+})
 const dirs = ref<LibraryEntry[]>([])
 const groups = ref<TitleGroup[]>([])
 const error = ref('')
@@ -1200,7 +1213,9 @@ onBeforeUnmount(() => {
           <h1 class="truncate text-lg font-medium">
             {{ activeGroup ? activeGroup.title : libTabLabel }}
             <span v-if="trail.length && !activeGroup" class="ml-2 text-sm text-ink-3">
-              / {{ trail.map((t) => t.name).join(' / ') }}
+              <template v-for="(c, ci) in crumb" :key="ci">
+                <span v-if="ci" class="mx-1 opacity-50">›</span>{{ c }}
+              </template>
             </span>
           </h1>
         </div>

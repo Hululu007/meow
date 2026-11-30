@@ -16,7 +16,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { fetchCategory, fetchHome } from '@/api'
-import type { HomeClass, VodItem } from '@/api/types'
+import type { FilterGroup, HomeClass, VodItem } from '@/api/types'
 import PosterCard from '@/components/common/PosterCard.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 
@@ -26,6 +26,20 @@ const site = computed(() => (route.params.site as string) || '')
 
 const classes = ref<HomeClass[]>([])
 const activeTid = ref(String(route.query.tid || ''))
+/**
+ * 筛选条（2026-11-30，竖屏 #A）。
+ *
+ * <p>后端早就支持：`fetchHome` 返回 `filters`（每组 key/name/value[]），
+ * `fetchCategory(site, tid, page, filters)` 也一直带 filters 参数 —— 只是前端
+ * 从来没渲染过。大厂分类页顶部都是「类型 / 地区 / 年份 / 排序」横滑胶囊。
+ *
+ * <p>切换分类时清空已选：不同分类的 filters 键可能不同，带着旧值可能被后端忽略
+ * 或误过滤（实测有源会返回空）。
+ */
+const allFilters = ref<Record<string, FilterGroup[]>>({})
+/** 当前分类的筛选组（filters 在 HomeResult 里是「按分类 id → 组数组」） */
+const filterGroups = computed(() => allFilters.value[activeTid.value] || [])
+const filterValues = ref<Record<string, string>>({})
 const list = ref<VodItem[]>([])
 const page = ref(0)
 const pagecount = ref(0)
@@ -46,6 +60,8 @@ async function loadClasses() {
   try {
     const h = await fetchHome(site.value)
     classes.value = h.class || []
+    // filters 是「分类 id → FilterGroup[]」；按当前分类取（见 filterGroups）
+    allFilters.value = h.filters || {}
     if (!activeTid.value && classes.value.length) activeTid.value = classes.value[0].type_id || ''
   } catch {
     classes.value = []
@@ -60,7 +76,7 @@ async function loadFirst() {
   page.value = 0
   pagecount.value = 0
   try {
-    const r = await fetchCategory(site.value, activeTid.value, 1)
+    const r = await fetchCategory(site.value, activeTid.value, 1, filterValues.value)
     list.value = r.list || []
     page.value = Number(r.page || 1)
     pagecount.value = Number(r.pagecount || 0)
@@ -77,7 +93,7 @@ async function loadMore() {
   loadingMore.value = true
   const next = page.value + 1
   try {
-    const r = await fetchCategory(site.value, activeTid.value, next)
+    const r = await fetchCategory(site.value, activeTid.value, next, filterValues.value)
     const got = r.list || []
     // 去重：部分源翻页会重复返回上一页内容（首页同款处理）
     const seen = new Set(list.value.map((x) => x.vod_id))
@@ -103,9 +119,25 @@ function onScroll() {
   if (remain < PRELOAD_PX) loadMore()
 }
 
+/** 选/取消某组筛选值（'' = 全部），重拉第一页 */
+function pickFilter(key: string, value: string) {
+  const next = { ...filterValues.value }
+  if (!value || next[key] === value) delete next[key]
+  else next[key] = value
+  filterValues.value = next
+  window.scrollTo({ top: 0 })
+  void (async () => {
+    await loadFirst()
+    await nextTick()
+    if (needsFill()) loadMore()
+  })()
+}
+
 function pickClass(tid: string) {
   if (!tid || tid === activeTid.value) return
   activeTid.value = tid
+  // 换分类：旧筛选键可能不适用，清空重来
+  filterValues.value = {}
   // 分类写进 URL 才有"可分享/可回退"的语义；用 replace 避免刷爆历史
   router.replace({ query: { ...route.query, tid } })
   window.scrollTo({ top: 0 })
@@ -158,7 +190,7 @@ watch(site, async () => {
       <button
         v-for="c in classes"
         :key="c.type_id"
-        class="rounded-full border px-3 py-1 text-xs transition"
+        class="shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-xs transition"
         :class="
           c.type_id === activeTid
             ? 'border-accent bg-accent font-medium text-on-accent'
@@ -168,6 +200,46 @@ watch(site, async () => {
       >
         {{ c.type_name }}
       </button>
+    </div>
+
+    <!--
+      筛选条（2026-11-30）：每组一行横滑胶囊，首项「全部」= 清空该组。
+      只有源真的返回 filters 才渲染（豆瓣等无筛选的源整块不出现）。
+    -->
+    <div v-if="filterGroups.length" class="mt-3 space-y-1.5">
+      <div v-for="g in filterGroups" :key="g.key" class="flex items-center gap-2">
+        <span class="w-10 shrink-0 text-[11px] text-ink-3">{{ g.name }}</span>
+        <div
+          class="no-scrollbar flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-0.5 [mask-image:linear-gradient(to_right,#000_90%,transparent)]"
+        >
+          <button
+            type="button"
+            class="shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition"
+            :class="
+              !filterValues[g.key]
+                ? 'border-accent bg-accent/15 font-medium text-accent'
+                : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
+            "
+            @click="pickFilter(g.key, '')"
+          >
+            全部
+          </button>
+          <button
+            v-for="o in g.value"
+            :key="o.v"
+            type="button"
+            class="shrink-0 rounded-full border px-2.5 py-1 text-[11px] transition"
+            :class="
+              filterValues[g.key] === o.v
+                ? 'border-accent bg-accent/15 font-medium text-accent'
+                : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
+            "
+            @click="pickFilter(g.key, o.v)"
+          >
+            {{ o.n }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <p v-if="loading" class="mt-8 text-sm text-ink-3">加载中…</p>

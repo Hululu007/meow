@@ -28,6 +28,31 @@ useReturnRestore(props.embedded ? 'me-history' : 'history')
 const router = useRouter()
 const items = ref<HistoryItem[]>(listHistory())
 
+/**
+ * 站点筛选（2026-11-30，竖屏 #D）。
+ *
+ * 历史是混着十几个源堆在一起的，用户想"找回在 A 源看过的那部"只能扫。
+ * 大厂（B站/爱奇艺）历史页都有来源筛选。选项从当前历史聚合，不写死。
+ */
+const siteFilter = ref<string>('')
+
+const siteOptions = computed(() => {
+  const m = new Map<string, { key: string; name: string; count: number }>()
+  for (const it of items.value) {
+    const k = String(it.site || '')
+    if (!k) continue
+    const cur = m.get(k)
+    if (cur) cur.count++
+    else m.set(k, { key: k, name: String(it.siteName || it.site || ''), count: 1 })
+  }
+  return [...m.values()].sort((a, b) => b.count - a.count)
+})
+
+/** 筛选后的历史（分组、统计都基于它） */
+const shownItems = computed(() =>
+  siteFilter.value ? items.value.filter((it) => String(it.site) === siteFilter.value) : items.value,
+)
+
 /*
  * 海报列数与首页/收藏/片库走同一套算法（2026-11-17 用户报「移动端横屏
  * 历史/收藏的卡片比首页大一圈」）。
@@ -222,7 +247,7 @@ if (typeof window !== 'undefined') {
  * <p>随 items 变化重算：补封面会把新数据写回 localStorage 再刷新 items，
  * 那时分组也要跟着更新。
  */
-const groups = computed(() => groupByDay(items.value))
+const groups = computed(() => groupByDay(shownItems.value))
 
 /**
  * 每张卡片右下角的时间。
@@ -430,6 +455,42 @@ onBeforeUnmount(() => {
         @click="clearAll"
       >
         清空
+      </button>
+    </div>
+
+    <!--
+      站点筛选（2026-11-30）：选项从历史聚合（按条数降序），≥2 个源才出现。
+      手机上一行横滑，桌面也是同一行（宽屏放得下）。
+    -->
+    <div
+      v-if="siteOptions.length > 1"
+      class="no-scrollbar -mx-1 mt-3 flex gap-1.5 overflow-x-auto px-1 pb-1 [mask-image:linear-gradient(to_right,#000_92%,transparent)]"
+    >
+      <button
+        type="button"
+        class="shrink-0 rounded-full border px-3 py-1 text-xs transition"
+        :class="
+          !siteFilter
+            ? 'border-accent bg-accent/15 font-medium text-accent'
+            : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
+        "
+        @click="siteFilter = ''"
+      >
+        全部 {{ items.length }}
+      </button>
+      <button
+        v-for="o in siteOptions"
+        :key="o.key"
+        type="button"
+        class="shrink-0 rounded-full border px-3 py-1 text-xs transition"
+        :class="
+          siteFilter === o.key
+            ? 'border-accent bg-accent/15 font-medium text-accent'
+            : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
+        "
+        @click="siteFilter = o.key"
+      >
+        {{ o.name }} {{ o.count }}
       </button>
     </div>
 

@@ -5445,10 +5445,9 @@ interface SetHit {
 
 const setQuery = ref('')
 const setIndex = ref<SetHit[]>([])
-let setIndexBuilt = false
 
 function buildSetIndex() {
-  if (setIndexBuilt || typeof document === 'undefined') return
+  if (typeof document === 'undefined') return
   const out: SetHit[] = []
   const seen = new Set<string>()
   for (const card of Array.from(document.querySelectorAll<HTMLElement>('section.set-card'))) {
@@ -5457,9 +5456,19 @@ function buildSetIndex() {
     const secTitle = (card.querySelector('.set-title')?.textContent || '').trim()
     const nodes = card.querySelectorAll<HTMLElement>('.tile, label, button')
     for (const n of nodes) {
-      const t = (n.textContent || '').replace(/\s+/g, ' ').trim()
+      /*
+       * .tile 的内部是「名称 span + 值/单位 span + 动作按钮」，直接取 textContent
+       * 会拼成「有结果缓存2 小时」「缓存配额GB」—— 实测用户看不出这一项叫什么。
+       * 名称永远是第一个子元素（见模板里每个 .tile 的第一个 span）。
+       */
+      const first = n.classList.contains('tile') ? (n.firstElementChild as HTMLElement | null) : null
+      const t = ((first ? first.textContent : n.textContent) || '').replace(/\s+/g, ' ').trim()
       // 太长的是整段说明，太短的是图标按钮，都不是"设置项名"
       if (t.length < 2 || t.length > 40) continue
+      // .tile 里的动作按钮（清过期 / 全清）已包含在 tile 条目里，不单独成项。
+      // 注意判父级而不是自身：TileSelect 的下拉按钮自己就带 .tile（closest 会命中自身），
+      // 用它自己的 closet 判断会把整组下拉设置从索引里删掉（实测「有结果缓存」消失）。
+      if (n.tagName === 'BUTTON' && n.parentElement && n.parentElement.closest('.tile')) continue
       const key = secId + '|' + t
       if (seen.has(key)) continue
       seen.add(key)
@@ -5467,16 +5476,29 @@ function buildSetIndex() {
     }
   }
   setIndex.value = out
-  setIndexBuilt = true
 }
 
-const setHits = computed(() => {
-  const q = setQuery.value.trim().toLowerCase()
-  if (!q) return []
-  const hits = setIndex.value.filter(
-    (h) => h.text.toLowerCase().includes(q) || h.secTitle.toLowerCase().includes(q),
-  )
-  return hits.slice(0, 10)
+/*
+ * 查询时才重扫 DOM（每次输入都建一次）。
+ *
+ * 原来只在首次 focus / onMounted+300ms 建一次并缓存：设置页的 tile 是分批
+ * 渲染的（策略/插件/直播源都要等接口回来），早建会漏掉晚渲染的项 ——
+ * 实测搜「缓存」时「有结果缓存 / 空结果缓存 / 失败缓存」整组消失，
+ * 正是它们由 TileSelect 在策略加载后才渲染。
+ *
+ * 用 watch 而不是 computed：computed 里写 setIndex 会造成递归依赖。
+ */
+const setHits = ref<SetHit[]>([])
+watch(setQuery, (q) => {
+  const k = q.trim().toLowerCase()
+  if (!k) {
+    setHits.value = []
+    return
+  }
+  buildSetIndex()
+  setHits.value = setIndex.value
+    .filter((h) => h.text.toLowerCase().includes(k) || h.secTitle.toLowerCase().includes(k))
+    .slice(0, 10)
 })
 
 /** 点结果：滚到分区 → 滚到该项 → 闪一下高亮（不然滚过去了也不知道是哪一项） */
@@ -5925,7 +5947,7 @@ onBeforeUnmount(() => {
       等量 padding 让盒子的裁剪边界外扩 8px，内容宽度与位置都不变。
     -->
     <div
-      class="-m-2 flex min-w-0 flex-col gap-4 overflow-x-hidden p-2 max-sm:mt-3 wide:grid wide:min-h-0 wide:flex-1 wide:grid-cols-[200px_minmax(0,1fr)] wide:grid-rows-[minmax(0,1fr)] wide:gap-6"
+      class="-m-2 flex min-w-0 flex-col gap-4 overflow-x-hidden p-2 max-sm:mt-3 wide:grid wide:min-h-0 wide:flex-1 wide:grid-cols-[200px_minmax(0,1fr)] wide:grid-rows-[auto_minmax(0,1fr)] wide:gap-6"
     >
       <!--
         设置搜索（2026-11-30，竖屏 #23）：跨两栏放在最上面。
