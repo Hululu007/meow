@@ -88,20 +88,30 @@ onBeforeUnmount(() => {
     @touchend.passive="onTouchEnd"
   >
     <div class="mw-carousel-stage">
-      <Transition name="mw-shot" mode="out-in">
-        <figure :key="current.src" class="mw-carousel-figure">
+      <!-- 所有图叠在同一格做交叉淡入淡出：不换 DOM 节点，不会有位移动画 -->
+      <div class="mw-carousel-stack">
+        <figure
+          v-for="(s, i) in shots"
+          :key="s.src"
+          class="mw-carousel-figure"
+          :class="{ 'is-active': i === index }"
+          :aria-hidden="i !== index"
+        >
           <img
-            :src="withBase(current.src)"
-            :alt="current.cap"
-            loading="lazy"
+            :src="withBase(s.src)"
+            :alt="s.cap"
+            :loading="i === 0 ? 'eager' : 'lazy'"
             decoding="async"
           />
-          <figcaption>
-            <span class="mw-carousel-cap">{{ current.cap }}</span>
-            <span class="mw-carousel-count">{{ index + 1 }} / {{ shots.length }}</span>
-          </figcaption>
         </figure>
-      </Transition>
+      </div>
+
+      <div class="mw-carousel-meta">
+        <Transition name="mw-fade" mode="out-in">
+          <span :key="current.cap" class="mw-carousel-cap">{{ current.cap }}</span>
+        </Transition>
+        <span class="mw-carousel-count">{{ index + 1 }} / {{ shots.length }}</span>
+      </div>
 
       <button class="mw-carousel-arrow is-prev" type="button" aria-label="上一张" @click="prev">
         <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -140,28 +150,36 @@ onBeforeUnmount(() => {
   padding: 0 56px;
 }
 
-.mw-carousel-figure {
-  /* 宽度跟着图片走：竖屏图收窄时，下面的标题行也跟着收窄，不悬空 */
-  display: flex;
-  flex-direction: column;
-  width: fit-content;
-  max-width: 100%;
-  margin: 0 auto;
+/* 所有图叠在同一格里：切换只改 opacity，不换布局也不位移 */
+.mw-carousel-stack {
+  display: grid;
 }
 
-/* 按原图比例收放：竖屏截图收窄居中，横屏截图铺满，不留大片空底 */
+.mw-carousel-figure {
+  grid-area: 1 / 1;
+  margin: 0;
+  opacity: 0;
+  transition: opacity 0.7s ease;
+  pointer-events: none;
+}
+
+.mw-carousel-figure.is-active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .mw-carousel-figure img {
   display: block;
-  width: auto;
-  max-width: 100%;
+  width: 100%;
   max-height: 560px;
   object-fit: contain;
+  object-position: center;
   border: 1px solid var(--mw-line);
   border-radius: 16px;
   background: var(--mw-panel);
 }
 
-.mw-carousel-figure figcaption {
+.mw-carousel-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -239,20 +257,15 @@ onBeforeUnmount(() => {
   background: var(--mw-cyan);
 }
 
-/* 切换动效 */
-.mw-shot-enter-active,
-.mw-shot-leave-active {
-  transition: opacity 0.28s ease, transform 0.28s ease;
+/* 说明文字淡入淡出（图片本身由 is-active 的 opacity 过渡负责） */
+.mw-fade-enter-active,
+.mw-fade-leave-active {
+  transition: opacity 0.35s ease;
 }
 
-.mw-shot-enter-from {
+.mw-fade-enter-from,
+.mw-fade-leave-to {
   opacity: 0;
-  transform: translateX(18px);
-}
-
-.mw-shot-leave-to {
-  opacity: 0;
-  transform: translateX(-14px);
 }
 
 @media (max-width: 900px) {
@@ -276,9 +289,9 @@ onBeforeUnmount(() => {
   }
 
   .mw-carousel-arrow {
-    top: auto;
-    bottom: 30px;
-    transform: none;
+    top: 40%;
+    width: 34px;
+    height: 34px;
     background: rgba(0, 0, 0, 0.45);
   }
 
