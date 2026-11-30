@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import HistoryView from './HistoryView.vue'
 import FavoritesView from './FavoritesView.vue'
 import MeTabs from '@/components/common/MeTabs.vue'
+import { useSwipeTabs } from '@/composables/useSwipeTabs'
 
 /**
  * 「我的」：历史 + 收藏 + 片库（片库是入口页签）为一个一级入口
@@ -29,6 +30,7 @@ import MeTabs from '@/components/common/MeTabs.vue'
 type Tab = 'history' | 'favorites'
 
 const route = useRoute()
+const router = useRouter()
 
 const tabFromQuery = (v: unknown): Tab => (v === 'favorites' ? 'favorites' : 'history')
 const tab = ref<Tab>(tabFromQuery(route.query.tab))
@@ -45,10 +47,36 @@ watch(
 onMounted(() => {
   tab.value = tabFromQuery(route.query.tab)
 })
+
+/*
+ * 左右滑动切换页签（2026-11-30，用户口径「这个页面增加左右滑动切换」）。
+ *
+ * 顺序：历史 → 收藏 → 片库。片库是独立路由，滑过去是 replace 跳转
+ * （不是内嵌，原因见文件头）；到片库页后它自己也挂了同一条 MeTabs 与手势。
+ */
+const rootEl = ref<HTMLElement | null>(null)
+
+function goTab(next: 'history' | 'favorites' | 'library') {
+  if (next === 'library') {
+    void router.replace({ name: 'library' })
+    return
+  }
+  void router.replace(next === 'favorites' ? { name: 'me', query: { tab: 'favorites' } } : { name: 'me' })
+}
+
+useSwipeTabs(rootEl, {
+  onPrev: () => {
+    if (tab.value === 'favorites') goTab('history')
+  },
+  onNext: () => {
+    // 历史 → 收藏 → 片库
+    goTab(tab.value === 'history' ? 'favorites' : 'library')
+  },
+})
 </script>
 
 <template>
-  <div class="mx-auto max-w-[1600px] px-6 py-6 max-sm:px-3 max-sm:py-4">
+  <div ref="rootEl" class="mx-auto max-w-[1600px] px-6 py-6 max-sm:px-3 max-sm:py-4">
     <!-- 分段控件：44px 高，拇指区；片库页签的导航语义见 MeTabs 组件注释 -->
     <MeTabs :active="tab" />
 

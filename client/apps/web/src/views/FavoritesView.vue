@@ -27,6 +27,8 @@ import {
   updateDelta,
 } from '@/stores/favUpdates'
 import { useReturnRestore } from '@/composables/useReturnRestore'
+import { useSiteName } from '@/composables/useSiteName'
+import { useAppStore } from '@/stores/app'
 
 /** `embedded`：被「我的」页当成一个分区渲染（2026-11-12），见 HistoryView 同名字段 */
 const props = defineProps<{ embedded?: boolean }>()
@@ -36,6 +38,70 @@ useReturnRestore(props.embedded ? 'me-favorites' : 'favorites')
 
 const router = useRouter()
 const items = ref<FavoriteItem[]>(listFavorites())
+/** 站点 key → 展示名：收藏里存的是操作那刻的 siteName，老数据可能退化成 key */
+const siteNameOf = useSiteName()
+const appStore = useAppStore()
+/** 与历史页同款：源已不在当前配置里时，副标题标虚线 + tooltip（见 HistoryView 同名函数） */
+function siteMissing(key: string): boolean {
+  if (!appStore.sites.length) return false
+  const base = String(key).split('#')[0]
+  return !appStore.sites.some((s) => s.key === base)
+}
+
+/**
+ * 排序 + 批量管理（2026-11-30，竖屏 #B）。
+ *
+ * <p>收藏页原来只有"检查更新 + 逐张删除"：收藏几十部后想找最近加的那部、
+ * 或清掉一批不看的，都只能滚 + 一张张点。大厂（爱奇艺/B站）收藏页都有
+ * 排序和「管理」多选。
+ *
+ * <p>排序只在前端做（items 是 localStorage 的快照，量级几十~几百，不需要后端）。
+ */
+const sortBy = ref<'recent' | 'name'>('recent')
+const selectMode = ref(false)
+const selected = ref<Set<string>>(new Set())
+
+const favKey = (it: FavoriteItem) => `${it.site}|${it.vod_id}`
+
+const sortedItems = computed(() => {
+  const arr = [...items.value]
+  if (sortBy.value === 'name') {
+    arr.sort((a, b) => String(a.vod_name || '').localeCompare(String(b.vod_name || ''), 'zh'))
+  } else {
+    // 最近添加：at 越大越前（老数据没有 at 的排最后，保持原顺序）
+    arr.sort((a, b) => Number(b.at || 0) - Number(a.at || 0))
+  }
+  return arr
+})
+
+function toggleSelect(it: FavoriteItem) {
+  const k = favKey(it)
+  const next = new Set(selected.value)
+  if (next.has(k)) next.delete(k)
+  else next.add(k)
+  selected.value = next
+}
+
+function selectAll() {
+  if (selected.value.size === items.value.length) selected.value = new Set()
+  else selected.value = new Set(items.value.map(favKey))
+}
+
+function exitSelect() {
+  selectMode.value = false
+  selected.value = new Set()
+}
+
+async function removeSelected() {
+  const n = selected.value.size
+  if (!n) return
+  if (!(await confirmDialog(`从收藏中移除选中的 ${n} 部？`, { danger: true }))) return
+  for (const it of items.value) {
+    if (selected.value.has(favKey(it))) removeFavorite(it.site, it.vod_id)
+  }
+  items.value = listFavorites()
+  exitSelect()
+}
 const { cols } = useCardCols()
 
 const isEmpty = computed(() => items.value.length === 0)
@@ -323,13 +389,44 @@ onBeforeUnmount(() => {
           共 {{ items.length }} 部 · 点封面进详情页 · 右上角可取消收藏
         </p>
       </div>
-      <button
-        v-if="!isEmpty"
-        class="ml-auto shrink-0 whitespace-nowrap rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-hot/15 hover:text-hot max-sm:px-3.5 max-sm:py-2"
-        @click="clearAll"
-      >
-        清空
-      </button>
+      <div v-if="!isEmpty" class="ml-auto flex shrink-0 items-center gap-1.5">
+        <!--
+          排序（2026-11-30）：最近添加 / 名称，纯前端排序。
+          与管理/清空放同一行 —— 竖屏 390px 一行放得下（排序 118 + 管理 52 +
+          清空 52），比原来独占一行省 44px，首屏能多露出半排海报。
+        -->
+        <button
+          v-for="o in [
+            { v: 'recent', t: '最近添加' },
+            { v: 'name', t: '名称' },
+          ]"
+          :key="o.v"
+          type="button"
+          class="whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] transition"
+          :class="
+            sortBy === o.v
+              ? 'border-accent bg-accent/15 font-medium text-accent'
+              : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
+          "
+          @click="sortBy = o.v as 'recent' | 'name'"
+        >
+          {{ o.t }}
+        </button>
+        <span aria-hidden="true" class="mx-0.5 h-4 w-px shrink-0 bg-line/80" />
+        <button
+          class="whitespace-nowrap rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink max-sm:px-3.5 max-sm:py-2"
+          @click="selectMode ? exitSelect() : (selectMode = true)"
+        >
+          {{ selectMode ? '完成' : '管理' }}
+        </button>
+        <button
+          v-if="!selectMode"
+          class="whitespace-nowrap rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-hot/15 hover:text-hot max-sm:px-3.5 max-sm:py-2"
+          @click="clearAll"
+        >
+          清空
+        </button>
+      </div>
     </div>
 
     <!--
@@ -389,16 +486,16 @@ onBeforeUnmount(() => {
       </RouterLink>
     </div>
 
-    <ul v-else class="poster-grid mt-6" :style="colsStyle(cols)">
+    <ul v-else class="poster-grid mt-6" :class="selectMode ? 'pb-24' : ''" :style="colsStyle(cols)">
       <li
-        v-for="it in items"
+        v-for="it in sortedItems"
         :key="`${it.site}|${it.vod_id}`"
         :data-fav-key="`${it.site}|${it.vod_id}`"
         class="group cursor-pointer rounded-lg"
         tabindex="0"
         role="button"
         :aria-label="it.vod_name"
-        @click="open(it)"
+        @click="selectMode ? toggleSelect(it) : open(it)"
       >
         <div class="relative overflow-hidden rounded-lg bg-elevated aspect-[2/3]">
           <PosterImage
@@ -423,7 +520,20 @@ onBeforeUnmount(() => {
             有更新
           </span>
           <!-- 封面上压的是海报画面，文字固定白色系（浅色主题的 text-ink 是深灰） -->
+          <!-- 选中模式：右上角换成勾选圈（删除按钮先藏，避免两个按钮叠在同一个角） -->
+          <span
+            v-if="selectMode"
+            class="absolute right-1.5 top-1.5 grid h-7 w-7 place-items-center rounded-full border-2 text-[13px] font-bold max-sm:h-8 max-sm:w-8"
+            :class="
+              selected.has(`${it.site}|${it.vod_id}`)
+                ? 'border-accent bg-accent text-on-accent'
+                : 'border-white/70 bg-black/40 text-transparent'
+            "
+          >
+            ✓
+          </span>
           <button
+            v-if="!selectMode"
             class="absolute right-1.5 top-1.5 grid h-7 w-7 place-items-center rounded-full bg-black/60 text-white/80 opacity-0 transition hover:bg-hot/80 hover:text-on-hot group-hover:opacity-100 max-sm:h-10 max-sm:w-10 max-sm:bg-black/55 max-sm:opacity-100"
             title="取消收藏"
             @click="drop(it, $event)"
@@ -455,10 +565,44 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <p class="poster-title mt-2 truncate text-ink">{{ it.vod_name }}</p>
-        <p class="mt-0.5 truncate text-[11px] text-ink-3">
-          {{ it.site }}<template v-if="fmt(it.at)"> · {{ fmt(it.at) }}</template>
+        <p
+          class="mt-0.5 truncate text-[11px] text-ink-3"
+          :class="siteMissing(it.site) ? 'italic opacity-70' : ''"
+          :title="siteMissing(it.site) ? '该源不在当前配置里（收藏记录仍保留）' : it.site"
+        >
+          {{ siteNameOf(it.site, it.siteName) }}<template v-if="it.at"> · {{ fmtAgo(it.at) }}</template>
         </p>
       </li>
     </ul>
+
+    <!--
+      批量操作条（2026-11-30）：选中模式才出现，贴底但避开底部标签栏。
+      全选 / 删除(N) / 退出 三个动作，与相册类的多选一致。
+    -->
+    <div
+      v-if="selectMode"
+      class="fixed inset-x-0 bottom-0 z-40 flex items-center gap-2 border-t border-line bg-card/95 px-4 py-3 backdrop-blur-xl"
+      :style="{
+        paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))',
+        marginBottom: 'var(--tabbar-clear, 0px)',
+      }"
+    >
+      <button
+        type="button"
+        class="rounded-md bg-card px-3 py-2 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
+        @click="selectAll"
+      >
+        {{ selected.size === items.length ? '取消全选' : '全选' }}
+      </button>
+      <span class="text-xs text-ink-3">已选 {{ selected.size }} 部</span>
+      <button
+        type="button"
+        class="ml-auto rounded-md bg-hot/90 px-4 py-2 text-sm font-medium text-on-hot transition hover:bg-hot disabled:opacity-40"
+        :disabled="!selected.size"
+        @click="removeSelected"
+      >
+        删除{{ selected.size ? `(${selected.size})` : '' }}
+      </button>
+    </div>
   </div>
 </template>

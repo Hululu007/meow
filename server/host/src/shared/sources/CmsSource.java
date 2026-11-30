@@ -376,6 +376,14 @@ public final class CmsSource {
         if (!remarks.isEmpty()) o.put("vod_remarks", remarks);
         String tn = v.optString("type_name", "");
         if (!tn.isEmpty()) o.put("type_name", tn);
+        /*
+         * 线路名透传（2026-11-30）：搜索卡片要显示「N 线路」。
+         * 只带 from（线路名，如「量子资源$$$备用」），不带 url ——
+         * url 是整部剧的集地址表，搜索阶段带出去会成倍放大响应体；
+         * 集地址在详情页本来就有。
+         */
+        String pf = v.optString("vod_play_from", "");
+        if (!pf.isEmpty()) o.put("vod_play_from", pf);
         return o;
     }
 

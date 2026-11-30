@@ -9,6 +9,8 @@ import { dailySeries, fmtDuration, overview, summary } from '@/stores/watchStats
 import type { StatsOverview } from '@/stores/watchStats'
 import WatchStatsPanel from '@/components/common/WatchStatsPanel.vue'
 import { registerTvMenuHandler } from '@/stores/tvMenu'
+import { useSiteName } from '@/composables/useSiteName'
+import { useAppStore } from '@/stores/app'
 import { useReturnRestore } from '@/composables/useReturnRestore'
 import { confirmDialog } from '@/composables/useConfirm'
 import { isScoreRemarks } from '@/utils/remarks'
@@ -27,6 +29,47 @@ useReturnRestore(props.embedded ? 'me-history' : 'history')
 
 const router = useRouter()
 const items = ref<HistoryItem[]>(listHistory())
+
+/**
+ * 站点筛选（2026-11-30，竖屏 #D）。
+ *
+ * 历史是混着十几个源堆在一起的，用户想"找回在 A 源看过的那部"只能扫。
+ * 大厂（B站/爱奇艺）历史页都有来源筛选。选项从当前历史聚合，不写死。
+ */
+const siteFilter = ref<string>('')
+/** 站点 key → 展示名：老记录落盘时 siteName 存的是 key，显示时按站点表纠正 */
+const siteNameOf = useSiteName()
+const appStore = useAppStore()
+/**
+ * 这条历史所属的源是否还在当前配置里（2026-11-30）。
+ *
+ * <p>历史是本地落盘的，源被删掉/换源包后记录还在 —— 此时站点表里查不到，
+ * 只能显示 key（`AppRJ` 这种）。胶囊上加虚线 + tooltip 说明，
+ * 免得用户以为是显示 bug（真机上确实有人这么问）。
+ * 站点表还没加载完时一律当"存在"，避免刷新瞬间整排胶囊闪虚线。
+ */
+function siteMissing(key: string): boolean {
+  if (!appStore.sites.length) return false
+  const base = String(key).split('#')[0]
+  return !appStore.sites.some((s) => s.key === base)
+}
+
+const siteOptions = computed(() => {
+  const m = new Map<string, { key: string; name: string; count: number }>()
+  for (const it of items.value) {
+    const k = String(it.site || '')
+    if (!k) continue
+    const cur = m.get(k)
+    if (cur) cur.count++
+    else m.set(k, { key: k, name: siteNameOf(k, it.siteName), count: 1 })
+  }
+  return [...m.values()].sort((a, b) => b.count - a.count)
+})
+
+/** 筛选后的历史（分组、统计都基于它） */
+const shownItems = computed(() =>
+  siteFilter.value ? items.value.filter((it) => String(it.site) === siteFilter.value) : items.value,
+)
 
 /*
  * 海报列数与首页/收藏/片库走同一套算法（2026-11-17 用户报「移动端横屏
@@ -161,7 +204,7 @@ function siteBreakdown(): Array<{ name: string; seconds: number }> {
     const pos = Number(it.pos) || 0
     // 看到哪儿了；dur 未知时按一半估
     const ratio = dur > 0 ? Math.min(1, Math.max(0.05, pos / dur)) : 0.5
-    const name = it.siteName || it.site || '未知'
+    const name = siteNameOf(it.site, it.siteName || '未知')
     weight.set(name, (weight.get(name) || 0) + ratio)
   }
   const sum = [...weight.values()].reduce((a, b) => a + b, 0)
@@ -222,7 +265,7 @@ if (typeof window !== 'undefined') {
  * <p>随 items 变化重算：补封面会把新数据写回 localStorage 再刷新 items，
  * 那时分组也要跟着更新。
  */
-const groups = computed(() => groupByDay(items.value))
+const groups = computed(() => groupByDay(shownItems.value))
 
 /**
  * 每张卡片右下角的时间。
@@ -434,6 +477,44 @@ onBeforeUnmount(() => {
     </div>
 
     <!--
+      站点筛选（2026-11-30）：选项从历史聚合（按条数降序），≥2 个源才出现。
+      手机上一行横滑，桌面也是同一行（宽屏放得下）。
+    -->
+    <div
+      v-if="siteOptions.length > 1"
+      class="no-scrollbar -mx-1 mt-3 flex gap-1.5 overflow-x-auto px-1 pb-1 [mask-image:linear-gradient(to_right,#000_92%,transparent)]"
+    >
+      <button
+        type="button"
+        class="shrink-0 rounded-full border px-3 py-1 text-xs transition"
+        :class="
+          !siteFilter
+            ? 'border-accent bg-accent/15 font-medium text-accent'
+            : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink'
+        "
+        @click="siteFilter = ''"
+      >
+        全部 {{ items.length }}
+      </button>
+      <button
+        v-for="o in siteOptions"
+        :key="o.key"
+        type="button"
+        class="shrink-0 rounded-full border px-3 py-1 text-xs transition"
+        :class="[
+          siteFilter === o.key
+            ? 'border-accent bg-accent/15 font-medium text-accent'
+            : 'border-line text-ink-2 hover:border-accent/40 hover:text-ink',
+          siteMissing(o.key) ? 'border-dashed opacity-80' : '',
+        ]"
+        :title="siteMissing(o.key) ? '该源不在当前配置里（历史记录仍保留）' : o.key"
+        @click="siteFilter = o.key"
+      >
+        {{ o.name }} {{ o.count }}
+      </button>
+    </div>
+
+    <!--
       观看统计：历史页原来只有流水，看不出"看了多少"。
 
       ★ 显示条件用「有总时长 **或** 有历史」。
@@ -600,7 +681,7 @@ onBeforeUnmount(() => {
         </p>
         <!-- 日期已经在分组标题里了，这里只留时间，避免同一行重复说两遍日期 -->
         <p class="mt-0.5 truncate text-[11px] text-ink-3 max-sm:text-[10px]">
-          {{ it.siteName }} · {{ fmtTime(it.at) }}
+          {{ siteNameOf(it.site, it.siteName) }} · {{ fmtTime(it.at) }}
         </p>
       </li>
         </ul>

@@ -166,6 +166,8 @@ type Hit = {
   site: string
   site_name: string
   vod_id: string
+  /** CatVod brief 的 vod_play_from（部分源带；用来显示线路数） */
+  play_from?: string
 }
 
 const hits = computed<Hit[]>(() => {
@@ -182,6 +184,7 @@ const hits = computed<Hit[]>(() => {
         site: String(s.site),
         site_name: String(s.site_name || s.site),
         vod_id: String(s.vod_id),
+        play_from: String(s.play_from || ''),
       })
     }
   }
@@ -222,6 +225,18 @@ const renderTail = ref<HTMLElement | null>(null)
 let renderObserver: IntersectionObserver | null = null
 const shownHits = computed(() => visibleHits.value.slice(0, renderLimit.value))
 const hasMoreDom = computed(() => visibleHits.value.length > renderLimit.value)
+
+/**
+ * 该源返回的线路数（vod_play_from 的分段数）。
+ *
+ * <p>搜索结果里只有部分源会带 play_from（CatVod 的 brief 不一定含播放串）：
+ * 带就显示「· N 线路」，不带就只写源名，不做 0 线路的假提示。
+ * 详情页永远能看到真实线路，这里只是个提前量。
+ */
+function linesOf(h: Hit): number {
+  if (!h.play_from) return 0
+  return h.play_from.split('$$$').filter(Boolean).length
+}
 
 /**
  * 切换源筛选。
@@ -742,7 +757,7 @@ onBeforeUnmount(() => {
     >
       <div class="relative flex-1">
         <svg
-          class="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3"
+          class="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3 max-sm:left-3.5"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -758,14 +773,14 @@ onBeforeUnmount(() => {
           enterkeyhint="search"
           placeholder="输入片名，回车搜索"
           data-tv-input-owner
-          class="h-12 w-full rounded-full border border-line bg-surface pl-11 pr-4 text-[15px] outline-none transition placeholder:text-ink-3 focus:border-accent"
+          class="h-12 w-full rounded-full border border-line bg-surface pl-11 pr-4 text-[15px] outline-none transition placeholder:text-ink-3 focus:border-accent max-sm:h-10 max-sm:pl-10 max-sm:text-[14px]"
           @click="onSearchClick"
           @keyup.enter="submit"
         />
       </div>
       <button
         type="submit"
-        class="h-12 shrink-0 rounded-full bg-accent px-7 text-sm font-semibold text-on-accent transition hover:bg-accent-dim"
+        class="h-12 shrink-0 rounded-full bg-accent px-7 text-sm font-semibold text-on-accent transition hover:bg-accent-dim max-sm:h-10 max-sm:px-3.5 max-sm:text-[13px]"
       >
         搜索
       </button>
@@ -873,21 +888,27 @@ onBeforeUnmount(() => {
     <!-- 搜索态：左栏站点筛选、右栏结果 -->
     <template v-else>
     <!-- 范围 -->
-    <div class="mt-5 flex items-center justify-center gap-2 text-sm">
+    <!--
+      范围切换（2026-11-30）：竖屏贴左、收小一档 —— 原来居中独占一行，
+      把"找到 N 部"和第一行结果一起往下推了约 48px。桌面仍是居中。
+    -->
+    <div class="mt-5 flex items-center justify-center gap-3 text-sm max-sm:mt-3 max-sm:justify-start max-sm:gap-2.5">
+      <span class="text-[11px] text-ink-3">搜索范围</span>
       <button
-        class="rounded-full px-3.5 py-1.5 transition"
-        :class="scope === 'all' ? 'bg-card-hover text-ink' : 'text-ink-3 hover:text-ink-2'"
+        class="border-b-2 pb-0.5 transition"
+        :class="scope === 'all' ? 'border-accent font-medium text-ink' : 'border-transparent text-ink-3 hover:text-ink-2'"
         @click="scope = 'all'; run()"
       >
         全部站点
       </button>
       <button
-        class="rounded-full px-3.5 py-1.5 transition"
-        :class="scope === 'current' ? 'bg-card-hover text-ink' : 'text-ink-3 hover:text-ink-2'"
+        class="border-b-2 pb-0.5 transition"
+        :class="scope === 'current' ? 'border-accent font-medium text-ink' : 'border-transparent text-ink-3 hover:text-ink-2'"
         @click="scope = 'current'; run()"
       >
         仅当前站点
       </button>
+      <span class="ml-auto text-[11px] text-ink-3 max-sm:hidden">下方胶囊是结果筛选，不重新搜索</span>
     </div>
 
     <!-- 状态 -->
@@ -967,7 +988,7 @@ onBeforeUnmount(() => {
             就是这个。留 10px 内边距，环能完整画出来。
         -->
         <div
-          class="tv-unstick no-scrollbar flex gap-1.5 overflow-x-auto pb-1 md:h-full md:min-h-0 md:flex-col md:gap-1 md:overflow-x-hidden md:overflow-y-auto md:p-2.5"
+          class="tv-unstick no-scrollbar flex gap-1.5 overflow-x-auto pb-1 [mask-image:linear-gradient(to_right,#000_86%,transparent)] md:h-full md:min-h-0 md:flex-col md:gap-1 md:overflow-x-hidden md:overflow-y-auto md:p-2.5 md:[mask-image:none]"
         >
           <button
             class="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-left text-[12px] transition md:rounded-lg md:px-2.5 md:py-2 md:text-[13px]"
@@ -1005,7 +1026,7 @@ onBeforeUnmount(() => {
       >
         <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 md:mb-4">
           <p class="text-xs text-ink-3">
-            找到 {{ visibleHits.length }} 条结果<template
+            找到 {{ visibleHits.length }} 条<template
               v-if="!searchFinal && searchProgress.total && searchProgress.returned < searchProgress.total"
             >
               <span class="ml-1.5 font-normal text-ink-3 tabular-nums">
@@ -1075,7 +1096,7 @@ onBeforeUnmount(() => {
           >
             <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
               <PosterImage :src="h.vod_pic" :alt="h.vod_name" img-class="transition duration-300 group-hover:scale-105" />
-              <!-- 源标记：每张卡片只代表一个源，点进去就是那个源的线路 -->
+              <!-- 一卡一源（2026-11-30 用户裁定：不做同名合并，保持每个源一张卡） -->
               <span
                 class="absolute left-1.5 top-1.5 max-w-[calc(100%-0.75rem)] truncate rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-accent backdrop-blur"
               >
@@ -1094,7 +1115,9 @@ onBeforeUnmount(() => {
             <p class="poster-title mt-2 truncate font-medium group-hover:text-accent">
               {{ h.vod_name }}
             </p>
-            <p class="mt-0.5 truncate text-[11px] text-ink-3">{{ h.site_name }}</p>
+            <p class="mt-0.5 truncate text-[11px] text-ink-3">
+              {{ h.site_name }}<template v-if="linesOf(h) > 1"> · {{ linesOf(h) }} 线路</template>
+            </p>
           </button>
         </div>
 
@@ -1114,6 +1137,9 @@ onBeforeUnmount(() => {
               <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
                 <span class="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent">
                   {{ h.site_name }}
+                </span>
+                <span v-if="linesOf(h) > 1" class="text-[11px] text-ink-3">
+                  {{ linesOf(h) }} 条线路
                 </span>
                 <span v-if="h.vod_remarks" class="text-[11px] text-ink-3">{{ h.vod_remarks }}</span>
               </div>
@@ -1155,6 +1181,7 @@ onBeforeUnmount(() => {
     </div>
     </template>
   </div>
+
 </template>
 
 <style scoped>

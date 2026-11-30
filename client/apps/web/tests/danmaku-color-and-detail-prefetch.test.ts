@@ -115,7 +115,9 @@ describe('详情页预取第 1 集', () => {
     expect(DETAIL).toContain('prefetchDanmaku')
     // 必须在 load() 里被调用，否则永远不会触发
     const i = DETAIL.indexOf('async function load()')
-    const body = DETAIL.slice(i, i + 2200)
+    // 2026-11-30：load() 里新增了「其他源清单」与「豆瓣演职员」两处调用，
+    // 窗口放宽到 3600（判据仍是"在 load 里被调用"，不是具体位置）
+    const body = DETAIL.slice(i, i + 3600)
     expect(body).toContain('maybePrefetchFirstDanmaku')
   })
 

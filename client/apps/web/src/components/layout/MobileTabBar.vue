@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 /**
  * 手机底部标签栏（< 640px，透明玻璃 + 中间 AI 凸起）。
@@ -9,8 +9,12 @@ import { useRoute } from 'vue-router'
  * 内容页全被折进菜单里，点两次才到。底部五个一级入口常驻在拇指区，
  * 比"顶栏 … → 二级菜单"合理（2026-11-12 用户点名要 直播 / 我的）。
  *
- * <p><b>五项顺序</b>：首页 / 直播 / AI / 设置 / 我的 —— 用户给定的顺序，
- * 「我的」聚合历史 + 收藏两个二级页。
+ * <p><b>五项顺序</b>（2026-11-30 方案 B，用户二次裁定）：首页 / 直播 / AI / 设置 / 我的。
+ *
+ * <p><b>为什么第 4 项是「设置」而不是「片库」</b>：片库是内容、设置是工具。
+ * 底栏放片库时，「我的」里那排页签（历史/收藏/片库）会跟它撞名——
+ * 从底栏进片库、再从「我的」看到片库页签，层级看着别扭。现在片库收进
+ * 「我的」页签（历史 / 收藏 / 片库，可左右滑动切换），设置回到一级入口。
  *
  * <p><b>为什么中间是凸起的圆形</b>：AI 是"发起动作"而不是"浏览分类"，
  * 视觉上要跳出来（用户口径「异型的向上顶出的那种」）。五段等宽 +
@@ -24,6 +28,41 @@ import { useRoute } from 'vue-router'
  * 隐藏元素也不会被遥控器聚焦（docs/27 R16 的断点约定）。
  */
 const route = useRoute()
+const router = useRouter()
+
+/**
+ * 双击当前 tab 回顶部（2026-11-30，大厂通用手势）。
+ *
+ * <p>只在已处于该 tab 时有用：如果从别的页双击首页，第一次点击已经导航，
+ * 第二次落在新页面的顶部，本来就在顶部 —— 回顶是 no-op，不会打架。
+ * 首页额外派发 `meow:home-refresh`，让首页顺便重拉一次（用户最常说的
+ * "刷新一下"就是双击首页）。
+ */
+function onHomeDouble() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+  window.dispatchEvent(new CustomEvent('meow:home-refresh'))
+}
+
+/**
+ * 长按「我的」直接进观看历史（2026-11-30）。
+ *
+ * <p>「我的」默认落在第一段（历史），但用户上次可能停在收藏/片库页签，
+ * 长按是"我就是要看历史"的快捷动作。500ms 阈值与 Android 长按一致。
+ */
+let meHoldTimer: number | undefined
+function meHoldStart() {
+  meHoldCancel()
+  meHoldTimer = window.setTimeout(() => {
+    meHoldTimer = undefined
+    void router.push({ name: 'me', query: { tab: 'history' } })
+  }, 500)
+}
+function meHoldCancel() {
+  if (meHoldTimer !== undefined) {
+    window.clearTimeout(meHoldTimer)
+    meHoldTimer = undefined
+  }
+}
 
 /**
  * 高亮只认「真的在这一页」。
@@ -35,11 +74,10 @@ const route = useRoute()
 const homeActive = computed(() => route.name === 'home')
 const liveActive = computed(() => route.name === 'live')
 const aiActive = computed(() => route.name === 'ai')
-const setActive = computed(() => route.name === 'settings')
-/** 历史/收藏/片库都归到「我的」：从二级页进来时父级仍该亮着 */
-const meActive = computed(() =>
-  ['me', 'history', 'favorites', 'library'].includes(String(route.name)),
-)
+/** 「我的」含历史 / 收藏 / 片库（三者在同一页签组里，片库是独立路由） */
+const meActive = computed(() => ['me', 'history', 'favorites', 'library'].includes(String(route.name)))
+/** 设置自己一项（2026-11-30 方案 B：从「我的」页签回到一级入口） */
+const setActive = computed(() => String(route.name) === 'settings')
 
 /**
  * 键盘弹起时把底栏收走（2026-11-12）。
@@ -73,7 +111,13 @@ onBeforeUnmount(() => {
 
 <template>
   <nav class="mobile-tabbar" :class="{ 'is-hidden': keyboardOpen }" aria-label="主导航">
-    <RouterLink to="/" class="mtb-item" :class="{ 'is-on': homeActive }" aria-label="首页">
+    <RouterLink
+      to="/"
+      class="mtb-item"
+      :class="{ 'is-on': homeActive }"
+      aria-label="首页（双击回顶并刷新）"
+      @dblclick.prevent="onHomeDouble"
+    >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <path d="M3 10.5 12 3l9 7.5" />
         <path d="M5.5 9.5V21h13V9.5" />
@@ -109,13 +153,22 @@ onBeforeUnmount(() => {
 
     <RouterLink to="/settings" class="mtb-item" :class="{ 'is-on': setActive }" aria-label="设置">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="3" />
-        <path d="M19.4 15a1.7 1.7 0 0 0 .33 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.33 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.86a1.7 1.7 0 0 0-.33-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.33H9a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.33 1.87V9a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z" />
+        <circle cx="12" cy="12" r="3.2" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.94a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z" />
       </svg>
       <span>设置</span>
     </RouterLink>
 
-    <RouterLink to="/me" class="mtb-item" :class="{ 'is-on': meActive }" aria-label="我的（历史与收藏）">
+    <RouterLink
+      to="/me"
+      class="mtb-item"
+      :class="{ 'is-on': meActive }"
+      aria-label="我的（长按直达观看历史）"
+      @pointerdown="meHoldStart"
+      @pointerup="meHoldCancel"
+      @pointercancel="meHoldCancel"
+      @pointerleave="meHoldCancel"
+    >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="8" r="3.6" />
         <path d="M4.5 20.5c.6-3.7 3.7-6 7.5-6s6.9 2.3 7.5 6" />

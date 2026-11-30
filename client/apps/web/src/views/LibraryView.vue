@@ -21,8 +21,9 @@ import CachePanel from '@/components/library/CachePanel.vue'
 import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import MeTabs from '@/components/common/MeTabs.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
+import MeTabs from '@/components/common/MeTabs.vue'
+import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import {
   cachePoster,
   clearMetaMirror,
@@ -76,6 +77,33 @@ const loading = ref(true)
 const overview = ref<LibraryOverview | null>(null)
 /** 当前路径栈：每级是 {lib, path, name}，用于面包屑与返回 */
 const trail = ref<Array<{ lib: string; path: string; name: string }>>([])
+
+/**
+ * 面包屑（2026-11-30，竖屏 #C）：长路径折叠成「… › 上一级 › 当前」。
+ *
+ * <p>手机上 `/vol02/1000-0-a4d36b4c/电视剧/某剧` 这种整串会把标题挤成一行省略号；
+ * 大厂（网盘/相册）都是只露最近两级 + 省略号。这里只做**显示折叠**，
+ * 回退仍走「返回」按钮（每级都可点要额外接跳转，收益不大）。
+ */
+const crumb = computed(() => {
+  const names = trail.value.map((t) => t.name)
+  if (names.length <= 2) return names
+  return ['…', names[names.length - 2], names[names.length - 1]]
+})
+
+/*
+ * 页签与左右滑（2026-11-30，与「我的」共用一条 MeTabs）。
+ *
+ * 右滑 = 回「我的收藏」（顺序：历史 → 收藏 → 片库）。只在顶层目录生效：
+ * 已经进了深两层目录时，右滑更可能是想退一级，直接切页签会让人找不回路径。
+ */
+const rootEl = ref<HTMLElement | null>(null)
+useSwipeTabs(rootEl, {
+  onPrev: () => {
+    if (trail.value.length > 1) return
+    void router.replace({ name: 'me', query: { tab: 'favorites' } })
+  },
+})
 const dirs = ref<LibraryEntry[]>([])
 const groups = ref<TitleGroup[]>([])
 const error = ref('')
@@ -1160,17 +1188,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-[1400px] px-4 py-5 max-sm:px-3 max-sm:py-4">
-    <!--
-      「我的」三页签（历史/收藏/片库）：手机上从「我的」页签点进片库后，
-      这条要跟着出现在片库页顶部，否则页签栏整个消失、回历史/收藏得多点一次
-      底栏（2026-11-12 用户反馈「片库页上方看不见页签胶囊组」）。
-      只给 <640：≥640 从顶栏「片库」进来（那里没有底部标签栏，也没有这条），
-      片库页保持原来的紧凑头部。
-    -->
-    <div class="hidden max-sm:block">
-      <MeTabs active="library" />
-    </div>
+  <div ref="rootEl" class="mx-auto w-full max-w-[1400px] px-4 py-5 max-sm:px-3 max-sm:py-4">
+
+    <!-- 顶部三页签（历史 / 收藏 / 片库）：与「我的」同一条，滑动/点击都能切 -->
+    <MeTabs active="library" />
+
     <!-- 页签：片库 / 缓存。两个都是"我本地有什么片子"，但量级差很多
          （缓存可能只有几集，片库可能上万文件），叠在一页会让后者永远在屏幕外 -->
     <div class="flex items-center gap-1.5">
@@ -1210,7 +1232,9 @@ onBeforeUnmount(() => {
           <h1 class="truncate text-lg font-medium">
             {{ activeGroup ? activeGroup.title : libTabLabel }}
             <span v-if="trail.length && !activeGroup" class="ml-2 text-sm text-ink-3">
-              / {{ trail.map((t) => t.name).join(' / ') }}
+              <template v-for="(c, ci) in crumb" :key="ci">
+                <span v-if="ci" class="mx-1 opacity-50">›</span>{{ c }}
+              </template>
             </span>
           </h1>
         </div>

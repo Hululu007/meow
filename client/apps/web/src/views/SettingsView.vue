@@ -5062,6 +5062,8 @@ const syncText = computed(() => {
 })
 
 onMounted(async () => {
+  // 设置搜索索引：等首屏 DOM 落地后采一次（分区全部渲染，见 visitedSec）
+  window.setTimeout(buildSetIndex, 300)
   offSync = onSyncStatus((s) => (syncStatus.value = s))
   // 自动备份会产生新快照，同步完成后刷新列表
   window.addEventListener('meow:synced', onSynced)
@@ -5423,6 +5425,92 @@ watch(
     if (sec) setTimeout(() => scrollToSec(String(sec)), 350)
   },
 )
+
+/*
+ * 设置搜索（2026-11-30，竖屏优化 #23）。
+ *
+ * 为什么要做：设置页 12 个分区、几十个开关，手机上"找某一项"只能滚 + 扫。
+ * 大厂（iOS / B站 / 爱奇艺）设置页都有搜索，这是低频页面里唯一真实的效率问题。
+ *
+ * 为什么索引从 DOM 采集而不是手写清单：分区内容本来就全部渲染（visitedSec 恒 true），
+ * 手写清单会和模板漂（改一个 label 忘同步就搜不到）；DOM 采集天然跟着实际渲染走。
+ * 采集一次就缓存（页面存活期内结构不变）。
+ */
+interface SetHit {
+  text: string
+  secTitle: string
+  secId: string
+  el: HTMLElement
+}
+
+const setQuery = ref('')
+const setIndex = ref<SetHit[]>([])
+
+function buildSetIndex() {
+  if (typeof document === 'undefined') return
+  const out: SetHit[] = []
+  const seen = new Set<string>()
+  for (const card of Array.from(document.querySelectorAll<HTMLElement>('section.set-card'))) {
+    const secId = card.dataset.sec || ''
+    if (!secId) continue
+    const secTitle = (card.querySelector('.set-title')?.textContent || '').trim()
+    const nodes = card.querySelectorAll<HTMLElement>('.tile, label, button')
+    for (const n of nodes) {
+      /*
+       * .tile 的内部是「名称 span + 值/单位 span + 动作按钮」，直接取 textContent
+       * 会拼成「有结果缓存2 小时」「缓存配额GB」—— 实测用户看不出这一项叫什么。
+       * 名称永远是第一个子元素（见模板里每个 .tile 的第一个 span）。
+       */
+      const first = n.classList.contains('tile') ? (n.firstElementChild as HTMLElement | null) : null
+      const t = ((first ? first.textContent : n.textContent) || '').replace(/\s+/g, ' ').trim()
+      // 太长的是整段说明，太短的是图标按钮，都不是"设置项名"
+      if (t.length < 2 || t.length > 40) continue
+      // .tile 里的动作按钮（清过期 / 全清）已包含在 tile 条目里，不单独成项。
+      // 注意判父级而不是自身：TileSelect 的下拉按钮自己就带 .tile（closest 会命中自身），
+      // 用它自己的 closet 判断会把整组下拉设置从索引里删掉（实测「有结果缓存」消失）。
+      if (n.tagName === 'BUTTON' && n.parentElement && n.parentElement.closest('.tile')) continue
+      const key = secId + '|' + t
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ text: t, secTitle, secId, el: n })
+    }
+  }
+  setIndex.value = out
+}
+
+/*
+ * 查询时才重扫 DOM（每次输入都建一次）。
+ *
+ * 原来只在首次 focus / onMounted+300ms 建一次并缓存：设置页的 tile 是分批
+ * 渲染的（策略/插件/直播源都要等接口回来），早建会漏掉晚渲染的项 ——
+ * 实测搜「缓存」时「有结果缓存 / 空结果缓存 / 失败缓存」整组消失，
+ * 正是它们由 TileSelect 在策略加载后才渲染。
+ *
+ * 用 watch 而不是 computed：computed 里写 setIndex 会造成递归依赖。
+ */
+const setHits = ref<SetHit[]>([])
+watch(setQuery, (q) => {
+  const k = q.trim().toLowerCase()
+  if (!k) {
+    setHits.value = []
+    return
+  }
+  buildSetIndex()
+  setHits.value = setIndex.value
+    .filter((h) => h.text.toLowerCase().includes(k) || h.secTitle.toLowerCase().includes(k))
+    .slice(0, 10)
+})
+
+/** 点结果：滚到分区 → 滚到该项 → 闪一下高亮（不然滚过去了也不知道是哪一项） */
+async function gotoSet(h: SetHit) {
+  setQuery.value = ''
+  await scrollToSec(h.secId)
+  await nextTick()
+  h.el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  // 用 Tailwind 类闪一下（本文件没有 <style> 块，不为这一处专门加全局样式）
+  h.el.classList.add('ring-2', 'ring-accent', 'rounded-lg')
+  window.setTimeout(() => h.el.classList.remove('ring-2', 'ring-accent', 'rounded-lg'), 1800)
+}
 
 async function scrollToSec(id: string) {
   const el = document.querySelector<HTMLElement>(`section[data-sec="${id}"]`)
@@ -5859,8 +5947,58 @@ onBeforeUnmount(() => {
       等量 padding 让盒子的裁剪边界外扩 8px，内容宽度与位置都不变。
     -->
     <div
-      class="-m-2 flex min-w-0 flex-col gap-4 overflow-x-hidden p-2 max-sm:mt-3 wide:grid wide:min-h-0 wide:flex-1 wide:grid-cols-[200px_minmax(0,1fr)] wide:grid-rows-[minmax(0,1fr)] wide:gap-6"
+      class="-m-2 flex min-w-0 flex-col gap-4 overflow-x-hidden p-2 max-sm:mt-3 wide:grid wide:min-h-0 wide:flex-1 wide:grid-cols-[200px_minmax(0,1fr)] wide:grid-rows-[auto_minmax(0,1fr)] wide:gap-6"
     >
+      <!--
+        设置搜索（2026-11-30，竖屏 #23）：跨两栏放在最上面。
+        索引从实际渲染的 DOM 采（分区全部挂载，见 visitedSec），点结果 →
+        滚到分区 → 滚到该项 → 描边闪一下。TV 沿用 data-tv-input-owner。
+      -->
+      <div class="relative wide:col-span-2">
+        <div class="flex items-center gap-2 rounded-xl border border-line bg-card-sunken px-3 py-2">
+          <svg class="h-4 w-4 shrink-0 text-ink-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            v-model="setQuery"
+            data-tv-input-owner
+            type="text"
+            class="w-full bg-transparent text-sm text-ink outline-none placeholder:text-ink-3"
+            placeholder="搜索设置项（如 缓存 / 主题 / 弹幕）"
+            aria-label="搜索设置项"
+            @focus="buildSetIndex"
+            @click="tvInlineInput"
+            @keydown.esc="setQuery = ''"
+          />
+          <button
+            v-if="setQuery"
+            type="button"
+            class="shrink-0 rounded px-1 text-ink-3 transition hover:text-ink"
+            aria-label="清空搜索"
+            @click="setQuery = ''"
+          >
+            ✕
+          </button>
+        </div>
+        <div
+          v-if="setQuery && setHits.length"
+          class="absolute inset-x-0 top-full z-40 mt-1 max-h-72 overflow-y-auto rounded-xl border border-line bg-elevated p-1.5 shadow-2xl"
+        >
+          <button
+            v-for="h in setHits"
+            :key="h.secId + h.text"
+            type="button"
+            class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition hover:bg-card-hover"
+            @click="gotoSet(h)"
+          >
+            <span class="min-w-0 flex-1 truncate text-ink">{{ h.text }}</span>
+            <span class="shrink-0 text-[11px] text-ink-3">{{ h.secTitle }}</span>
+          </button>
+        </div>
+        <p v-else-if="setQuery" class="mt-1 px-1 text-[11px] text-ink-3">没有匹配的设置项</p>
+      </div>
+
       <!-- ── 左侧导航（宽屏时定高不滚） ── -->
       <aside
         class="wide:h-full wide:min-h-0 wide:overflow-y-auto"
