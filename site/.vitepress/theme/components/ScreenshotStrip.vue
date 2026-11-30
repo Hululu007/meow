@@ -124,7 +124,6 @@ function prev() {
           :class="['mw-carousel-dot', i === index ? 'is-on' : '']"
           @click="go(i)"
         />
-        <span class="mw-carousel-count">{{ index + 1 }} / {{ shots.length }}</span>
       </div>
     </div>
   </ClientOnly>
@@ -191,14 +190,6 @@ function prev() {
   color: var(--mw-text-2);
   font-size: 13px;
   text-align: center;
-}
-
-.mw-carousel-count {
-  margin-left: 4px;
-  color: var(--mw-text-3);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  letter-spacing: 0.08em;
 }
 
 .mw-carousel-arrow {
