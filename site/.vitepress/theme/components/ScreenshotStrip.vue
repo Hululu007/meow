@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ref } from 'vue'
 import { withBase } from 'vitepress'
+import { Swiper, SwiperSlide } from 'swiper/vue'
+import { Autoplay, EffectFade, Keyboard, A11y } from 'swiper/modules'
+import 'swiper/css'
+import 'swiper/css/effect-fade'
 
 /**
- * 首页「实际界面」轮播。
+ * 首页「实际界面」轮播，基于 Swiper（开源）。
  *
- * 一次只放一张大图（横滚布局会把 7 张缩到十几厘米宽、观感很差），
- * 左右箭头 / 底部指示点 / 键盘方向键 / 触屏滑动都能切换；
- * 悬停暂停自动轮播，离开继续。
+ * 选择 Swiper 而不是手写：fade 的交叉混合、触摸拖拽惯性、
+ * 循环衔接、可访问性都由库处理，观感比自己写的 opacity 切换顺滑得多。
+ * 图片顺序与 FnDepot 仓库 meow/Preview/1–5 一致（首页→搜索→详情→播放→设置）。
  */
 const shots = [
   { src: '/screenshots/preview-1.jpg', cap: '首页 · 继续观看与分类' },
@@ -17,127 +21,113 @@ const shots = [
   { src: '/screenshots/preview-5.jpg', cap: '设置 · 连接与插件' },
 ]
 
-const index = ref(0)
-const paused = ref(false)
-let timer = 0
-let mounted = false
+// Swiper 的实例类型在包内导出，这里只用到少量方法，用最小接口描述
+type SwiperLike = {
+  slideNext: () => void
+  slidePrev: () => void
+  slideToLoop: (i: number) => void
+  autoplay?: { stop: () => void; start: () => void }
+}
 
-const current = computed(() => shots[index.value])
+const modules = [Autoplay, EffectFade, Keyboard, A11y]
+const swiper = ref<SwiperLike | null>(null)
+const index = ref(0)
+
+const autoplay = {
+  delay: 4600,
+  disableOnInteraction: false,
+  pauseOnMouseEnter: true,
+}
+
+function onSwiper(inst: SwiperLike) {
+  swiper.value = inst
+}
+
+function onSlideChange(inst: { realIndex: number }) {
+  index.value = inst.realIndex
+}
 
 function go(i: number) {
-  index.value = (i + shots.length) % shots.length
-  // 手动切换后重置自动轮播计时，否则计时器和点击叠加会"跳两格"
-  if (mounted) startAuto()
+  swiper.value?.slideToLoop(i)
 }
 
 function next() {
-  go(index.value + 1)
+  swiper.value?.slideNext()
 }
 
 function prev() {
-  go(index.value - 1)
+  swiper.value?.slidePrev()
 }
-
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'ArrowRight') next()
-  if (e.key === 'ArrowLeft') prev()
-}
-
-// 触屏滑动
-let touchX = 0
-function onTouchStart(e: TouchEvent) {
-  touchX = e.touches[0].clientX
-}
-function onTouchEnd(e: TouchEvent) {
-  const dx = e.changedTouches[0].clientX - touchX
-  if (Math.abs(dx) > 44) (dx < 0 ? next : prev)()
-}
-
-function startAuto() {
-  stopAuto()
-  // 不按 prefers-reduced-motion 停自动轮播：系统开了「减少动画」时整块轮播
-  // 会变成静态图（实测用户环境如此）。首页主视觉要求始终自动切换。
-  timer = window.setInterval(() => {
-    if (!paused.value) next()
-  }, 4800)
-}
-function stopAuto() {
-  clearInterval(timer)
-}
-
-onMounted(() => {
-  mounted = true
-  startAuto()
-  window.addEventListener('keydown', onKey)
-})
-onBeforeUnmount(() => {
-  stopAuto()
-  window.removeEventListener('keydown', onKey)
-})
 </script>
 
 <template>
-  <div
-    class="mw-carousel"
-    role="region"
-    aria-roledescription="carousel"
-    aria-label="界面截图"
-    @mouseenter="paused = true"
-    @mouseleave="paused = false"
-    @touchstart.passive="onTouchStart"
-    @touchend.passive="onTouchEnd"
-  >
-    <div class="mw-carousel-stage">
-      <!-- 所有图叠在同一格做交叉淡入淡出：不换 DOM 节点，不会有位移动画 -->
-      <div class="mw-carousel-stack">
-        <figure
-          v-for="(s, i) in shots"
-          :key="s.src"
-          class="mw-carousel-figure"
-          :class="{ 'is-active': i === index }"
-          :aria-hidden="i !== index"
+  <ClientOnly>
+    <div
+      class="mw-carousel"
+      role="region"
+      aria-roledescription="carousel"
+      aria-label="界面截图"
+    >
+      <div class="mw-carousel-stage">
+        <Swiper
+          class="mw-swiper"
+          :modules="modules"
+          effect="fade"
+          :fade-effect="{ crossFade: true }"
+          :speed="900"
+          :loop="true"
+          :autoplay="autoplay"
+          :keyboard="{ enabled: true }"
+          :a11y="{ enabled: true }"
+          @swiper="onSwiper"
+          @slide-change="onSlideChange"
         >
-          <img
-            :src="withBase(s.src)"
-            :alt="s.cap"
-            :loading="i === 0 ? 'eager' : 'lazy'"
-            decoding="async"
-          />
-        </figure>
+          <SwiperSlide v-for="s in shots" :key="s.src">
+            <div class="mw-slide-frame">
+              <img
+                class="mw-carousel-img"
+                :src="withBase(s.src)"
+                :alt="s.cap"
+                loading="lazy"
+                decoding="async"
+              />
+            </div>
+          </SwiperSlide>
+        </Swiper>
+
+        <button class="mw-carousel-arrow is-prev" type="button" aria-label="上一张" @click="prev">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M10 3 5 8l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <button class="mw-carousel-arrow is-next" type="button" aria-label="下一张" @click="next">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="m6 3 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
       </div>
 
       <div class="mw-carousel-meta">
         <Transition name="mw-fade" mode="out-in">
-          <span :key="current.cap" class="mw-carousel-cap">{{ current.cap }}</span>
+          <span :key="index" class="mw-carousel-cap">{{ shots[index]?.cap }}</span>
         </Transition>
         <span class="mw-carousel-count">{{ index + 1 }} / {{ shots.length }}</span>
       </div>
 
-      <button class="mw-carousel-arrow is-prev" type="button" aria-label="上一张" @click="prev">
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M10 3 5 8l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
-      <button class="mw-carousel-arrow is-next" type="button" aria-label="下一张" @click="next">
-        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="m6 3 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
+      <div class="mw-carousel-dots" role="tablist" aria-label="选择截图">
+        <button
+          v-for="(s, i) in shots"
+          :key="s.src"
+          type="button"
+          role="tab"
+          :aria-selected="i === index"
+          :aria-label="s.cap"
+          :class="['mw-carousel-dot', i === index ? 'is-on' : '']"
+          @click="go(i)"
+        />
+      </div>
     </div>
-
-    <div class="mw-carousel-dots" role="tablist" aria-label="选择截图">
-      <button
-        v-for="(s, i) in shots"
-        :key="s.src"
-        type="button"
-        role="tab"
-        :aria-selected="i === index"
-        :aria-label="s.cap"
-        :class="['mw-carousel-dot', i === index ? 'is-on' : '']"
-        @click="go(i)"
-      />
-    </div>
-  </div>
+  </ClientOnly>
 </template>
 
 <style scoped>
@@ -150,33 +140,45 @@ onBeforeUnmount(() => {
   padding: 0 56px;
 }
 
-/* 所有图叠在同一格里：切换只改 opacity，不换布局也不位移 */
-.mw-carousel-stack {
-  display: grid;
-}
-
-.mw-carousel-figure {
-  grid-area: 1 / 1;
-  margin: 0;
-  opacity: 0;
-  transition: opacity 0.7s ease;
-  pointer-events: none;
-}
-
-.mw-carousel-figure.is-active {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.mw-carousel-figure img {
-  display: block;
+.mw-swiper {
   width: 100%;
-  max-height: 560px;
-  object-fit: contain;
-  object-position: center;
+}
+
+/* SwiperSlide 内是整图，保持原比例；圆角与描边挂在 frame 上 */
+.mw-slide-frame {
+  position: relative;
+  overflow: hidden;
   border: 1px solid var(--mw-line);
   border-radius: 16px;
   background: var(--mw-panel);
+  line-height: 0;
+}
+
+/* 当前帧做极慢的「呼吸缩放」，交叉淡变时两帧都带一点动势，观感更柔 */
+.mw-carousel-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  transform: scale(1.045);
+  transition: transform 6.5s ease-out;
+}
+
+.mw-swiper :deep(.swiper-slide-active) .mw-carousel-img {
+  transform: scale(1);
+}
+
+/* 覆盖 Swiper 默认线性缓动，用带动势的曲线 */
+.mw-swiper :deep(.swiper-slide) {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+/* Swiper fade 默认给 slide 绝对定位，容器高度靠第一张撑开 */
+.mw-swiper :deep(.swiper-wrapper) {
+  align-items: stretch;
+}
+
+.mw-swiper :deep(.swiper-slide) {
+  height: auto;
 }
 
 .mw-carousel-meta {
@@ -202,6 +204,7 @@ onBeforeUnmount(() => {
 .mw-carousel-arrow {
   position: absolute;
   top: 42%;
+  z-index: 2;
   display: grid;
   place-items: center;
   width: 40px;
@@ -257,7 +260,7 @@ onBeforeUnmount(() => {
   background: var(--mw-cyan);
 }
 
-/* 说明文字淡入淡出（图片本身由 is-active 的 opacity 过渡负责） */
+/* 说明文字淡入淡出 */
 .mw-fade-enter-active,
 .mw-fade-leave-active {
   transition: opacity 0.35s ease;
@@ -273,10 +276,6 @@ onBeforeUnmount(() => {
     padding: 0 44px;
   }
 
-  .mw-carousel-figure img {
-    max-height: 420px;
-  }
-
   .mw-carousel-arrow {
     width: 34px;
     height: 34px;
@@ -290,8 +289,6 @@ onBeforeUnmount(() => {
 
   .mw-carousel-arrow {
     top: 40%;
-    width: 34px;
-    height: 34px;
     background: rgba(0, 0, 0, 0.45);
   }
 
