@@ -12,6 +12,11 @@ import NotFoundPage from './components/NotFoundPage.vue'
 import ImageZoom from './components/ImageZoom.vue'
 import BackToTop from './components/BackToTop.vue'
 import CapabilityGrid from './components/CapabilityGrid.vue'
+import DownloadsPanel from './components/DownloadsPanel.vue'
+import NavVersion from './components/NavVersion.vue'
+import SearchTips from './components/SearchTips.vue'
+import ChangelogTools from './components/ChangelogTools.vue'
+import TableScroll from './components/TableScroll.vue'
 
 export default {
   extends: DefaultTheme,
@@ -19,13 +24,25 @@ export default {
     h(DefaultTheme.Layout, null, {
       // 顶部 2px 滚动进度条 + 全站鼠标柔光
       'layout-top': () => [h(WelcomeGate), h(ScrollProgress), h(CursorGlow)],
-      // 截图放大与回到顶部不占布局，挂在底部即可
-      'layout-bottom': () => [h(MusicPlayer), h(ImageZoom), h(BackToTop)],
+      // 更新日志工具条要贴在正文上方，用 doc-before 插槽
+      'doc-before': () => h(ChangelogTools),
+      // 截图放大、回到顶部、搜索空态补入口等不占布局，挂底部即可
+      'layout-bottom': () =>
+        [
+          h(MusicPlayer),
+          h(ImageZoom),
+          h(BackToTop),
+          h(SearchTips),
+          h(TableScroll),
+        ],
+      // 导航栏右侧版本徽标（点它直达对应 Release）
+      'nav-bar-content-after': () => h(NavVersion),
       'not-found': () => h(NotFoundPage),
     }),
   enhanceApp({ app }) {
     app.component('VersionBadge', VersionBadge)
     app.component('HomePage', HomePage)
     app.component('CapabilityGrid', CapabilityGrid)
+    app.component('DownloadsPanel', DownloadsPanel)
   },
 } satisfies Theme

@@ -4,6 +4,7 @@ import FeatureGrid from './FeatureGrid.vue'
 import HeroSection from './HeroSection.vue'
 import PlatformCards from './PlatformCards.vue'
 import RevealOnScroll from './RevealOnScroll.vue'
+import ScreenshotStrip from './ScreenshotStrip.vue'
 
 const stats = [
   { value: '0', label: '内置内容源' },
@@ -64,11 +65,22 @@ const license = withBase('/reference/license.html')
       </RevealOnScroll>
     </section>
 
-    <section class="mw-section">
+    <section class="mw-section mw-section-shots">
+      <header class="mw-section-head">
+        <div class="mw-sec-meta"><span class="mw-sec-index">03</span><span class="mw-eyebrow">SCREENS</span></div>
+        <h2>实际界面长这样</h2>
+        <p>电视遥控器、手机竖屏、桌面浏览器，同一套内容在不同外壳里的真实截图。</p>
+      </header>
+      <RevealOnScroll :delay="60">
+        <ScreenshotStrip />
+      </RevealOnScroll>
+    </section>
+
+    <section class="mw-section mw-section-alt">
       <RevealOnScroll>
         <div class="mw-boundary">
           <div class="mw-boundary-copy">
-            <div class="mw-sec-meta"><span class="mw-sec-index">03</span><span class="mw-eyebrow">BOUNDARY</span></div>
+            <div class="mw-sec-meta"><span class="mw-sec-index">04</span><span class="mw-eyebrow">BOUNDARY</span></div>
             <h2>装完是空壳</h2>
             <p>
               仓库与公开 Release 都不含源包。没有 spider jar 与站点配置，
@@ -110,7 +122,7 @@ const license = withBase('/reference/license.html')
     <section class="mw-section mw-cta">
       <div class="mw-cta-glow" aria-hidden="true"></div>
       <RevealOnScroll>
-        <div class="mw-sec-meta"><span class="mw-sec-index">04</span><span class="mw-eyebrow">GET STARTED</span></div>
+        <div class="mw-sec-meta"><span class="mw-sec-index">05</span><span class="mw-eyebrow">GET STARTED</span></div>
         <h2>五分钟起一个能用的后端</h2>
         <p>四条命令，加上你自己的源包。</p>
         <div class="mw-cta-actions">

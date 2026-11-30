@@ -1,0 +1,45 @@
+<script setup lang="ts">
+// 导航栏右侧的版本徽标：点它直达最新 Release。
+// 版本在构建时注入（见 config.mts 的 vite.define），与应用版本同源。
+const version = __MEOW_VERSION__
+</script>
+
+<template>
+  <a
+    class="mw-nav-version"
+    :href="`https://github.com/upchr/meow/releases/tag/release-v${version}`"
+    target="_blank"
+    rel="noreferrer"
+    :title="`当前源码版本 v${version}，点击查看对应 Release`"
+    >v{{ version }}</a
+  >
+</template>
+
+<style scoped>
+.mw-nav-version {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--mw-line-strong);
+  border-radius: 999px;
+  color: var(--mw-text-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+
+.mw-nav-version:hover {
+  color: var(--mw-cyan);
+  border-color: var(--mw-cyan);
+}
+
+@media (max-width: 768px) {
+  .mw-nav-version {
+    display: none;
+  }
+}
+</style>

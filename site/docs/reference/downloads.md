@@ -1,5 +1,7 @@
 # 下载与版本
 
+<DownloadsPanel />
+
 所有安装包都在 GitHub Releases。**文件名里的版本号随发布变化**（下文的 `<版本>` 就是它），
 以 Releases 页实际资产为准。
 

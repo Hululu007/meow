@@ -67,11 +67,11 @@ onMounted(() => {
         </div>
 
         <ul class="mw-hero-tags">
-          <li>Web</li>
-          <li>Windows</li>
-          <li>Android</li>
-          <li>iOS</li>
-          <li>fnOS</li>
+          <li><a :href="withBase('/guide/web-docker.html')">Web</a></li>
+          <li><a :href="withBase('/guide/pc.html')">Windows</a></li>
+          <li><a :href="withBase('/guide/tv.html')">Android</a></li>
+          <li><a :href="withBase('/guide/ios.html')">iOS</a></li>
+          <li><a :href="withBase('/guide/fnos.html')">fnOS</a></li>
           <li class="mw-tag-muted">source-available</li>
         </ul>
       </div>
@@ -294,6 +294,17 @@ onMounted(() => {
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.04em;
+}
+
+/* 平台标签可点：跳到对应指南页 */
+.mw-hero-tags li a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.mw-hero-tags li:has(a):hover {
+  border-color: var(--mw-line-strong);
+  color: var(--mw-text);
 }
 
 .mw-hero-tags .mw-tag-muted {
