@@ -115,6 +115,37 @@ public final class LlmRelay {
                     os.write(body.toString().getBytes(StandardCharsets.UTF_8));
                 }
                 int code = c.getResponseCode();
+                boolean stream = body.optBoolean("stream", false);
+                if (stream && code >= 200 && code < 300) {
+                    /*
+                     * 流式透传：SSE 必须边读边写，不能 readAll 再发。
+                     *
+                     * sendResponseHeaders(200, 0) = chunked（平台契约里 0 表示
+                     * 不限长）。每块直接写并 flush，上游一有 token 前端就能显示。
+                     * 中间任何异常都只结束本次流，不再改状态码（头已发出去了）。
+                     */
+                    ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                    ex.getResponseHeaders().set("Cache-Control", "no-store");
+                    ex.getResponseHeaders().set("X-Accel-Buffering", "no");
+                    ex.sendResponseHeaders(200, 0);
+                    OutputStream out = ex.getResponseBody();
+                    try (InputStream in2 = c.getInputStream()) {
+                        byte[] buf = new byte[2048];
+                        int n;
+                        while ((n = in2.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                            out.flush();
+                        }
+                    } catch (Exception ignored) {
+                        // 客户端断开/上游中断：流到此为止
+                    }
+                    try {
+                        out.close();
+                    } catch (Exception ignored) {
+                    }
+                    ex.close();
+                    return;
+                }
                 byte[] resp;
                 try (InputStream in2 = code >= 400 ? c.getErrorStream() : c.getInputStream()) {
                     resp = readAll(in2);

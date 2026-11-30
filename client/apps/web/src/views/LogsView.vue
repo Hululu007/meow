@@ -456,6 +456,12 @@ onBeforeUnmount(() => {
         </button>
         <button
           class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover"
+          @click="$router.push('/diagnostics')"
+        >
+          诊断中心
+        </button>
+        <button
+          class="rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover"
           @click="refresh()"
         >
           刷新

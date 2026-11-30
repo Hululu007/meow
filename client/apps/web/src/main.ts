@@ -28,6 +28,7 @@ import {
   fetchStatePrefs,
   fetchStateProgress,
   clearSearchCache,
+  fetchSearchCacheStats,
   fetchPolicy,
   savePolicy,
   hasStateCapability,
@@ -55,7 +56,8 @@ import {
   type FavoriteChange,
 } from './stores/favorites'
 import { getPrefs, getWebdav, savePrefs, saveWebdav, type Prefs } from './stores/prefs'
-import { resetHealth } from './api/health'
+import { fetchHealthState, resetHealth } from './api/health'
+import { registerAction } from './actions/registry'
 import { setBackupUpdateSource, setUpdateSource, setUpdateToken } from './api/appUpdate'
 
 // TV 壳靠 UA 标记识别；PC 浏览器想模拟电视布局用 `?tv=1`。
@@ -125,6 +127,43 @@ installMediaExclusivity()
  * 两个方法都返回 JSON 字符串：`evaluateJavascript` 拿不到对象，
  * 只能靠字符串回传。
  */
+/*
+ * 全局 confirm 级动作：AI 能"提议"，但必须用户点确认才执行。
+ * 放在 main 而不是设置页：这些动作不依赖任何页面上下文，任何页面都能提议。
+ */
+registerAction({
+  id: 'sys.reset_health',
+  title: '重置源健康',
+  desc: '清空所有源的降级/失败记录，让它们立刻重新参与搜索（不改用户停用的源）。',
+  scope: 'settings',
+  danger: 'confirm',
+  run: async () => {
+    await resetHealth()
+    return { ok: true, detail: '已清空源健康记录' }
+  },
+  verify: async () => {
+    const hs = await fetchHealthState().catch(() => null)
+    const n = (hs?.degraded || []).length
+    return { ok: n === 0, evidence: n ? `仍有 ${n} 个源降级` : '降级已清零' }
+  },
+})
+registerAction({
+  id: 'sys.clear_search_cache',
+  title: '清空搜索缓存',
+  desc: '清掉聚合搜索结果缓存；下次搜索会真实打全部源（更慢但最新）。',
+  scope: 'settings',
+  danger: 'confirm',
+  run: async () => {
+    const r = await clearSearchCache()
+    return { ok: true, detail: `已清空 ${r.cleared} 条搜索结果缓存` }
+  },
+  verify: async () => {
+    const st = await fetchSearchCacheStats().catch(() => null)
+    const n = Number(st?.size || 0)
+    return { ok: n === 0, evidence: n ? `仍有 ${n} 条缓存` : '缓存已清空' }
+  },
+})
+
 function installPrefsBridge() {
   const w = window as unknown as Record<string, unknown>
   /** 供 PushServer 读当前设置（含全部字段，未校验的由 getPrefs 兜底） */

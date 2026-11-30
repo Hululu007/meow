@@ -42,6 +42,8 @@ import { transcodeBadge, transcodeMediaInfo, type MediaSourceInfo } from '@/util
 import { fmtSeekClock, transcodeRestartStart } from '@/utils/transcodeSeek'
 import type { MediaProbeResult } from '@/api/library'
 import { embedPlay, hasEmbedPlayer, hasIosNativePlayer, hasNativePlayer, isIosNativeLayer, iosNativeOpen, nativeCodecCaps, onIosNativeClosed, openIosNative, openNative } from '@/api/nativeBridge'
+import { activeTrace, addSpan, beginTrace, endTrace, hash8, lastFailHint } from '@/trace'
+import { registerAction, unregisterAction, waitPlaying } from '@/actions/registry'
 import { meowDiagnose } from '@/ai/tools'
 import { explainDiagnosis } from '@/ai/llm'
 import { CAUSE_LABEL, type Diagnosis } from '@/ai/diagnose'
@@ -863,8 +865,53 @@ async function pickCachedPlaylist(): Promise<string> {
   return ''
 }
 
+/** 错误页上的链路一句话（由 load/player 失败时写入）。 */
+const traceHint = ref('')
+let loadT0 = 0
+let attemptNo = 0
+
+/**
+ * 播放链路：一次"看这一集"内的自动换线/解析重试共用一个 trace，
+ * 换集或换源（ep/site 变化）才开新的。
+ *
+ * 为什么放在 load() 里而不是 onMounted：片库、.strm、离线三条分支也都要覆盖，
+ * 而它们都从 load() 进入；挂在页面生命周期上会漏掉这些路径。
+ */
+function ensurePlayTrace() {
+  const cur = activeTrace()
+  /*
+   * 集数 key 用**归一化后的集号**，不用原始集名：
+   * 同一集在不同线路里可能叫「1」/「第1集」/「01 [1080P]」，
+   * 用原文比较会在换线时误判成"换了一集"，把链路切碎。
+   */
+  const n = episodeNumber(epName.value)
+  const epKey = n != null ? String(n) : epName.value
+  const same =
+    !!cur &&
+    cur.scene === 'play' &&
+    cur.subject?.site === site &&
+    cur.subject?.ep === epKey
+  if (same) {
+    addSpan('play.attempt', true, 0, undefined, { line: flag.value, attempt: ++attemptNo })
+    if (cur.subject) cur.subject.line = flag.value
+    return
+  }
+  beginTrace('play', 'play', {
+    site,
+    vodId: vodId || undefined,
+    ep: epKey,
+    line: flag.value,
+    vodHash: hash8(title),
+  })
+  // 首次尝试也要有 attempt 段，否则"只试了一条线"的链路会缺一段
+  addSpan('play.attempt', true, 0, undefined, { line: flag.value, attempt: 1 })
+  attemptNo = 1
+}
+
 async function load() {
   playEpoch++
+  loadT0 = Date.now()
+  ensurePlayTrace()
   /*
    * 换集/换线/重试 = 上一集的转码产物作废：让后端立刻停掉旧 ffmpeg，
    * 而不是等 120 秒空闲看门狗（#15）。必须在取新地址之前。
@@ -1102,6 +1149,15 @@ async function load() {
     error.value = msg
   } finally {
     loading.value = false
+    /*
+     * 取址阶段就失败、且没有自动换线候选 → 这条链路到此为止。
+     * 有候选时 error 已被清空、autoRetryHint 非空，继续共用同一 trace
+     * （这样瀑布图里能看到"线路 A 失败 → 自动换 B"的完整过程）。
+     */
+    if (error.value && !autoRetryHint.value && activeTrace()) {
+      endTrace(false, errorSource.value === 'fetch' ? 'PLAY_FETCH_FAIL' : 'PLAY_FAIL')
+      traceHint.value = lastFailHint()
+    }
   }
 }
 
@@ -2523,6 +2579,12 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
   //   （见 useNativePlayer），用户想试才点。换线路 / 转码兜底不变。
   const kind = isPlayErrorPayload(payload) ? payload.kind : 'unknown'
   const msg = isPlayErrorPayload(payload) ? payload.msg : String(payload)
+  // 链路：播放器侧失败也要落树。code 用 kind，便于按"起播超时 / 解码失败"聚合
+  addSpan('player.error', false, 0, `PLAYER_${String(kind).toUpperCase()}`)
+  if (activeTrace()) {
+    endTrace(false, `PLAYER_${String(kind).toUpperCase()}`)
+    traceHint.value = lastFailHint()
+  }
   // 诊断用：只有 timeout/stall 才算"起播看门狗到期"（见 lastPlayKind 注释）
   lastPlayKind.value = kind
   /*
@@ -3829,6 +3891,13 @@ function applyResume(ev?: { duration?: number }) {
   progressArmed = true
   if (resumeApplied) return
   resumeApplied = true
+  // 起播成功：落 player.start 后收尾（换 src 时 resumeApplied 会重置，每次起播都记）
+  const cur = activeTrace()
+  if (cur && cur.scene === 'play' && (!cur.subject?.line || cur.subject.line === flag.value)) {
+    addSpan('player.start', true, Math.max(0, Date.now() - loadT0))
+    endTrace(true)
+    traceHint.value = ''
+  }
   let it = vodId ? getProgress({ site, vod_id: vodId }, rawId.value, epName.value) : null
   let from = ''
   /*
@@ -3999,6 +4068,89 @@ function switchToNextLine() {
     nextLineCandidate.value || lines.value.find((l) => l.name !== flag.value)
   if (cand) switchLine(cand.name)
 }
+
+/**
+ * 把播放页的能力注册成"动作"，供 AI 面板 / 外部 MCP 调用。
+ *
+ * 只注册可逆、无数据损失的动作（danger: none）：换线、重试、换集。
+ * 转码/清缓存这类改状态的操作留 confirm 级，不让模型自主执行。
+ */
+function registerPlayActions() {
+  registerAction({
+    id: 'play.switch_line',
+    title: '换播放线路',
+    desc: '当前这一集播放失败/卡顿时切到另一条线路。用户说「换条线路 / 换条源试试」时用；不传 line 就切到下一条候选。',
+    scope: 'play',
+    danger: 'none',
+    params: [
+      { name: 'line', type: 'string', desc: '线路名；不填则切到下一条候选', required: false },
+    ],
+    run: async (args) => {
+      const before = flag.value
+      const want = String(args.line || '').trim()
+      let target = want
+        ? lines.value.find((l) => l.name === want)
+        : nextLineCandidate.value
+      /*
+       * 显式指定当前线路、或候选算回了当前线路 → 必须换一条。
+       * 踩过（2026-11-30）：候选为空时回退到"任意非当前线路"，但算出来的
+       * 仍是当前那条，switchLine 内部 `name === flag` 直接 return，
+       * 而工具层照样报"已切到线路 X" —— 假成功比失败更难查。
+       */
+      if (!target || target.name === before) {
+        target = lines.value.find((l) => l.name !== before)
+      }
+      if (!target || target.name === before) {
+        return { ok: false, detail: `当前已是线路「${before}」，没有其它线路可换` }
+      }
+      switchLine(target.name)
+      return { ok: true, detail: `已请求切换到线路「${target.name}」` }
+    },
+    verify: () => waitPlaying(8000),
+  })
+  registerAction({
+    id: 'play.retry',
+    title: '重试当前线路',
+    desc: '重新取一次当前线路的播放地址并起播。用户说「重试 / 再试一次 / 重新加载」时用。',
+    scope: 'play',
+    danger: 'none',
+    run: async () => {
+      retryFromError()
+      return { ok: true, detail: '已重新请求当前线路' }
+    },
+    verify: () => waitPlaying(10_000),
+  })
+  registerAction({
+    id: 'play.switch_episode',
+    title: '切集',
+    desc: '切到指定的一集。参数 ep 用集名或集号（如「第3集」或「3」）。',
+    scope: 'play',
+    danger: 'none',
+    params: [{ name: 'ep', type: 'string', desc: '集名或集号', required: true }],
+    run: async (args) => {
+      const want = String(args.ep || '').trim()
+      if (!want) return { ok: false, detail: '缺少集数' }
+      const n = episodeNumber(want)
+      let idx = playlist.value.findIndex((e) => e.name === want)
+      if (idx < 0 && n) {
+        idx = playlist.value.findIndex((e) => episodeNumber(e.name) === n)
+      }
+      if (idx < 0) {
+        return { ok: false, detail: `没有找到第「${want}」集（共 ${playlist.value.length} 集）` }
+      }
+      switchEpisode(idx)
+      return { ok: true, detail: `已切到「${playlist.value[idx].name}」` }
+    },
+    verify: () => waitPlaying(12_000),
+  })
+}
+
+onMounted(registerPlayActions)
+onBeforeUnmount(() => {
+  unregisterAction('play.switch_line')
+  unregisterAction('play.retry')
+  unregisterAction('play.switch_episode')
+})
 
 // ---------------------------------------------------------------- 生命周期
 
@@ -4275,6 +4427,10 @@ onBeforeUnmount(() => {
         </p>
         <p v-else-if="allLinesFailed" class="mt-2 text-xs text-ink-3">
           已尝试 {{ lines.length }} 条线路均失败，通常是源站整体不可用
+        </p>
+        <!-- 链路结论：一眼看出断在哪一段（点不开也不影响主操作，详情在日志页） -->
+        <p v-if="traceHint" class="mt-2 text-[11px] leading-relaxed text-ink-3">
+          链路：{{ traceHint }}
         </p>
 
         <!--

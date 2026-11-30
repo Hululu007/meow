@@ -38,6 +38,13 @@ export interface ChatMsg {
    * 模型只负责提出"这部可以缓存，共 12 集"，真正开始必须用户点一下。
    */
   cachePlan?: CachePlan
+  /**
+   * 待用户确认的界面动作（confirm 级）。
+   *
+   * 模型调 meow_act 时只能拿到 needsConfirm；真正的执行由这里的按钮触发，
+   * 复用 ActionRegistry 的 approved 通道。
+   */
+  actConfirm?: { id: string; title: string; args?: Record<string, unknown> }
 }
 
 /** 对话记录（浮层与独立页共享同一份） */
@@ -46,6 +53,9 @@ export const aiMsgs = ref<ChatMsg[]>([])
 export const aiCacheBusy = ref<number | null>(null)
 /** 缓存提交结果提示（按消息 id） */
 export const aiCacheDone = ref<Record<number, string>>({})
+/** 动作确认的忙碌/结果（按消息 id），与缓存卡同一套交互 */
+export const aiActBusy = ref<number | null>(null)
+export const aiActDone = ref<Record<number, string>>({})
 
 let seq = 0
 

@@ -185,6 +185,39 @@ const SUMMARY: Record<string, (data: unknown) => unknown> = {
   meow_logs: (d) => summarizeLogs(d as LogsLike),
   meow_sources: (d) => summarizeSources(d as SourcesLike),
   meow_diagnose: (d) => summarizeDiagnosis(d as DiagnosisLike),
+  // 链路/体检/动作的结果本身就可能超 2KB，必须压成"结论 + 失败段 + 证据"
+  meow_trace: (d) => {
+    const o = d as { trace?: any; items?: any[]; source?: string }
+    if (o?.trace) {
+      const t = o.trace
+      return {
+        source: o.source,
+        traceId: t.traceId,
+        scene: t.scene,
+        ok: t.ok,
+        code: t.code,
+        fails: (t.fails || t.spans || []).filter((s: any) => !s.ok).slice(0, 6),
+      }
+    }
+    return (o?.items || []).slice(0, 8).map((t: any) => ({
+      traceId: t.traceId,
+      scene: t.scene,
+      ok: t.ok,
+      code: t.code,
+      at: t.startedAt,
+      fails: (t.fails || []).slice(0, 3).map((s: any) => `${s.stage}${s.code ? ':' + s.code : ''}`),
+    }))
+  },
+  meow_doctor: (d) => {
+    const o = d as { checks?: any[] }
+    const list = o?.checks || []
+    return {
+      total: list.length,
+      bad: list.filter((c) => !c.ok).map((c) => `${c.title}: ${c.detail}`),
+      ok: list.filter((c) => c.ok).map((c) => c.title),
+    }
+  },
+  meow_act: (d) => d,
 }
 
 export function summarizeForModel(tool: string, result: unknown): string {

@@ -197,6 +197,59 @@ public class ApiServer {
         } catch (Throwable t) {
             System.err.println("[log] 初始化落盘失败：" + t);
         }
+        /*
+         * 链路落盘：data/logs/trace-YYYYMMDD.ndjson（5MB 轮转，保留 7 天）。
+         * 同样必须在参数解析之后，否则文件落到 cwd。
+         */
+        try {
+            core.TraceStore.attachFile(core.DataPaths.root().toFile());
+        } catch (Throwable t) {
+            System.err.println("[trace] 初始化落盘失败：" + t);
+        }
+        /*
+         * 诊断包里的健康快照：由主类注入，routes 不反向依赖 ApiServer。
+         * 用 lambda 捕获静态方法，取的是**打包当时的实时值**。
+         */
+        try {
+            routes.TraceRoutes.setContextProvider(() -> {
+                JSONObject o = new JSONObject();
+                try {
+                    JSONObject h = new JSONObject(healthJson());
+                    o.put("version", h.optString("version", ""));
+                    o.put("health", h);
+                    o.put("healthState", new JSONObject(healthStateJson()));
+                    o.put("sites", SITES.size());
+                    o.put("ext", EXT.size());
+                    /*
+                     * 源 key 清单（不含 api URL）：URL 里常带 token/账号，
+                     * 诊断包要能发给别人看，所以只留"装了哪些源"。
+                     */
+                    JSONArray keys = new JSONArray();
+                    java.util.List<String> sorted = new java.util.ArrayList<>(SITES.keySet());
+                    java.util.Collections.sort(sorted);
+                    for (String k : sorted) keys.put(k);
+                    o.put("siteKeys", keys);
+                    /*
+                     * policy 脱敏：按 key 名抹掉密钥类字段（authToken / apiKey /
+                     * password / cookie…）。llmRelay 本身不存 key，但自建实例
+                     * 可能往里写过别的字段。
+                     */
+                    JSONObject pol = new JSONObject(loadPolicy().toString());
+                    java.util.Iterator<String> it = pol.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        if (k.matches("(?i).*(token|apikey|api_key|secret|password|passwd|cookie|authorization).*")) {
+                            pol.put(k, "***");
+                        }
+                    }
+                    o.put("policy", pol);
+                    o.put("runtime", new JSONObject(runtimeStatusJson()));
+                } catch (Throwable ignored) {
+                }
+                return o;
+            });
+        } catch (Throwable ignored) {
+        }
         // 类加载期不能读 policy.json（那时 --data-dir 还没解析），在这里补读。
         SearchCache.reloadTtl();
         // 基线必须在 loadMultiInstances 之前拍：它会把多实例塞进 SITES，
@@ -1543,7 +1596,37 @@ public class ApiServer {
         handle(ex);
     }
 
+    /**
+     * 请求入口：包一层请求级链路（rid/状态码/耗时）。
+     *
+     * <p>为什么用包装而不是在每个 return 前记录：{@code handleInner} 里有几十处
+     * 提前 return，漏一处就丢一条现场；wrapper 的 finally 天然覆盖全部路径。
+     *
+     * <p>status 由 {@code sendText/sendBytes/sendError} 回填（{@code HttpExchange}
+     * 没有 getResponseCode，只能在写响应的地方记）。正常路径默认 200。
+     */
     private static void handle(HttpExchange ex) throws IOException {
+        long traceT0 = System.currentTimeMillis();
+        String tracePath = ex.getRequestURI().getPath();
+        String traceMethod = ex.getRequestMethod();
+        String traceId = "";
+        String traceScene = "";
+        String traceGoal = "";
+        try {
+            traceId = ex.getRequestHeaders().getFirst(core.Trace.HEADER);
+            traceScene = ex.getRequestHeaders().getFirst("X-Meow-Scene");
+            traceGoal = ex.getRequestHeaders().getFirst("X-Meow-Goal");
+        } catch (Throwable ignored) {
+        }
+        core.Trace.begin(traceId, traceScene, traceGoal, tracePath);
+        try {
+            handleInner(ex);
+        } finally {
+            core.Trace.finish(traceT0, traceMethod, tracePath);
+        }
+    }
+
+    private static void handleInner(HttpExchange ex) throws IOException {
         Headers h = ex.getResponseHeaders();
         // CORS 收紧（docs/25 S3）。默认白名单只放三类来源：
         //   1) 同源/无 Origin（curl、TV、同源页面）——不需要 CORS 头；
@@ -1561,7 +1644,7 @@ public class ApiServer {
         // DELETE 必须在这里列出来：浏览器对 DELETE 一定先发预检，不在列表里
         // 收藏删除会被 CORS 挡在预检阶段（请求根本到不了后端）。
         h.add("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS");
-        h.add("Access-Control-Allow-Headers", "Content-Type,Range,X-Meow-Token");
+        h.add("Access-Control-Allow-Headers", "Content-Type,Range,X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal");
         h.add("Access-Control-Expose-Headers",
                 "Content-Length,Content-Range,Accept-Ranges,"
                         + "X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty,"
@@ -1630,6 +1713,19 @@ public class ApiServer {
             ex.getResponseBody().write(ok);
             ex.close();
             return;
+        }
+        /*
+         * 链路 / 指标 / 诊断包：必须排在站点分派之前。
+         * 不在这里写死的话 `/api/trace` 会被 `/api/{site}/{action}` 当成
+         * 站点名去加载类，回 404 或"该源在当前构建不可用"（AGENTS §4.3）。
+         */
+        if (path.equals("/api/trace") || path.equals("/api/trace/ingest")
+                || path.equals("/api/metrics") || path.equals("/api/diagnostics/bundle")) {
+            routes.TraceRoutes.handle(ex);
+            return;
+        }
+        if (!core.Trace.currentTraceId().isEmpty()) {
+            h.add("X-Meow-Trace", core.Trace.currentTraceId());
         }
         // 访问日志：TV/PC 排查"配了地址但没反应"时，先看这里有没有请求进来。
         // 只打路径不打 query（弹幕/代理的 query 里有长 URL，会淹没日志）。
@@ -1975,11 +2071,21 @@ public class ApiServer {
                 return;
             }
             if ("/api/proxy/danmaku/search".equals(path)) {
-                handleDanmakuSearch(ex);
+                { long dmT0 = System.currentTimeMillis();
+                try { handleDanmakuSearch(ex); } finally {
+                    int st = core.Trace.status();
+                    core.Trace.count("danmaku.search", st < 400,
+                            System.currentTimeMillis() - dmT0, st >= 400 ? "HTTP_" + st : null);
+                } }
                 return;
             }
             if ("/api/proxy/danmaku/list".equals(path)) {
-                handleDanmakuList(ex);
+                { long dmT0 = System.currentTimeMillis();
+                try { handleDanmakuList(ex); } finally {
+                    int st = core.Trace.status();
+                    core.Trace.count("danmaku.fetch", st < 400,
+                            System.currentTimeMillis() - dmT0, st >= 400 ? "HTTP_" + st : null);
+                } }
                 return;
             }
             if ("/api/proxy/danmaku/xml".equals(path)) {
@@ -1994,7 +2100,12 @@ public class ApiServer {
              * 站点分派当成 site=proxy 去调类（见 §4.3 的路由顺序纪律）。
              */
             if ("/api/proxy/danmaku/prefetch".equals(path)) {
-                handleDanmakuPrefetch(ex);
+                { long dmT0 = System.currentTimeMillis();
+                try { handleDanmakuPrefetch(ex); } finally {
+                    int st = core.Trace.status();
+                    core.Trace.count("danmaku.fetch", st < 400,
+                            System.currentTimeMillis() - dmT0, st >= 400 ? "HTTP_" + st : null);
+                } }
                 return;
             }
             if ("/api/proxy/danmaku".equals(path)) {
@@ -2025,15 +2136,28 @@ public class ApiServer {
                             "application/json; charset=utf-8");
                     return;
                 }
+                long streamT0 = System.currentTimeMillis();
                 try {
                     handleStream(ex);
                 } finally {
                     STREAM_SLOTS.release();
+                    int st = core.Trace.status();
+                    core.Trace.count("stream.proxy", st < 400,
+                            System.currentTimeMillis() - streamT0,
+                            st >= 400 ? "HTTP_" + st : null);
                 }
                 return;
             }
             if ("/api/proxy/image".equals(path)) {
-                handleImage(ex);
+                long imageT0 = System.currentTimeMillis();
+                try {
+                    handleImage(ex);
+                } finally {
+                    int st = core.Trace.status();
+                    core.Trace.count("poster.fetch", st < 400,
+                            System.currentTimeMillis() - imageT0,
+                            st >= 400 ? "HTTP_" + st : null);
+                }
                 return;
             }
             if ("/api/webdav".equals(path)) {
@@ -6432,6 +6556,8 @@ public class ApiServer {
         /** rank 模式下被标记降级的条数（filter 模式恒为 0）。 */
         volatile int noiseDowngraded;
         volatile String error;
+        /** 发起这次搜索的客户端链路 id（可能为空：没有业务动作时） */
+        final String traceId;
         /**
          * 用户点了「停止搜索」。
          *
@@ -6440,9 +6566,10 @@ public class ApiServer {
          */
         volatile boolean cancelled;
 
-        SearchTask(String id, String wd) {
+        SearchTask(String id, String wd, String traceId) {
             this.id = id;
             this.wd = wd;
+            this.traceId = traceId == null ? "" : traceId;
         }
     }
 
@@ -6609,7 +6736,7 @@ public class ApiServer {
             wd = new JSONObject(body).optString("wd", "");
         } catch (Throwable ignored) {
         }
-        final SearchTask task = new SearchTask(id, wd);
+        final SearchTask task = new SearchTask(id, wd, core.Trace.currentTraceId());
         SEARCH_TASKS.put(id, task);
         final String payload = body;
         /*
@@ -7207,11 +7334,20 @@ public class ApiServer {
                                  * 缓存了会在 3 分钟内让该源看起来一直"没结果"）。
                                  */
                                 if (!got.isEmpty()) SEARCH_CACHE.put(s, wd, "1", got);
+                                if (task != null && !task.traceId.isEmpty()) {
+                                    long cost = System.currentTimeMillis() - t0;
+                                    core.TraceStore.addSpanTo(task.traceId, "search.site", s,
+                                            true, null, t0 - task.startedAt, cost);
+                                }
                                 return got;
                             } catch (java.util.concurrent.TimeoutException te) {
                                 // 放弃等待并尽量取消；取消不掉由 effThreads+8 的缓冲位兜住。
                                 // 记一次超时：连续 2 次下一轮就不再提交这个源。
                                 inner.cancel(true);
+                                if (task != null && !task.traceId.isEmpty()) {
+                                    core.TraceStore.addSpanTo(task.traceId, "search.site", s,
+                                            false, "SEARCH_TIMEOUT", t0 - task.startedAt, siteBudget);
+                                }
                                 // 把"已经等了多久"交给健康记录：慢源靠它拿到第二轮预算
                                 routes.HealthRoutes.recordTimeout(s, true, siteBudget);
                                 return "";
@@ -7219,6 +7355,11 @@ public class ApiServer {
                                 inner.cancel(true);
                                 // 非超时的异常不算"慢源"：清零计时器，让源站恢复时能回来
                                 routes.HealthRoutes.recordTimeout(s, false);
+                                if (task != null && !task.traceId.isEmpty()) {
+                                    core.TraceStore.addSpanTo(task.traceId, "search.site", s,
+                                            false, "SEARCH_THROW",
+                                            t0 - task.startedAt, System.currentTimeMillis() - t0);
+                                }
                                 return "";
                             }
                         } catch (Throwable t) {
@@ -17696,6 +17837,7 @@ public class ApiServer {
     }
 
     private static void sendText(HttpExchange ex, int code, String body, String type) throws IOException {
+        core.Trace.noteStatus(code);
         byte[] data = body.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", type);
         /*

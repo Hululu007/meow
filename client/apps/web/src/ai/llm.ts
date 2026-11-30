@@ -119,9 +119,12 @@ export interface ChatMessage {
  */
 export async function chat(
   messages: ChatMessage[],
-  opts: { stream?: false } = {},
+  opts: { stream?: boolean; onDelta?: (t: string) => void } = {},
 ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  const r = await callModel(messages, {})
+  const r = await callModel(messages, {
+    stream: opts.stream,
+    onDelta: opts.onDelta,
+  })
   return r.ok ? { ok: true, text: r.text } : { ok: false, error: r.error }
 }
 
@@ -139,12 +142,14 @@ export async function chat(
 export async function chatWithTools(
   messages: ChatMessage[],
   tools: unknown[],
-  opts: { timeoutMs?: number; minTokens?: number } = {},
+  opts: { timeoutMs?: number; minTokens?: number; stream?: boolean; onDelta?: (t: string) => void } = {},
 ): Promise<{ text: string; toolCalls: any[] }> {
   const r = await callModel(messages, {
     tools,
     timeoutMs: opts.timeoutMs,
     minTokens: opts.minTokens,
+    stream: opts.stream,
+    onDelta: opts.onDelta,
   })
   if (!r.ok) throw new Error(r.error)
   return { text: r.text, toolCalls: r.toolCalls }
@@ -169,7 +174,13 @@ interface CallResult {
  */
 async function callModel(
   messages: ChatMessage[],
-  extra: { tools?: unknown[]; timeoutMs?: number; minTokens?: number },
+  extra: {
+    tools?: unknown[]
+    timeoutMs?: number
+    minTokens?: number
+    stream?: boolean
+    onDelta?: (t: string) => void
+  },
 ): Promise<CallResult> {
   const cfg = llmConfig()
   if (!cfg.enabled) return { ok: false, text: '', toolCalls: [], error: '模型未启用' }
@@ -191,7 +202,8 @@ async function callModel(
       // 推理模型要给足预算，否则全烧在思维链上、正文为空（见 effectiveMaxTokens）
       max_tokens: maxTokens,
       temperature: 0.2,
-      stream: false,
+      // 流式只对"最终回答"有意义；工具轮的 content 通常为空，多一层解析也无害
+      stream: extra.stream === true,
     }
     if (extra.tools?.length) {
       body.tools = extra.tools
@@ -209,7 +221,7 @@ async function callModel(
     //   判断"没这个 command"而不是所有错误都回退：真正的业务错误（401/限流）
     //   回退也没用，还会让排查变模糊。
     const w = window as unknown as Record<string, any>
-    if (isDesktop() && w.__TAURI__?.invoke) {
+    if (!extra.stream && isDesktop() && w.__TAURI__?.invoke) {
       try {
         const r = await Promise.race([
           w.__TAURI__.invoke('llm_chat', { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, body }),
@@ -228,7 +240,10 @@ async function callModel(
     try {
       const r = await fetch(`${apiBase()}/api/llm/relay`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(extra.stream ? { Accept: 'text/event-stream' } : {}),
+        },
         body: JSON.stringify({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, body }),
         signal: AbortSignal.timeout(budgetMs),
       })
@@ -270,6 +285,7 @@ async function callModel(
             : `中转 HTTP ${r.status}${bodyErr ? `：${bodyErr}` : ''}`
         return { ok: false, text: '', toolCalls: [], error: hint }
       }
+      if (extra.stream && r.ok) return parseStream(r, extra.onDelta)
       return parseReply(await r.json())
     } catch (e) {
       return { ok: false, text: '', toolCalls: [], error: errText(e) }
@@ -296,6 +312,77 @@ async function callModel(
     if (bigger > baseTokens) return attempt(bigger)
   }
   return first
+}
+
+/**
+ * 解析 SSE 流（OpenAI 兼容）。
+ *
+ * 增量只回调正文；tool_calls 按 index 拼接 fragments（name/arguments 都是分片）。
+ * 流的结束以 [DONE] 或连接关闭为准；finish_reason 取最后一个 chunk 的值。
+ */
+async function parseStream(
+  res: Response,
+  onDelta?: (t: string) => void,
+): Promise<CallResult> {
+  const reader = res.body?.getReader()
+  if (!reader) return { ok: false, text: '', toolCalls: [], error: '流式响应不可读' }
+  const dec = new TextDecoder()
+  let buf = ''
+  let text = ''
+  let finish = ''
+  const tools: Record<number, { id: string; name: string; args: string }> = {}
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let idx = buf.indexOf('\n')
+      while (idx >= 0) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (line.startsWith('data:')) {
+          const data = line.slice(5).trim()
+          if (data && data !== '[DONE]') {
+            try {
+              const j = JSON.parse(data)
+              const ch = j?.choices?.[0]
+              const d = ch?.delta || {}
+              if (typeof d.content === 'string' && d.content) {
+                text += d.content
+                onDelta?.(d.content)
+              }
+              if (Array.isArray(d.tool_calls)) {
+                for (const tc of d.tool_calls) {
+                  const i = typeof tc.index === 'number' ? tc.index : 0
+                  const cur = tools[i] || (tools[i] = { id: '', name: '', args: '' })
+                  if (tc.id) cur.id = tc.id
+                  if (tc.function?.name) cur.name += tc.function.name
+                  if (tc.function?.arguments) cur.args += tc.function.arguments
+                }
+              }
+              if (ch?.finish_reason) finish = String(ch.finish_reason)
+            } catch {
+              /* 单个坏 chunk 不终止整条流 */
+            }
+          }
+        }
+        idx = buf.indexOf('\n')
+      }
+    }
+  } catch (e) {
+    if (!text) return { ok: false, text: '', toolCalls: [], error: errText(e) }
+  }
+  const toolCalls = Object.values(tools)
+    .filter((t) => t.name)
+    .map((t) => ({
+      id: t.id || `call_${Math.random().toString(36).slice(2, 10)}`,
+      type: 'function',
+      function: { name: t.name, arguments: t.args || '{}' },
+    }))
+  if (!text && !toolCalls.length) {
+    return { ok: false, text: '', toolCalls: [], error: '模型返回空内容', reason: 'empty', finishReason: finish }
+  }
+  return { ok: true, text: text.trim(), toolCalls, error: '', reason: 'ok', finishReason: finish }
 }
 
 /** 解析 OpenAI 兼容响应：正文 + tool_calls */
@@ -420,15 +507,74 @@ export function buildUserMessage(d: Diagnosis, question?: string): string {
  * ★ 失败时返回 null 而**不是抛错**：explanation 为空只表示少了一句解释，
  *   诊断结论（规则层）照常展示。用户不该看到"你没配模型所以只有半套功能"。
  */
+const EXPLAIN_CACHE_KEY = 'meow.llm.explain.v1'
+const EXPLAIN_TTL_MS = 7 * 24 * 3600 * 1000
+const EXPLAIN_MAX = 50
+
+/**
+ * 解释缓存的 key：**只由 cause + 证据种类组成**，不含片名/URL/源名。
+ *
+ * 同一类故障（例如"分片 403"）的解释可以复用；带上片名就会命中率极低，
+ * 还会把用户在看什么写进 localStorage 的缓存键里。
+ */
+function explainKey(d: Diagnosis): string {
+  const c = d.cause
+    ? `${d.cause.code}|${d.cause.severity}|${d.cause.confidence}`
+    : 'none'
+  const kinds = Array.from(new Set((d.evidence || []).map((e) => e.kind))).sort().join(',')
+  return `${c}|${kinds}`
+}
+
+function readExplain(key: string): string | null {
+  try {
+    const raw = localStorage.getItem(EXPLAIN_CACHE_KEY)
+    if (!raw) return null
+    const list = JSON.parse(raw) as Array<{ k: string; t: number; x: string }>
+    if (!Array.isArray(list)) return null
+    const hit = list.find((e) => e && e.k === key && Date.now() - e.t < EXPLAIN_TTL_MS)
+    return hit && typeof hit.x === 'string' && hit.x ? hit.x : null
+  } catch {
+    return null
+  }
+}
+
+function writeExplain(key: string, text: string): void {
+  try {
+    const raw = localStorage.getItem(EXPLAIN_CACHE_KEY)
+    const list = raw ? (JSON.parse(raw) as Array<{ k: string; t: number; x: string }>) : []
+    const kept = (Array.isArray(list) ? list : []).filter(
+      (e) => e && typeof e.k === 'string' && Date.now() - e.t < EXPLAIN_TTL_MS && e.k !== key,
+    )
+    kept.push({ k: key, t: Date.now(), x: text.slice(0, 1200) })
+    // 只留最近 50 条：解释很短，但 localStorage 不是无底洞
+    localStorage.setItem(EXPLAIN_CACHE_KEY, JSON.stringify(kept.slice(-EXPLAIN_MAX)))
+  } catch {
+    /* 缓存失败不影响回答 */
+  }
+}
+
+/**
+ * 诊断解释：先读本地缓存（同 cause+证据种类，7 天），未命中再调模型。
+ *
+ * 为什么值得缓存：同一类失败（换源后仍是 403）用户会连问几次，
+ * 每次 1–3 秒 + token；而解释与"哪部片"无关，缓存命中率很高。
+ * 追问（question 非空）不缓存——那是针对具体上下文的。
+ */
 export async function explainDiagnosis(
   d: Diagnosis,
   question?: string,
 ): Promise<string | null> {
   if (!llmReady()) return null
+  const key = question ? '' : explainKey(d)
+  if (key) {
+    const hit = readExplain(key)
+    if (hit) return hit
+  }
   const r = await chat([
     { role: 'system', content: SYSTEM_PROMPT },
     { role: 'user', content: buildUserMessage(d, question) },
   ])
+  if (r.ok && key) writeExplain(key, r.text)
   return r.ok ? r.text : null
 }
 

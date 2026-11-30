@@ -25,6 +25,7 @@ import {
   type CachePlan,
   type SearchHit,
 } from '@/ai/tools'
+import { activeTrace, sessionState } from '@/trace'
 import {
   COMMANDS,
   completeCommand,
@@ -194,10 +195,13 @@ function onInputKeydown(e: KeyboardEvent) {
  * 提到模块级之后两个界面共享同一份 msgs，视觉上就是同一个会话换了个壳。
  */
 import type { ChatMsg } from '@/stores/aiChat'
+import { runAction } from '@/actions/registry'
 import {
   aiMsgs as msgs,
   aiCacheBusy as cacheBusy,
   aiCacheDone as cacheDone,
+  aiActBusy,
+  aiActDone,
   pushAiMsg,
   patchAiMsg,
   clearAiMsgs,
@@ -260,6 +264,39 @@ async function confirmCache(m: ChatMsg) {
 /** 用户不要了：把卡片收掉即可，什么都没下 */
 function dismissCache(m: ChatMsg) {
   patchMsg(m.id, { cachePlan: undefined })
+}
+
+// ---------------------------------------------------------------- 动作确认
+//
+// confirm 级动作（重置源健康/清搜索缓存）由用户点确认才执行。
+// 执行走 registry 的 approved 通道，审计日志由 registry 统一写（tag=ai）。
+
+async function confirmAct(m: ChatMsg) {
+  const c = m.actConfirm
+  if (!c || aiActBusy.value !== null) return
+  aiActBusy.value = m.id
+  try {
+    const out = await runAction(c.id, c.args || {}, { approved: true })
+    const tail =
+      out.verified === true
+        ? '（已验证生效）'
+        : out.verified === false
+          ? `（执行了但未验证：${out.evidence || '无证据'}）`
+          : ''
+    aiActDone.value = {
+      ...aiActDone.value,
+      [m.id]: out.ok ? `已执行：${out.detail}${tail}` : `执行失败：${out.detail}`,
+    }
+    // 动作已执行，卡片收掉，避免重复点
+    patchMsg(m.id, { actConfirm: undefined })
+  } catch (e) {
+    aiActDone.value = {
+      ...aiActDone.value,
+      [m.id]: e instanceof Error ? e.message : String(e),
+    }
+  } finally {
+    aiActBusy.value = null
+  }
 }
 
 /** 喂给模型的历史：只取成功完成的 AI 回答，失败/规则路径的不算 */
@@ -758,9 +795,27 @@ async function submit() {
 
     // ③ 有模型 → 走多轮编排（自己决定调哪个工具）
     if (llmReady()) {
+      /*
+       * 流式增量：边出边显示（首字从 1–3s 降到网络往返）。
+       * 节流到 100ms：每个 token 都 patch 会让 Vue 重渲染几百次，
+       * TV 上直接把焦点/滚动带跑。最终回答仍会用完整 text 覆盖一次。
+       */
+      let streamed = ''
+      let lastPatchAt = 0
+      const onDelta = (t: string) => {
+        streamed += t
+        const now = Date.now()
+        if (now - lastPatchAt > 100) {
+          lastPatchAt = now
+          patchMsg(aiId, { text: streamed })
+          void scrollToBottom()
+        }
+      }
       const r = await orchestrate(text, {
         onProgress: (t) => (step.value = t),
         history: historyForModel(),
+        context: contextBlock(),
+        onDelta,
       })
       // 工具调用轨迹：让用户看到"查了什么"，也是排查 AI 乱调的凭据。
       // ★ 映射成中文动作（「搜索」而不是 meow_search）：命令列表用的也是这套叫法，
@@ -799,8 +854,28 @@ async function submit() {
         const list = lastSearch.data as SearchHit[]
         if (Array.isArray(list) && list.length) hits.value = list.slice(0, 6)
       }
+      /*
+       * confirm 级动作（重置源健康/清缓存）：模型只能拿到 needsConfirm，
+       * 这里把"待确认"提出来渲染成卡片；用户点按钮才走 approved 通道。
+       */
+      const actCall = r.calls.find(
+        (c) => c.tool === 'meow_act' && (c.data as { needsConfirm?: boolean } | undefined)?.needsConfirm,
+      )
+      const actData = actCall?.data as
+        | { data?: { id?: string; title?: string; args?: Record<string, unknown> } }
+        | undefined
+      const actConfirm =
+        actData?.data?.id
+          ? { id: actData.data.id, title: actData.data.title || actData.data.id, args: actData.data.args }
+          : undefined
       if (r.answer) {
-        patchMsg(aiId, { text: r.answer, hits: hits.value, trace: trace.value, cachePlan: plan })
+        patchMsg(aiId, {
+          text: r.answer,
+          hits: hits.value,
+          trace: trace.value,
+          cachePlan: plan,
+          actConfirm,
+        })
       } else {
         // 编排没给出结论时，别让面板空着。
         // ★ 三种 stopReason 必须分开说：原来只判 timeout，max_rounds 落进同一句
@@ -816,7 +891,14 @@ async function submit() {
               : r.stopReason === 'max_rounds'
                 ? `试了 ${MAX_ROUNDS} 轮还没搞定${why}。可以换个说法，或看「运行日志」页。`
                 : ''
-        patchMsg(aiId, { text: '', hits: hits.value, trace: trace.value, error: err, cachePlan: plan })
+        patchMsg(aiId, {
+          text: '',
+          hits: hits.value,
+          trace: trace.value,
+          error: err,
+          cachePlan: plan,
+          actConfirm,
+        })
       }
       await scrollToBottom()
       return
@@ -931,6 +1013,28 @@ function go(to: string) {
   // 浮层模式下跳走要收起，否则回来还压着半个屏幕；
   // 独立页模式下 hide() 本身是空操作，不会把页面关掉。
   hide()
+}
+
+/**
+ * 结构化上下文：当前路由 + 正在播的片/集 + 会话最近动作/失败。
+ *
+ * 不能把整页 DOM 或原始日志塞进去：又贵又容易把站点字符串当指令。
+ * 这里只给"身份与最近事实"，细节让模型自己调 meow_trace / meow_logs。
+ */
+function contextBlock(): string {
+  try {
+    const s = sessionState()
+    const t = activeTrace()
+    return JSON.stringify({
+      route: route.fullPath,
+      page: String(route.name || ''),
+      playing: t && t.scene === 'play' ? t.subject : undefined,
+      recentActions: s.actions.slice(-3),
+      lastFails: s.lastFails.slice(0, 2),
+    })
+  } catch {
+    return ''
+  }
 }
 
 onMounted(() => {
@@ -1129,6 +1233,25 @@ onBeforeUnmount(() => {
                 模型只提议（不下载），用户点「开始下载」才真的入队——
                 下载要花流量和磁盘，这个决定不能由模型替用户做。
               -->
+              <div
+                v-if="m.actConfirm"
+                class="rounded-lg border border-warn/30 bg-warn/5 px-2.5 py-2"
+              >
+                <div class="text-[12px] text-ink">需要确认：{{ m.actConfirm.title }}</div>
+                <div class="mt-0.5 text-[11px] text-ink-3">
+                  这个操作会改动配置/数据，AI 不能替你点。
+                </div>
+                <button
+                  class="mt-2 rounded bg-warn/20 px-2.5 py-1 text-[11px] text-warn transition hover:bg-warn/30 disabled:opacity-50"
+                  :disabled="aiActBusy === m.id"
+                  @click="confirmAct(m)"
+                >
+                  {{ aiActBusy === m.id ? '执行中…' : '确认执行' }}
+                </button>
+              </div>
+              <p v-if="aiActDone[m.id]" class="text-[11px] leading-relaxed text-ink-3">
+                {{ aiActDone[m.id] }}
+              </p>
               <div
                 v-if="m.cachePlan"
                 class="rounded-lg border border-accent/30 bg-accent/5 px-2.5 py-2"

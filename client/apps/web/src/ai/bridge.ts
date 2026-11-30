@@ -79,6 +79,35 @@ const TOOL_IMPL = {
   // ★ meow_cache 只走 list。start/export 是写操作（§4.9 纪律二），
   //   外部 AI 不该能直接触发，必须由用户在界面上确认。
   meow_cache: () => tools.meowCache('list'),
+  // 链路/体检：只读，外部 AI 排查"刚才为什么失败"用
+  meow_trace: (a: Record<string, unknown>) =>
+    tools.meowTrace({
+      traceId: a.traceId ? String(a.traceId) : undefined,
+      scene: a.scene ? String(a.scene) : undefined,
+      stage: a.stage ? String(a.stage) : undefined,
+      failedOnly: String(a.failedOnly || '') === '1',
+      limit: typeof a.limit === 'number' ? a.limit : undefined,
+      detail: a.detail === 'full' ? 'full' : undefined,
+    }),
+  meow_doctor: () => tools.meowDoctor(),
+  /*
+   * meow_act 只暴露可逆动作；confirm 级在 runAction 里就被拦下（返回
+   * needsConfirm），外部客户端拿不到"替用户点确认"的能力。
+   */
+  meow_act: (a: Record<string, unknown>) => {
+    let args: Record<string, unknown> = {}
+    if (typeof a.args === 'string') {
+      try {
+        const v = JSON.parse(a.args)
+        if (v && typeof v === 'object') args = v as Record<string, unknown>
+      } catch {
+        /* 保持空参数，让 runAction 报"缺少参数" */
+      }
+    } else if (a.args && typeof a.args === 'object') {
+      args = a.args as Record<string, unknown>
+    }
+    return tools.meowAct({ action: a.action ? String(a.action) : undefined, args })
+  },
 } as const
 
 /** 给外部 MCP 用的工具名清单（壳按它生成 tools/list，避免两边漂移） */

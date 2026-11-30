@@ -58,6 +58,13 @@ const router = createRouter({
       component: () => import('@/views/FavoritesView.vue'),
     },
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
+    // 诊断中心：链路 / 指标 / 体检 / 诊断包。独立路由而不是日志页的页签，
+    // 因为"看树"和"看行"的浏览方式互斥，TV 上也更好做返回键兜底。
+    {
+      path: '/diagnostics',
+      name: 'diagnostics',
+      component: () => import('@/views/DiagnosticsView.vue'),
+    },
     // AI 助手独立页：浮层在 TV 上只有 ~400px 对话区，方向键滚动太慢。
     // 同一份组件（AiPanel 的 inline 模式），独立路由便于顶栏直达与分享。
     { path: '/ai', name: 'ai', component: () => import('@/views/AiView.vue') },

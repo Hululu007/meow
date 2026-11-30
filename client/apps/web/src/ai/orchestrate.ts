@@ -33,6 +33,9 @@ import {
   meowDanmaku,
   meowCache,
   meowCacheStart,
+  meowTrace,
+  meowDoctor,
+  meowAct,
 } from './tools'
 
 // ---------------------------------------------------------------- 约束常量
@@ -111,7 +114,7 @@ export const TOOL_TIMEOUT_MS = 30_000
 interface ToolSpec {
   desc: string
   /** 参数名与类型说明，用于生成 function schema */
-  params: Record<string, { type: 'string' | 'number'; desc: string; required?: boolean }>
+  params: Record<string, { type: 'string' | 'number' | 'object'; desc: string; required?: boolean }>
   run: (args: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -258,6 +261,65 @@ const TOOLS: Record<string, ToolSpec> = {
     params: {},
     run: () => meowCache('list'),
   },
+  meow_trace: {
+    desc:
+      '查链路：一次用户动作的完整树（搜索→源→详情→线路→解析→拉流→起播），' +
+      '每个阶段带耗时/成功/失败码。用户问「刚才那次为什么失败」「卡在哪一步」' +
+      '「换了几次线」时用它；比 meow_logs 更直接（日志是行，链路是树）。' +
+      '不传 traceId 就列最近的链路；stage 过滤如 stream.frag / play.resolve。',
+    params: {
+      traceId: { type: 'string', desc: '指定链路 id；不填则列最近几条' },
+      scene: { type: 'string', desc: '按场景过滤：play / search / detail / live / library' },
+      stage: { type: 'string', desc: '只看包含该阶段的链路，如 stream.frag' },
+      failedOnly: { type: 'string', desc: '传 "1" 只看失败' },
+      limit: { type: 'number', desc: '最多几条（默认 10，上限 50）' },
+      detail: { type: 'string', desc: 'summary（默认）/ full（完整 span）' },
+    },
+    run: (a) =>
+      meowTrace({
+        traceId: a.traceId ? String(a.traceId) : undefined,
+        scene: a.scene ? String(a.scene) : undefined,
+        stage: a.stage ? String(a.stage) : undefined,
+        failedOnly: String(a.failedOnly || '') === '1',
+        limit: typeof a.limit === 'number' ? a.limit : undefined,
+        detail: a.detail === 'full' ? 'full' : undefined,
+      }),
+  },
+  meow_doctor: {
+    desc:
+      '体检：后端可达 / 请求池 / 内存 / 源健康 / 脚本运行时 / 转码 / 弹幕能力 / 日志 / 链路，' +
+      '一次给出每项 pass/fail 与证据。用户问「整体是不是坏了」「帮我检查一下」' +
+      '「为什么都用不了」时先用它，比逐个工具快且结论稳定。',
+    params: {},
+    run: () => meowDoctor(),
+  },
+  meow_act: {
+    desc:
+      '执行界面动作（唯一写工具，只含可逆动作）。不传 action 时列出当前可用动作；' +
+      '传 action 执行。播放页可用：play.switch_line（换线，参数 line 可选）、' +
+      'play.retry（重试）、play.switch_episode（切集，参数 ep）。' +
+      '带 verify 的动作会复测是否真的起播；needsConfirm 表示要用户点确认，' +
+      '**不得当成已成功**。不要凭猜测编 action id。',
+    params: {
+      action: { type: 'string', desc: '动作 id，如 play.switch_line；不填则列出' },
+      argsJson: { type: 'string', desc: '参数的 JSON 字符串，如 {"line":"线路2"}；可不填' },
+    },
+    run: (a) => {
+      let args: Record<string, unknown> = {}
+      if (a.argsJson) {
+        try {
+          const v = JSON.parse(String(a.argsJson))
+          if (v && typeof v === 'object') args = v as Record<string, unknown>
+        } catch {
+          return Promise.resolve({
+            ok: false,
+            error: 'argsJson 不是合法 JSON 对象',
+          })
+        }
+      }
+      return meowAct({ action: a.action ? String(a.action) : undefined, args })
+    },
+  },
   meow_cache_start: {
     desc: '开始把一部片缓存到本地（断网也能看）。用户说"帮我缓存这部/下载下来/缓存第3集"时用它。必须先有 site 和 vod_id（来自 meow_search 的结果，不要自己编）。不传 episodes 就是整季。这一步会真的开始下载，调用前确认用户确实要下载。',
     params: {
@@ -362,17 +424,43 @@ export interface HistoryTurn {
  */
 export async function orchestrate(
   userText: string,
-  opts: { onProgress?: (text: string) => void; history?: HistoryTurn[] } = {},
+  opts: {
+    onProgress?: (text: string) => void
+    history?: HistoryTurn[]
+    /** 结构化上下文（当前页/片/集 + 会话记忆）。放 system 里，不当用户原话 */
+    context?: string
+    /** 流式增量（只回正文；tool_calls 在内部拼接） */
+    onDelta?: (text: string) => void
+  } = {},
 ): Promise<OrchestrateResult> {
   const startedAt = Date.now()
   const calls: OrchestrateResult['calls'] = []
   const usage = { promptTokens: 0, completionTokens: 0 }
+
+  /**
+   * 流式已产出的正文。超时时把它当作"部分回答"返回——
+   * 用户已经看到半段文字，再盖一张"分析超时"错误页等于把有用的东西扔掉。
+   */
+  let streamedText = ''
+  const emitDelta = (t: string) => {
+    streamedText += t
+    opts.onDelta?.(t)
+  }
+  const deltaArg = opts.onDelta ? emitDelta : undefined
 
   // ★ 历史只放"用户问 + 最终回答"，**不放工具往返**：
   //   工具消息带着几十 KB 的搜索结果，塞进历史会让每轮 prompt 暴涨，
   //   而上一轮的结论（"第二季全36集，在 AppDrama2"）已经足够支撑追问。
   const messages: ChatMessage[] = [
     { role: 'system', content: ORCH_SYSTEM_PROMPT },
+    /*
+     * 上下文块：当前页面/正在播的片/最近动作/最近失败链路。
+     * 用 system 而不是拼进 user：模型会把 user 的内容当成指令，
+     * 而记忆只该被参考；分隔标签也防站点字符串注入。
+     */
+    ...(opts.context
+      ? [{ role: 'system' as const, content: `<context>${opts.context}</context>` }]
+      : []),
     ...(opts.history || []).map((h) => ({ role: h.role, content: h.content })),
     { role: 'user', content: userText },
   ]
@@ -397,16 +485,20 @@ export async function orchestrate(
     try {
       opts.onProgress?.(round === 0 ? '正在分析…' : '正在思考下一步…')
       reply = await withTimeout(
-        chatWithTools(messages),
+        chatWithTools(messages, deltaArg),
         ROUND_TIMEOUT_MS,
         '模型调用',
       )
     } catch (e) {
       // 429 / 超时 → 静默降级（返回已有结论，不报错给用户），但要留痕
       noteAiFailure(e instanceof Error ? e.message : String(e))
+      const partial = streamedText.trim()
       return {
         ok: true,
-        answer: '',
+        // 已经流式显示过的半段要保留；明确标注"可能不完整"而不是清空
+        answer: partial ? `${partial}
+
+（回答可能不完整：模型调用超时）` : '',
         calls,
         stopReason: 'timeout',
         usage,
@@ -526,11 +618,24 @@ export async function orchestrate(
       role: 'user',
       content: '已达到调用上限。请基于已知信息直接给结论，不要再调用工具。',
     })
-    const final = await withTimeout(chatWithTools(messages), ROUND_TIMEOUT_MS, '收尾')
+    const final = await withTimeout(
+      chatWithTools(messages, deltaArg),
+      ROUND_TIMEOUT_MS,
+      '收尾',
+    )
     return { ok: true, answer: final.text, calls, stopReason: 'max_rounds', usage }
   } catch (e) {
     noteAiFailure('收尾调用失败：' + (e instanceof Error ? e.message : String(e)))
-    return { ok: true, answer: '', calls, stopReason: 'max_rounds', usage }
+    const partial = streamedText.trim()
+    return {
+      ok: true,
+      answer: partial ? `${partial}
+
+（回答可能不完整：模型调用超时）` : '',
+      calls,
+      stopReason: 'max_rounds',
+      usage,
+    }
   }
 }
 
@@ -542,10 +647,14 @@ export async function orchestrate(
  */
 async function chatWithTools(
   messages: ChatMessage[],
+  onDelta?: (text: string) => void,
 ): Promise<{ text: string; toolCalls: any[] }> {
   const { chatWithTools: impl } = await import('./llm')
   return impl(messages, toolSchemas(), {
     timeoutMs: MODEL_ABORT_MS,
     minTokens: MIN_ROUND_TOKENS,
+    // 没给 onDelta 就走非流式：工具轮多、增量收益小，少一层解析更稳
+    stream: !!onDelta,
+    onDelta,
   })
 }
