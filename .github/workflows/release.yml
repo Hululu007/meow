@@ -514,36 +514,38 @@ jobs:
           if [ -z "${PREV:-}" ]; then echo "::warning::找不到上一版正式 Release，跳过继承"; exit 0; fi
           echo "继承源：$PREV"
           prefix_of() {
-            # 新名（1.3.9+ MeowTV_0X_...）与旧名（<=1.3.8）映射成同一个继承前缀，
+            # 新名（MeowTV_0X_...）与旧名（Meow_0X_ / <=1.3.8 原名）映射成同一个继承前缀，
             # 避免升级那一版把插件重复继承一遍。
-            case "$1" in
+            n="$1"
+            case "$n" in Meow_0*) n="MeowTV_${n#Meow_}" ;; esac
+            case "$n" in
               # 新名：去末尾 _<版本>.<ext>
               MeowTV_0[1-5]_*.zip|MeowTV_02_tv_*.apk)
                 echo "$(printf '%s' "$1" | sed -E 's/_[0-9]+(\.[0-9]+){1,3}\.(zip|apk)$//')" ;;
               # 旧名 mac 插件（含 1.3.8 的别名）
               *-darwin-arm64.zip)
-                b=$(printf '%s' "$1" | sed -E 's/[-_][0-9][0-9.]*-darwin-arm64\.zip$//; s/^05-macos-//; s/^arm64-//')
+                b=$(printf '%s' "$n" | sed -E 's/[-_][0-9][0-9.]*-darwin-arm64\.zip$//; s/^05-macos-//; s/^arm64-//')
                 echo "MeowTV_05_macos_arm64_$(printf '%s' "$b" | tr '-' '_')" ;;
               *-darwin-x64.zip)
-                b=$(printf '%s' "$1" | sed -E 's/[-_][0-9][0-9.]*-darwin-x64\.zip$//; s/^05-macos-//; s/^x64-//')
+                b=$(printf '%s' "$n" | sed -E 's/[-_][0-9][0-9.]*-darwin-x64\.zip$//; s/^05-macos-//; s/^x64-//')
                 echo "MeowTV_05_macos_x64_$(printf '%s' "$b" | tr '-' '_')" ;;
               # 旧名 PC 插件（原名前缀 或 1.3.8 的 04-win- 别名）
               0[1-5]-win-*.zip)
-                b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.zip$//; s/^04-win-//')
+                b=$(printf '%s' "$n" | sed -E 's/-[0-9][0-9.]*\.zip$//; s/^04-win-//')
                 echo "MeowTV_04_win_$(printf '%s' "$b" | tr '-' '_')" ;;
               0[1-5]-macos-*.zip)
-                b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.zip$//')
+                b=$(printf '%s' "$n" | sed -E 's/-[0-9][0-9.]*\.zip$//')
                 arch=$(printf '%s' "$b" | sed -E 's/^05-macos-(arm64|x64)-.*$/\1/')
                 id=$(printf '%s' "$b" | sed -E 's/^05-macos-(arm64|x64)-//')
                 echo "MeowTV_05_macos_${arch}_$(printf '%s' "$id" | tr '-' '_')" ;;
               apiserver-*|drpy-*|danmu-api-*|node-*|ffmpeg-*|pyrt-*)
-                b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.zip$//')
+                b=$(printf '%s' "$n" | sed -E 's/-[0-9][0-9.]*\.zip$//')
                 echo "MeowTV_04_win_$(printf '%s' "$b" | tr '-' '_')" ;;
               [0-9][0-9]-tv-*.apk)
-                b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.apk$//; s/^02-tv-//')
+                b=$(printf '%s' "$n" | sed -E 's/-[0-9][0-9.]*\.apk$//; s/^02-tv-//')
                 echo "MeowTV_02_tv_$(printf '%s' "$b" | tr '-' '_')" ;;
               tv-node-*|tv-python-*)
-                b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.apk$//')
+                b=$(printf '%s' "$n" | sed -E 's/-[0-9][0-9.]*\.apk$//')
                 echo "MeowTV_02_$(printf '%s' "$b" | tr '-' '_')" ;;
               *) echo "" ;;
             esac

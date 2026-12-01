@@ -209,7 +209,11 @@ jobs:
           shopt -s nullglob
           for f in "$OUT"/*.zip; do
             b=$(basename "$f")
-            case "$b" in Meow_*) continue ;; esac
+            case "$b" in
+              MeowTV_*) continue ;;
+              # 缓存里可能是上一版的 Meow_04_win_*（没有 TV），归一成 MeowTV_
+              Meow_04_win_*) mv "$f" "$OUT/MeowTV_${b#Meow_}"; continue ;;
+            esac
             # <id>-<ver>.zip → MeowTV_04_win_<id 下划线>_<ver>.zip
             ver="${b##*-}"; ver="${ver%.zip}"
             id="${b%-*}"
