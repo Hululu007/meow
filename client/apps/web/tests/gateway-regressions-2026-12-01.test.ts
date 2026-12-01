@@ -191,6 +191,11 @@ describe('网关探活不能在主线程做网络 IO', () => {
     expect(main).toContain('"meow-gw-stable"')
   })
 
+  it('冷启动期间看护不抢启动权（避免开机就报 keeper restart #1）', () => {
+    expect(main).toContain('boolean booting = isLocalStartInFlight();')
+    expect(main).toContain('!up && !booting')
+  })
+
   it('桥线程/服务线程用准确探活', () => {
     expect(bridge).toContain('return GatewayServer.isRunningNow();')
     expect(bridge.match(/GatewayServer\.isRunningNow\(\)/g)?.length).toBeGreaterThanOrEqual(3)

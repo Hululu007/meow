@@ -1166,7 +1166,15 @@ public class MainActivity extends Activity {
                  * → 恒 false → 每 5~20 秒反复 startService、还误报"反复崩溃"。
                  */
                 boolean up = GatewayServer.isRunning();
-                if (want && GatewayServer.isolateMode() && !up) {
+                /*
+                 * 冷启动时 ensureLocalGateway 的启动线程正握着启动权
+                 * （beginLocalStart → startGatewayWatched，最长 12 秒）。
+                 * 看护这时别再插一脚：它会让每次开机都多一条
+                 * "keeper restart #1" 警告和一次重复 startService，
+                 * 诊断时看起来像"网关刚崩过"。
+                 */
+                boolean booting = isLocalStartInFlight();
+                if (want && GatewayServer.isolateMode() && !up && !booting) {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now >= gwNextTryAt) {
                         long delay = gwRetry < GW_RETRY_BACKOFF.length
