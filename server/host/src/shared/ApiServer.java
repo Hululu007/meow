@@ -3590,12 +3590,12 @@ public class ApiServer {
                 recordHealth(site, false, System.currentTimeMillis() - t0, chain);
                 // 导入期已经算出的「未生效原因」优先：加密壳/jar 未装载这类整批原因
                 // 比"缺少类 X"更能指导用户（issue #10：不要把内部类名甩给用户）
-                String known = SITE_UNSUPPORTED.get(site);
+                String known = unsupportedOf(site);
                 String friendly = known != null && !known.isEmpty()
                         ? known : friendlySourceError(unwrap(t));
                 // 运行期失败也要进「未生效」分组（issue #10 第 3 项）：
                 // 类存在但 clinit/构造失败的站，导入期看不出来，只能在这里记住。
-                SITE_UNSUPPORTED.putIfAbsent(site, friendly);
+                if (known == null || known.isEmpty()) markUnsupported(site, friendly);
                 core.LogBuffer.warn("api", site + " 实例化失败：" + describeError(t)
                         + "（缺失类：" + missingClassOf(t) + "）");
                 return new JSONObject().put("code", -1)
@@ -3620,6 +3620,14 @@ public class ApiServer {
             }
             // 带 count：健康分要奖励"能给出结果"的源（见 HealthRoutes.score）
             routes.HealthRoutes.record(site, ok, ok ? null : "empty payload", cost, count);
+            /*
+             * 成功一次就把「未生效原因」摘掉。
+             *
+             * ★ 实测（2026-12-01 .76）：导入瞬间 jar 还没装载，Czsapp 被记了
+             * 「缺少类」；之后 jar 就绪、站点正常返回分类，「未生效」里却还挂着
+             * 它 —— 那是导入时的快照，不是现状。让成功覆盖旧结论，列表才会自愈。
+             */
+            if (ok) SITE_UNSUPPORTED.remove(site);
             /*
              * 但**慢到离谱的空结果**要单独标记。
              *
@@ -17751,6 +17759,27 @@ public class ApiServer {
     }
 
     /**
+     * 「本构建能不能加载这个站」该拿什么当类名：csp_ 站取 api 去掉前缀
+     * （多实例的 {@code #n} 也要去掉），其余站用展示 key。
+     *
+     * <p>★ 实测（2026-12-01 .76 肥猫源）：config.sites.json 里 csp_ 站的 key
+     * 是装饰性中文名（「豆瓣」「潮流」），而 loadMultiInstances() 建运行时表时
+     * key 取 {@code api.substring(4)}（Douban / AppRJ）。两套 key 不一致，
+     * 用展示 key 查 {@code com.github.catvod.spider.豆瓣} 必然 ClassNotFound
+     * —— 41 站里 36 站被误报「未生效」，设置页数字与 /api/sites 互相矛盾。
+     */
+    private static String probeKeyOf(String api, String key) {
+        String a = api == null ? "" : api.trim();
+        if (a.startsWith("csp_")) {
+            String cls = a.substring(4).trim();
+            int h = cls.indexOf('#');
+            if (h > 0) cls = cls.substring(0, h);
+            if (!cls.isEmpty()) return cls;
+        }
+        return key;
+    }
+
+    /**
      * 配置里写了、但本构建加载不了的站点（issue #9 的「未生效」分组）。
      *
      * <p>单独成端点而不是混进 /api/sites 默认输出：TV 端拿 /api/sites 往本地
@@ -17769,8 +17798,11 @@ public class ApiServer {
                 String key = s.optString("key", "").trim();
                 if (key.isEmpty()) key = api;
                 if (key.isEmpty()) continue;
-                String runtime = SITE_UNSUPPORTED.get(key);
-                boolean visible = siteVisible(key);
+                String probe = probeKeyOf(api, key);
+                // 运行期失败按运行时 key 记（见 call 失败分支），展示 key 可能是中文
+                String runtime = unsupportedOf(probe);
+                if (runtime == null || runtime.isEmpty()) runtime = unsupportedOf(key);
+                boolean visible = siteVisible(probe);
                 // 可见但运行期失败过的站也要列出来：它的类能在，只是实例化/初始化失败
                 if (visible && (runtime == null || runtime.isEmpty())) continue;
                 arr.put(new JSONObject()
@@ -17808,9 +17840,34 @@ public class ApiServer {
         return "站点未生效（配置已写入，但本构建没有对应实现）";
     }
 
-    /** key → 未生效原因；rebuildSites 末尾刷新。 */
-    private static final Map<String, String> SITE_UNSUPPORTED =
+    /**
+     * key → {jar 代次, 未生效原因}；rebuildSites 末尾刷新。
+     *
+     * <p>★ 必须带代次：导入钩子把端上 jar 表同步进来后会
+     * {@code Jars.invalidateClassCache()}（代次 +1），但没人重算这张表。
+     * 不带代次时旧结论会赖着不走 —— 实测首次导入肥猫源后 41 个站已被
+     * 判「缺少类」，jar 就绪、站点能搜能播，「未生效」仍挂 39 条。
+     */
+    private static final Map<String, String[]> SITE_UNSUPPORTED =
             new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 读未生效原因；代次已变视为过期并顺手清掉。 */
+    private static String unsupportedOf(String key) {
+        if (key == null || key.isEmpty()) return null;
+        String[] v = SITE_UNSUPPORTED.get(key);
+        if (v == null) return null;
+        if (!String.valueOf(core.Jars.generation()).equals(v[0])) {
+            SITE_UNSUPPORTED.remove(key);
+            return null;
+        }
+        return v[1];
+    }
+
+    /** 记未生效原因（带当前 jar 代次）。 */
+    private static void markUnsupported(String key, String reason) {
+        if (key == null || key.isEmpty() || reason == null || reason.isEmpty()) return;
+        SITE_UNSUPPORTED.put(key, new String[]{String.valueOf(core.Jars.generation()), reason});
+    }
 
     /** jar 装载状态（异常不外抛：预览/导入不该因为状态序列化失败而报错）。 */
     private static JSONArray jarsJsonSafe() {
@@ -17832,8 +17889,11 @@ public class ApiServer {
                 String api = s.optString("api", "").trim();
                 String key = s.optString("key", "").trim();
                 if (key.isEmpty()) key = api;
-                if (key.isEmpty() || siteVisible(key)) continue;
-                SITE_UNSUPPORTED.put(key, unsupportedReasonFor(api));
+                if (key.isEmpty()) continue;
+                // 判类用 api 推导的运行时 key（见 probeKeyOf 注释），不能用中文展示 key
+                String probe = probeKeyOf(api, key);
+                if (siteVisible(probe)) continue;
+                markUnsupported(probe, unsupportedReasonFor(api));
             }
         } catch (Throwable t) {
             core.LogBuffer.warn("sites", "计算未生效站点失败：" + t);

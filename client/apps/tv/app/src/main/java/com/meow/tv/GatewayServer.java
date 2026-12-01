@@ -566,6 +566,15 @@ public final class GatewayServer {
                  * 在非移动区多叠一份类对象（32 位 ART 的 MarkNonMoving 最敏感）。
                  */
                 LocalSpiderHost.clear(appCtx);
+                /*
+                 * 端上 jar 表刚换过 → 作废 host 的类名缓存。
+                 *
+                 * 实测（2026-12-01 .76 肥猫源）：REBUILD 发生在钩子之前，那时
+                 * LocalSites 还是旧的/空的，41 个 csp_ 站全被判「类不存在」并
+                 * 按代次缓存；紧接着钩子把这批 jar 同步进来，但代次没再变，
+                 * 缓存永不刷新 —— 站点能搜能播，「未生效」却一直 39 条。
+                 */
+                core.Jars.invalidateClassCache();
                 // 脚本可能换了内容（同 URL 改了实现），实例必须重建；
                 // 只在导入时失效，跑起来之后不重下（脚本是启动期一次性的成本）。
                 com.meow.tv.js.QuickJsRuntimeServer.invalidate();
