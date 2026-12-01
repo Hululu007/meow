@@ -148,6 +148,7 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
 | 后端插件 | 等 5–10 秒，`curl -s 127.0.0.1:9979/api/health` | `ok:true`，`sites` 非空（数据目录为空时也不应为 0） |
 | web 加载 | 应用窗口 | 首页/搜索/详情/播放页可打开（web 与 PC 同源） |
 | 插件 | 设置 → 运行时 | jre / node / pyrt 状态正常；`.js`/`.py` 源可加载 |
+| 数据目录 | `ls ~/Library/Application\ Support/com.meow.player/` | 有 `data/` 与 `policy.json`（Tauri `{appData}` 解析，与 Windows `%APPDATA%` 对应） |
 | 托盘 | 关闭窗口 | 驻留托盘，菜单可唤回 |
 | 单实例 | 再次双击 .app | 不新开进程，唤到前台 |
 | 文件选择器 | 插件导入本地包 | 弹系统面板，选中生效（TCC 首次授权） |
@@ -190,32 +191,13 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
 
 **建议**：先 A（P1a，验证 arm64 链路），确认稳定后再评估 B（P1b）。
 
-### 2.3 CI 设计（未实施）
+### 2.3 CI 骨架（细节见 §三）
 
-```yaml
-# .github/workflows/_pc_macos.yml（新增，独立链）
-# macos-14 = arm64 runner，macos-13 = x86_64 runner
-jobs:
-  build-macos:
-    strategy:
-      matrix:
-        include:
-          - runner: macos-13   # x86_64
-            target: x86_64-apple-darwin
-          - runner: macos-14   # arm64
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - checkout
-      - setup node 22 + pnpm 11 + rust (target=${{ matrix.target }})
-      - pnpm install --frozen-lockfile
-      - pnpm tauri build --target ${{ matrix.target }} --bundles app,dmg
-      - upload-artifact (dmg)
-```
+矩阵两跑：`macos-13`（x86_64）+ `macos-14`（arm64），各自 `tauri build --target … --bundles app,dmg`，
+产物作为两个 artifact。公开仓库 macOS runner 免费（私有仓按 10× 计费）。
 
-- 公开仓库 macOS runner 免费（仅私有仓按 10× 计费），见既有评估；
-- 两个 artifact 直接发两个 dmg（路线 A）；
-- 若要 universal：在 macos-14 上把 x86_64 产物 `lipo` 合并，再 `hdiutil` 重打 dmg（路线 B）。
+**关键约束**：VM 与 CI 必须跑**同一份 `build-macos.sh` + `verify-macos.sh`**，
+不要为 CI 另写一套命令——这是"本地过、CI 挂"的头号来源。见 §三。
 
 ### 2.4 签名与公证（依赖账号）
 
@@ -229,6 +211,10 @@ jobs:
 未签名/未公证的 dmg 在用户机器上会被 Gatekeeper 拦（右键打开可绕过），
 这是 P0 的已知限制，不是 bug。
 
+> 走 Developer ID 时还需要 `entitlements.plist`（hardened runtime 下按需声明
+> JIT/网络/文件权限）。Tauri 用 `bundle.macOS.entitlements` 指向该文件，P1b 再补；
+> 端内 JVM/Node 若触发 JIT，需评估 `com.apple.security.cs.allow-jit`。
+
 ### 2.5 资产命名与更新清单
 
 - 文件名建议：`Meow-<version>-macos-x64.dmg` / `Meow-<version>-macos-arm64.dmg`（与现有
@@ -239,7 +225,138 @@ jobs:
 
 ---
 
-## 三、风险清单
+## 三、从 VM 到 CI：快速发版通道
+
+目标：**VM 里验证通过的那次构建，就是 CI 会跑的那次**。本地只负责"第一次把坑趟平"，
+之后每次发版只做「bump 版本 → 打 tag → 抽检 artifact」，不再重走调试。
+
+### 3.1 两个共用脚本（P0 就建，后续全部复用）
+
+| 脚本 | 职责 | 谁调 |
+|---|---|---|
+| `client/apps/desktop/build-macos.sh --arch x86_64\|arm64\|universal` | web build → tauri build → 插件组装（jre/node/ffmpeg/pyrt）→ 产出 app/dmg | VM 手动、CI 工作流 |
+| `client/apps/desktop/verify-macos.sh` | 断言 `lipo`、`codesign`、`Info.plist`、dmg 挂载、插件可执行位 | VM 手动、CI 上传前 |
+
+- 为什么不用 `build-gnu.ps1` 扩展：它是 MinGW/MSVC 专用（设 `RUSTUP_TOOLCHAIN`、剔除 Git 的
+  `link.exe`），与 mac 工具链无交集，混在一起会互相污染。
+- 为什么 CI 不直接写 `pnpm tauri build`：插件组装、dmg 重命名、断言都在脚本里，
+  CI 只调脚本，保证两边字节级同流程。
+
+### 3.2 `units.json` 新增构建单元
+
+```json
+"pc_macos": {
+  "script": "client/apps/desktop/build-macos.sh",
+  "args": ["--arch", "x86_64"],
+  "runner": "macos",
+  "why_macos": "Xcode toolchain + dmg bundler；arm64 用 macos-14 原生 runner"
+}
+```
+
+`release.ps1`、`verify.ps1` 与 CI 都按这个文件取入口；`verify.ps1` 会校验
+文件存在、脚本语法、清单覆盖，改完顺手跑它。
+
+### 3.3 工作流接入（共三处改动）
+
+1. **新增** `.github/workflows/_pc_macos.yml`（可复用）：
+
+   ```yaml
+   on: workflow_call
+   jobs:
+     build:
+       strategy:
+         matrix:
+           include:
+             - runner: macos-13
+               target: x86_64-apple-darwin
+               arch: x86_64
+               asset: x64
+             - runner: macos-14
+               target: aarch64-apple-darwin
+               arch: arm64
+               asset: arm64
+       runs-on: ${{ matrix.runner }}
+       steps:
+         - checkout
+         - node 22 + pnpm 11
+         - rustup target add ${{ matrix.target }}
+         - pnpm install --frozen-lockfile
+         - bash client/apps/desktop/build-macos.sh --arch ${{ matrix.arch }}
+         - bash client/apps/desktop/verify-macos.sh
+         - upload-artifact: Meow-<ver>-macos-${{ matrix.asset }}.dmg
+   ```
+
+2. **`release.yml`** 三处：
+   - `on.push.tags` 加 `pc-macos-v[0-9]*`；
+   - `TAG` 匹配分支加 `pc-macos-v[0-9]*) set_out pc_macos true; 其余 false`；
+   - 新增 job 调 `_pc_macos.yml`，发布 job 下载 artifact → 重命名英文资产 → 上传 Release。
+
+3. **`deploy/README.md`** 的 tag 前缀表补一行：`pc-macos-v*`（单链）/ `release-v*`（全量带 mac）。
+
+> 前缀后必须紧跟数字（现有约定）；不要另造 `macos-*` 之类未登记的 tag，不会触发。
+
+> `macos-13` 是 GitHub 上最后的 Intel runner；若上游下线，x86_64 改为在 `macos-14`
+> 上交叉编（Rust/Swift 可交叉，插件二进制本来就按架构下载，不受影响）。
+
+### 3.4 缓存（决定 CI 是 25 分钟还是 8 分钟）
+
+| 缓存 | 做法 | 预估省 |
+|---|---|---|
+| Rust 编译 | `Swatinem/rust-cache`，key 带 `target` + `Cargo.lock` 哈希 | 首次 15–25 min → 3–6 min |
+| pnpm store | `pnpm/action-setup` + `actions/cache`（lockfile key） | 1–2 min |
+| jlink JRE | key = JDK 版本 + jmods 清单哈希 | 30–60 s |
+| node/ffmpeg/pyrt 下载包 | key = 版本号 | 1–3 min |
+
+### 3.5 资产、清单与更新
+
+- **分发文件名用英文**：`Meow-<version>-macos-x64.dmg` / `-arm64.dmg`。
+  app 内部仍是「猫窝.app」（macOS 原生支持中文），但 URL/资产名不要中文，避免编码问题。
+  **dmg 卷名同样用英文**（`tauri.conf.json` 的 `bundle.macOS.dmg` 可配窗口/卷名），
+  中文卷名在命令行挂载与 CI 日志里都要转义。
+- `packages.json` 新增 `meow-pc-macos` 条目，`platform` 写 `darwin-x64` / `darwin-arm64`；
+  沿用 Android ABI 的判据——**缺 platform 不放行**，不要"缺失即兼容"。
+- `client/apps/web/src/api/appUpdate.ts` 的 `platformFor()` 补 darwin 两值；
+  `UpdateDialog.vue` 的 `platformName` 补 `macOS`（顺手修 iOS 被标成 Android 那处）。
+- **资产继承**：mac 是全新产物，首版必须构建；后续沿用"有改动才建"，
+  判据看 `client/apps/desktop/**` 与 `server/build-plugin*` 的 diff。
+
+### 3.6 本地 / CI 对等矩阵
+
+| 步骤 | VM | CI | 说明 |
+|---|---|---|---|
+| web 构建 | ✅ | ✅ | 同一 pnpm 命令 |
+| tauri 构建 | ✅ | ✅ | 同一 `build-macos.sh` |
+| 插件组装 | ✅ | ✅ | 二进制走缓存/下载，脚本一致 |
+| 静态断言 | ✅ | ✅ | 同一 `verify-macos.sh` |
+| 首启/托盘/TCC 人工验证 | ✅ | ❌ | CI 只做无头断言 |
+| 签名 | ad-hoc | Developer ID | 账号就绪后切换 |
+| 发布 | ❌ | ✅ | tag → artifact → Release |
+
+### 3.7 时间与体积账（估）
+
+| 场景 | 耗时 |
+|---|---|
+| VM 首次（无缓存） | 25–40 min（Rust 全量 + jlink + 4 个二进制下载 + dmg） |
+| VM 增量 | 3–8 min |
+| CI 首次 | 20–30 min |
+| CI 缓存后 | 8–15 min |
+| dmg 体积 | 150–300 MB（jre 45 + node 50 + ffmpeg 30 + pyrt 35 + app 40–80） |
+
+### 3.8 发版流程（点单后照做）
+
+1. 分支合入 → `./deploy/scripts/bump-version.ps1 -Version x.y.z`
+   （**已覆盖** `tauri.conf.json` / `Cargo.toml` / `Cargo.lock`，不需要额外改）。
+2. VM 内跑 `build-macos.sh` + `verify-macos.sh`，确认通过。
+3. 打 tag：单链 `pc-macos-v x.y.z`，或全量 `release-v x.y.z`。
+   **tag 必须打在公开 main 历史里的提交上**（本地 `pre-push` 钩子会拒绝不在
+   main 历史里的 tag），所以顺序是「合入 main → bump → 打 tag → push tag」。
+4. CI 出 artifact；抽检：`lipo -info`、`codesign -dv`、`hdiutil attach`。
+5. CI 上传 Release；`sync-packages.ps1` 更新 `packages.json`。
+6. 同步站点 `reference/downloads.md` 的 mac 下载项。
+
+---
+
+## 四、风险清单
 
 | # | 风险 | 影响 | 处置 |
 |---|---|---|---|
@@ -253,7 +370,7 @@ jobs:
 
 ---
 
-## 四、验收标准（P0 完成定义）
+## 五、验收标准（P0 完成定义）
 
 1. VM 内 `pnpm tauri build --target x86_64-apple-darwin --bundles app,dmg` 一次通过；
 2. dmg 能挂载，`.app` 的 `lipo -info` = x86_64，`codesign -dv` 可读；
@@ -266,7 +383,7 @@ jobs:
 
 ---
 
-## 五、实施顺序（编号，等点单）
+## 六、实施顺序（编号，等点单）
 
 | # | 事项 | 预估 |
 |---|---|---|
@@ -275,10 +392,17 @@ jobs:
 | 3 | `plugins.rs` 分隔符/可执行位 + `single_instance` 换官方插件 + `mcp` 降级 | 1–2 天 |
 | 4 | `tauri.conf` 图标 icns + 首版 `--bundles app,dmg` 构建通过 | 0.5 天 |
 | 5 | 安装/首启/插件/托盘/单实例/TCC 全链路验证 + 证据归档 | 1 天 |
-| 6 | （P1a）arm64 依赖备料 + macos-14 构建一次通过 | 1–2 天 |
-| 7 | （P1b）universal 合并 + 签名/公证（需账号） | 2–3 天 + 账号 |
+| 6 | **抽 `build-macos.sh` / `verify-macos.sh` 两个共用脚本**（把 §1 的调试命令固化） | 0.5 天 |
+| 7 | **CI 接入**：`units.json` + `_pc_macos.yml` + `release.yml` 三处 + `pc-macos-v*` 前缀 | 1 天 |
+| 8 | **清单与客户端**：`packages.json` darwin 键 + `appUpdate.ts` / `UpdateDialog` 平台名 | 0.5 天 |
+| 9 | （P1a）arm64 依赖备料 + macos-14 构建一次通过 | 1–2 天 |
+| 10 | （P1b）universal 合并 + 签名/公证（需账号） | 2–3 天 + 账号 |
 
-**总计**：P0 约 4–5 人日；P1a 1–2 人日；P1b 依赖账号。
+**总计**：P0（1–5）约 4–5 人日；CI 快速通道（6–8）约 2 人日，可与 6–8 并行推进；
+P1a 1–2 人日；P1b 依赖账号。
+
+> 顺序理由：6–8 必须在 5 之后（脚本要按真实跑通的命令抽），但不必等 arm64——
+> x86_64 单链先把 CI 跑绿，arm64 只是矩阵加一行、依赖换一套。
 
 ---
 
