@@ -403,6 +403,23 @@ jobs:
           export CARGO_TARGET_CACHE="$HOME/.cache/meow/cargo-target-${{ matrix.platform }}"
           bash client/apps/fnos/build-fpk.sh
 
+      - name: 统一 fpk 产物名（Meow_01_fnos_*）
+        # build-fpk.sh 内部仍输出 meow_<ver>_<platform>.fpk（本地/历史兼容），
+        # CI 侧统一改成 Meow_01_fnos_<platform>_<ver>.fpk 再进 artifact/Release。
+        shell: bash
+        env:
+          OUT: ${{ runner.temp }}/out-${{ matrix.platform }}
+          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          SRC="$OUT/meow_${VERSION}_${PLATFORM}.fpk"
+          DST="$OUT/Meow_01_fnos_${PLATFORM}_${VERSION}.fpk"
+          [ -f "$SRC" ] || { echo "::error::构建产物缺失：$SRC"; ls -la "$OUT"; exit 1; }
+          mv "$SRC" "$DST"
+          if [ -f "$SRC.sha256" ]; then mv "$SRC.sha256" "$DST.sha256"; fi
+          ls -lh "$OUT"/*.fpk
+
       # 二次门禁：脚本里的静态校验之外，这里再断一次 ELF 架构与 jar 新鲜度。
       # 这些失败都会导致「装上了、起不来」或「能跑但版本是旧的」。
       - name: 静态校验
