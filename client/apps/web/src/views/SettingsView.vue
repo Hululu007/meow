@@ -4682,7 +4682,8 @@ const availablePlugins = computed(() => {
       // 只列能在本机装的包：tv-node-* 是 Android 运行模块（platform=android-*），
       // 出现在 PC「本机插件」里点安装只会解压失败；清单是外部输入，这里挡一层。
       Array.isArray(e.platform) &&
-      e.platform.includes('windows-x64') &&
+      // 本机平台（Windows → windows-x64；macOS 壳 → darwin-arm64/x64）
+      e.platform.includes(updPlatform.value) &&
 
       // 应用自身的安装包条目（meow-pc / meow-tv 及旧 id app-pc / app-tv / app）
       // 不是插件：走了插件安装器会解压找不到 manifest.json 而失败。

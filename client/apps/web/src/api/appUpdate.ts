@@ -126,7 +126,31 @@ export const IOS_UPDATE_GUIDE_URL =
 export const IOS_RELEASE_URL = 'https://github.com/upchr/meow/releases/latest'
 
 /** 当前运行平台（决定用哪个保留 id / 挑清单里哪一条） */
-export type AppPlatform = 'windows-x64' | 'android-arm64' | 'android-armv7' | 'android-x86_64' | 'ios' | 'web'
+import { ref } from 'vue'
+
+/** 当前运行平台（决定用哪个保留 id / 挑清单里哪一条） */
+export type AppPlatform =
+  | 'windows-x64'
+  | 'darwin-arm64'
+  | 'darwin-x64'
+  | 'android-arm64'
+  | 'android-armv7'
+  | 'android-x86_64'
+  | 'ios'
+  | 'web'
+
+/**
+ * 桌面壳（boot_info）上报的平台身份。macOS 壳会报 darwin-arm64 / darwin-x64；
+ * 旧版 Windows 壳不上报（落到 windows-x64 兜底，Windows 只发 x64）。
+ */
+const bootPlatform = ref<AppPlatform | null>(null)
+
+/** 由桌面壳的 boot_info 写入；web / TV 不调用。 */
+export function recordBootPlatform(p: string): void {
+  if (p === 'darwin-arm64' || p === 'darwin-x64' || p === 'windows-x64') {
+    bootPlatform.value = p
+  }
+}
 
 /**
  * 内置 GitHub 加速代理（按实测速度排序，失败自动换下一个）。
@@ -252,7 +276,12 @@ export function currentPlatform(): AppPlatform {
 }
 
 function detectPlatform(): AppPlatform {
-  if (isDesktopShell()) return 'windows-x64'
+  if (isDesktopShell()) {
+    // macOS 壳启动后 boot_info 会带上平台身份；拿到前先按旧兜底（不会误导：
+    // 更新检查在 boot_info 之后才发）。
+    if (bootPlatform.value) return bootPlatform.value
+    return 'windows-x64'
+  }
   // iOS IPA 壳是独立平台身份（与 compat/shell.ts 的 'ios' 身份一致）：
   // 不能让它落进 'web' —— 否则 UI 的 `updPlatform !== 'web'` 门控全把它当普通浏览器，
   // 要在每个入口散落 `|| capability === 'ios'` 特例（踩过：违反统一设备身份规则）。
@@ -273,16 +302,19 @@ function detectPlatform(): AppPlatform {
 
 /** 平台 → 清单里的保留 id */
 export function packageIdFor(platform: AppPlatform): string {
+  if (platform === 'darwin-arm64') return 'meow-pc-macos-arm64'
+  if (platform === 'darwin-x64') return 'meow-pc-macos-x64'
   if (platform === 'windows-x64') return APP_PC_ID
   if (platform === 'ios') return IOS_BUNDLE_ID
   return APP_TV_ID
 }
 
 /** 平台家族（决定"能不能装"的只有两个维度，架构细分在这里不重要） */
-export type PlatformFamily = 'windows' | 'android' | 'ios' | 'web'
+export type PlatformFamily = 'windows' | 'macos' | 'android' | 'ios' | 'web'
 
 /** 把具体平台归到家族 */
 export function familyOf(platform: AppPlatform): PlatformFamily {
+  if (platform.startsWith('darwin')) return 'macos'
   if (platform === 'windows-x64') return 'windows'
   if (platform === 'ios') return 'ios'
   if (platform === 'web') return 'web'

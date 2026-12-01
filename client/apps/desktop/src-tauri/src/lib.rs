@@ -467,6 +467,11 @@ struct BootInfo {
     /// 报「需要应用 0.6.0 或更高（当前 0.2.0）」，明明版本是够的。
     /// 由 Rust 提供后只有一处来源，不会再有第二个号。
     app_version: String,
+
+    /// 本壳的平台身份，与 packages.json 的 platform 值对齐：
+    /// `windows-x64` / `darwin-arm64` / `darwin-x64`。前端 appUpdate 用它挑包，
+    /// 插件列表用它过滤"能在本机装的包"。
+    platform: String,
 }
 
 #[tauri::command]
@@ -492,6 +497,20 @@ fn boot_info(mgr: tauri::State<'_, Arc<PluginManager>>) -> BootInfo {
         backend_base,
         plugins,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: desktop_platform(),
+    }
+}
+
+/// 与 packages.json 的 platform 值对齐。
+/// Windows 我们只发 x64；macOS 发 arm64 / x64 两份 dmg。
+fn desktop_platform() -> String {
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        _ => "x64",
+    };
+    match std::env::consts::OS {
+        "macos" => format!("darwin-{arch}"),
+        _ => format!("{}-{arch}", std::env::consts::OS),
     }
 }
 

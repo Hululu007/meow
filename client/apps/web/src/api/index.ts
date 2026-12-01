@@ -369,7 +369,11 @@ export interface PluginInfo {
   tool: boolean
 }
 
+import { recordBootPlatform } from '@/api/appUpdate'
+
 export interface BootInfo {
+  /** 本壳的平台身份（windows-x64 / darwin-arm64 / darwin-x64），appUpdate 用它挑包 */
+  platform: string
   backend_base: string | null
   plugins: PluginInfo[]
   ok: boolean
@@ -422,6 +426,7 @@ export async function initBackend(
     try {
       const info = await tauriInvoke<BootInfo>('boot_info')
       last = info
+      recordBootPlatform(info.platform)
       if (info.backend_base) {
         desktopBase = info.backend_base.replace(/\/$/, '')
         return info
@@ -451,7 +456,7 @@ export async function initBackend(
         `正在启动${backend.name}…（${backend.port || '准备中'}）`,
       )
     } catch (e) {
-      last = { backend_base: null, plugins: [], ok: false, fatal_reason: String(e) }
+      last = { backend_base: null, plugins: [], ok: false, fatal_reason: String(e), platform: '' }
     }
     await new Promise((r) => setTimeout(r, 600))
   }
@@ -490,6 +495,7 @@ export async function refreshDesktopBase(): Promise<string> {
   if (!isDesktopShell()) return desktopBase
   try {
     const info = await tauriInvoke<BootInfo>('boot_info')
+    if (info?.platform) recordBootPlatform(info.platform)
     const b = info?.backend_base
     /*
      * ★ backend_base 变 null 时必须**跟着清空**，不能沿用旧值。

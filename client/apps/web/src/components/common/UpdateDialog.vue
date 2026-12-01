@@ -101,6 +101,7 @@ const platformName = computed(() => {
   // fpk 和壳是同一条版本线（都是 1.2.x），但安装形态不同：
   // 这里必须说清"这是 NAS 上的应用"，否则用户会以为是给当前设备装 exe/apk
   if (found.value?.kind === 'fpk') return 'fnOS 应用'
+  if (platform.value.startsWith('darwin')) return 'macOS'
   return platform.value === 'windows-x64' ? 'Windows' : 'Android'
 })
 
