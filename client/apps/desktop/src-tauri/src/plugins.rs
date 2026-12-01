@@ -416,6 +416,9 @@ impl PluginManager {
         let data_dir = self.resolve_data_dir(&manifest);
         std::fs::create_dir_all(&data_dir).ok();
 
+        // {pathSep}：JVM classpath 分隔符，Windows 是 `;`、macOS/Linux 是 `:`。
+        // 清单里写成 `a.jar{pathSep}dist/spider.jar`，两边渲染结果与手写一致。
+        let path_sep = if cfg!(windows) { ";" } else { ":" };
         let args: Vec<String> = manifest
             .args
             .iter()
@@ -423,6 +426,7 @@ impl PluginManager {
                 a.replace("{port}", &port.to_string())
                     .replace("{dataDir}", &data_dir.to_string_lossy())
                     .replace("{appData}", &self.app_data.to_string_lossy())
+                    .replace("{pathSep}", path_sep)
             })
             .collect();
 
@@ -430,6 +434,18 @@ impl PluginManager {
             Some(c) if c != "." => dir.join(c),
             _ => dir.clone(),
         };
+
+        // macOS：zip 解压回来的二进制可能丢可执行位（Windows 打的 zip 没有 unix mode），
+        // 启动前补一次 0755。已在 Windows 分支外，真机行为不变。
+        #[cfg(unix)]
+        if let Ok(meta) = std::fs::metadata(&exe) {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = meta.permissions();
+            if perm.mode() & 0o111 == 0 {
+                perm.set_mode(perm.mode() | 0o755);
+                let _ = std::fs::set_permissions(&exe, perm);
+            }
+        }
 
         let mut cmd = Command::new(&exe);
         // ★ stderr 落盘（2026-11-26）：以前是 NUL，插件启动失败时一点线索都没有
@@ -761,7 +777,38 @@ fn kill_orphans_in(dir: &std::path::Path) {
 }
 
 #[cfg(not(windows))]
-fn kill_orphans_in(_dir: &std::path::Path) {}
+fn kill_orphans_in(dir: &std::path::Path) {
+    // macOS/Linux 没有 Job Object：app 被强杀/崩溃时子进程会留下来占端口
+    // （2026-12-01 VM 实测：连起两次后 apiserver 同时跑在 9980/9981）。
+    // 用 `ps -axo pid=,command=` 枚举，命令行包含该插件目录即判定为孤儿。
+    //
+    // 只在 spawn 之前调用（见 start() 里的 tracked 判断），此时新实例还没起来，
+    // 不会误杀自己；主进程自己的命令行也不含插件目录。
+    let want = dir.to_string_lossy().to_string();
+    if want.is_empty() {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+    else {
+        return;
+    };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let line = line.trim_start();
+        let Some((pid, cmd)) = line.split_once(' ') else {
+            continue;
+        };
+        if pid.parse::<u32>().is_err() || !cmd.contains(&want) {
+            continue;
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-9", pid])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
 
 fn state_of(r: &Running) -> PluginState {
     PluginState {
