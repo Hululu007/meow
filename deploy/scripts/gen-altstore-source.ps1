@@ -55,7 +55,7 @@ if ($RepoRoot) {
 }
 
 # ---------------------------------------------------------------- 收集版本
-# 只认「版本化」的 IPA：Meow-unsigned-<x.y.z>.ipa。
+# 只认「版本化」的 IPA：03-ios-<x.y.z>.ipa（1.3.9+）/ Meow-unsigned-<x.y.z>.ipa（旧版）。
 # 固定名 Meow-unsigned.ipa 与 nojvm 排障包都不是可安装版本，排除。
 $byVer = @{}
 foreach ($r in $rels) {
@@ -63,8 +63,9 @@ foreach ($r in $rels) {
     if (-not $r.published_at) { continue }
     $pub = [datetimeoffset]::Parse([string]$r.published_at)
     foreach ($a in @($r.assets)) {
-        if ($a.name -notmatch '^Meow-unsigned-(\d+\.\d+\.\d+)\.ipa$') { continue }
-        $ver = $Matches[1]
+        $vm = [regex]::Match([string]$a.name, '^(?:03-ios|Meow-unsigned)-(\d+\.\d+\.\d+)\.ipa$')
+        if (-not $vm.Success) { continue }
+        $ver = $vm.Groups[1].Value
         # 同一版本出现在多个 release（重跑/补发）：保留发布时间最晚的那条
         if ($byVer.ContainsKey($ver) -and $byVer[$ver].published -ge $pub) { continue }
         $sha = ''

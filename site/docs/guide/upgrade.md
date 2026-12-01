@@ -46,12 +46,12 @@ docker compose up -d
 
 ### TV
 
-1. 下载新 `meow-TV-<版本>.apk`
+1. 下载新 `02-tv-<版本>.apk`
 2. 覆盖安装（必须同签名，release 签名不变）
 3. Node / Python 运行时在设置 →「运行时模块」里单独更新
 
 ```bash
-adb install -r meow-TV-<版本>.apk
+adb install -r 02-tv-<版本>.apk
 ```
 
 覆盖安装**保留**应用数据；`adb uninstall` 会清空，需要重新导入配置。

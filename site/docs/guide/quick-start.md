@@ -56,8 +56,8 @@ docker compose up -d
 
 ## 二、Windows 桌面端
 
-1. 从 [Releases](https://github.com/upchr/meow/releases) 下载 `meow-setup-<版本>.exe`（安装版）
-   或 `meow-bare-<版本>.exe`（免安装）。
+1. 从 [Releases](https://github.com/upchr/meow/releases) 下载 `04-win-setup-<版本>.exe`（安装版）
+   或 `04-win-bare-<版本>.exe`（免安装）。
 2. 首次打开会显示「后端未连接」。**这是设计如此**，不是安装失败：
    安装包不含后端插件。
 3. 进入 设置 →「本机插件」，插件源**留空**（内置官方源）。正常情况列表里直接有「影视后端」，点「下载」即可。清单拉取失败、列表为空时，用离线安装（见 [PC 桌面端](/guide/pc)）。
@@ -71,7 +71,7 @@ docker compose up -d
 ## 三、macOS 桌面端
 
 1. 从 [Releases](https://github.com/upchr/meow/releases) 按芯片选：
-   Apple 芯片（M1/M2/M3/M4）下 `Meow-<版本>-macos-arm64.dmg`，Intel 下 `Meow-<版本>-macos-x64.dmg`。
+   Apple 芯片（M1/M2/M3/M4）下 `05-macos-arm64-<版本>.dmg`，Intel 下 `05-macos-x64-<版本>.dmg`。
 2. 打开 dmg，把「猫窝」拖进 Applications。**未签名**，首次请右键 →「打开」；
    若提示「已损坏」，执行 `xattr -dr com.apple.quarantine /Applications/猫窝.app` 后再开。
 3. 首次打开显示「后端未连接」是设计（纯壳）。进入 设置 →「本机插件」→ 插件源留空，
@@ -83,7 +83,7 @@ docker compose up -d
 
 ## 四、TV 客户端
 
-1. 下载 `meow-TV-<版本>.apk`，用 U 盘或 `adb install` 装到电视 / 盒子 / 安卓手机（同一个 APK，手机触屏可用）。
+1. 下载 `02-tv-<版本>.apk`，用 U 盘或 `adb install` 装到电视 / 盒子 / 安卓手机（同一个 APK，手机触屏可用）。
 2. 打开应用，进入 设置 →「本机执行」→「配置地址」。
 3. 填入源包里的 `config.all.json` 地址（源包里的站点清单文件），**点地址框右边的「导入到本机」**——只填不点不会导入。
 4. 返回首页，等待站点加载。注意 TV 首启会自动装几个内置兜底站，**看到站点不等于导入成功**，到设置里核对站点数。

@@ -288,12 +288,13 @@ jobs:
           $setup = Get-ChildItem (Join-Path $rel 'bundle/nsis') -Filter "*$V*x64-setup.exe" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $setup) { throw "找不到含 $V 的安装包（bundle/nsis）" }
-          # 改 ASCII 名：GitHub 会把非 ASCII 附件名转义成 "-"/"_"，
+          # 改 ASCII + 平台前缀名：GitHub 会把非 ASCII 附件名转义成 "-"/"_"，
           # 实测 Release 里显示成 "-_0.9.15_x64-setup.exe"，用户认不出是什么。
-          Copy-Item $setup.FullName (Join-Path $out "meow-setup-$V.exe")
+          # 04-win- 前缀同时决定 Release 资产排序（01 fnos → 02 tv → 03 ios → 04 win → 05 macos）。
+          Copy-Item $setup.FullName (Join-Path $out "04-win-setup-$V.exe")
 
           $bare = Join-Path $rel 'meow-player.exe'
-          if (Test-Path $bare) { Copy-Item $bare (Join-Path $out "meow-bare-$V.exe") }
+          if (Test-Path $bare) { Copy-Item $bare (Join-Path $out "04-win-bare-$V.exe") }
           Get-ChildItem $out | ForEach-Object { Write-Host $_.Name }
 
       - uses: actions/upload-artifact@v4

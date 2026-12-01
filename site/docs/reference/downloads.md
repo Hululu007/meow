@@ -14,10 +14,10 @@
 
 | 你要装在哪 | 下这个文件 | 怎么装 |
 |---|---|---|
-| Windows 电脑 | `meow-setup-<版本>.exe`（安装版）<br>`meow-bare-<版本>.exe`（免安装） | [PC](/guide/pc) |
-| Mac（Apple 芯片） | `Meow-<版本>-macos-arm64.dmg` | [快速开始 · macOS](/guide/quick-start#三、macos-桌面端) |
-| Mac（Intel） | `Meow-<版本>-macos-x64.dmg` | 同上 |
-| 安卓电视 / 投影仪 / 手机 | `meow-TV-<版本>.apk` | [TV](/guide/tv) |
+| Windows 电脑 | `04-win-setup-<版本>.exe`（安装版）<br>`04-win-bare-<版本>.exe`（免安装） | [PC](/guide/pc) |
+| Mac（Apple 芯片） | `05-macos-arm64-<版本>.dmg` | [快速开始 · macOS](/guide/quick-start#三、macos-桌面端) |
+| Mac（Intel） | `05-macos-x64-<版本>.dmg` | 同上 |
+| 安卓电视 / 投影仪 / 手机 | `02-tv-<版本>.apk` | [TV](/guide/tv) |
 | 飞牛 fnOS | `meow_<版本>_x86.fpk` / `meow_<版本>_arm.fpk` | [飞牛](/guide/fnos) |
 | iPhone / iPad | `Meow-unsigned.ipa`（固定名，始终最新；未签名，要自己签） | [iPhone / iPad](/guide/ios) |
 | NAS / 服务器 | **不用下载**：Docker 起后端，浏览器打开 | [Docker](/guide/web-docker) |
@@ -40,23 +40,23 @@
 
 | 文件 | 平台 | 说明 |
 |---|---|---|
-| `meow-setup-<版本>.exe` | Windows | PC 安装版（NSIS），带开始菜单与卸载 |
-| `meow-bare-<版本>.exe` | Windows | PC 免安装版，解压即用 |
-| `Meow-<版本>-macos-arm64.dmg` | macOS Apple 芯片 | 未签名，右键打开 |
-| `Meow-<版本>-macos-x64.dmg` | macOS Intel | 未签名，右键打开 |
-| `meow-TV-<版本>.apk` | Android TV / 投影仪 / 安卓手机 | TV 壳，release 签名 |
-| `Meow-unsigned.ipa`（固定名）/ `Meow-unsigned-*.ipa`（版本化） | iPhone / iPad（iOS 15+） | 未签名，需 Apple ID 自签侧载；免费账号 7 天有效 |
+| `04-win-setup-<版本>.exe` | Windows | PC 安装版（NSIS），带开始菜单与卸载 |
+| `04-win-bare-<版本>.exe` | Windows | PC 免安装版，解压即用 |
+| `05-macos-arm64-<版本>.dmg` | macOS Apple 芯片 | 未签名，右键打开 |
+| `05-macos-x64-<版本>.dmg` | macOS Intel | 未签名，右键打开 |
+| `02-tv-<版本>.apk` | Android TV / 投影仪 / 安卓手机 | TV 壳，release 签名 |
+| `03-ios-<版本>.ipa` / `Meow-unsigned.ipa`（固定名） | iPhone / iPad（iOS 15+） | 未签名，需 Apple ID 自签侧载；免费账号 7 天有效 |
 | `meow_<版本>_x86.fpk` | 飞牛 fnOS x86_64 | 原生套件 |
 | `meow_<版本>_arm.fpk` | 飞牛 fnOS arm64 | 原生套件 |
-| `tv-node-arm64-v8a-<node版本>.apk` | arm64-v8a | TV 运行时模块 |
-| `tv-node-armeabi-v7a-<node版本>.apk` | armeabi-v7a | TV 运行时模块（老设备） |
-| `tv-node-x86_64-<node版本>.apk` | x86_64 | TV 运行时模块（模拟器 / x86 盒子） |
+| `02-tv-node-arm64-v8a-<node版本>.apk` | arm64-v8a | TV 运行时模块 |
+| `02-tv-node-armeabi-v7a-<node版本>.apk` | armeabi-v7a | TV 运行时模块（老设备） |
+| `02-tv-node-x86_64-<node版本>.apk` | x86_64 | TV 运行时模块（模拟器 / x86 盒子） |
 | `packages.json` | — | 客户端「检查更新」读的清单，**不用手动下** |
 | `SHA256SUMS.txt` | — | 所有资产的校验和 |
 
-> **数字前缀是排序别名**：GitHub 资产列表按文件名排序，没有排序字段。Release 里会给
-> 推荐下载再复制一份 `01-fnos-*` / `02-tv-*` / `03-ios.ipa` / `04-win-*` / `05-macos-*`，
-> 让它们排在前面。版本化原名仍保留，清单与外部工具用的都是原名，不用改脚本。
+> **文件名前缀 = 平台**（1.3.9 起唯一名）：`01 fnOS` / `02 TV` / `03 iOS` / `04 Windows` / `05 macOS`，
+> 同时决定 Release 资产的排序。1.3.8 及以前是 `meow-setup-*` / `Meow-*-macos-*` 等旧名；
+> 清单与在线更新会按版本自动指向正确文件，不需要手动换。
 
 运行时模块不是壳：只有要在电视上跑 Node / 弹幕插件时才装，
 装错架构会在安装阶段被拒。见 [TV 运行时模块](/ecosystem/runtime-module)。
@@ -65,13 +65,13 @@
 
 | 文件 | 说明 |
 |---|---|
-| `apiserver-<版本>.zip` | Windows 后端插件；也可在「本机插件」里手动导入 |
-| `drpy-<版本>.zip` | JS 源运行时 |
-| `node-<版本>.zip` | Node 运行时；装弹幕聚合前先装它 |
-| `danmu-api-<版本>.zip` | 弹幕聚合 |
-| `ffmpeg-<版本>.zip` | 转码（片库 / 播放转码才需要） |
-| `pyrt-<版本>.zip` | Python 源运行时 |
-| `<id>-<版本>-darwin-arm64.zip` / `-darwin-x64.zip` | macOS 插件；按本机芯片选，1.3.9 起应用内自动匹配 |
+| `04-win-apiserver-<版本>.zip` | Windows 后端插件；也可在「本机插件」里手动导入 |
+| `04-win-drpy-<版本>.zip` | JS 源运行时 |
+| `04-win-node-<版本>.zip` | Node 运行时；装弹幕聚合前先装它 |
+| `04-win-danmu-api-<版本>.zip` | 弹幕聚合 |
+| `04-win-ffmpeg-<版本>.zip` | 转码（片库 / 播放转码才需要） |
+| `04-win-pyrt-<版本>.zip` | Python 源运行时 |
+| `05-macos-arm64-<id>-<版本>.zip` / `05-macos-x64-<id>-<版本>.zip` | macOS 插件；按本机芯片选，应用内自动匹配 |
 
 ::: warning 公开 Release 不含源包
 没有 spider jar、没有站点配置、没有弹幕载荷（TV 运行时模块除外，它是执行环境）。
@@ -106,7 +106,7 @@ sha256sum -c SHA256SUMS.txt
 Windows PowerShell 单个文件：
 
 ```powershell
-Get-FileHash .\meow-setup-<版本>.exe -Algorithm SHA256
+Get-FileHash .-win-setup-<版本>.exe -Algorithm SHA256
 ```
 
 值与 `SHA256SUMS.txt` 中对应行一致即可。

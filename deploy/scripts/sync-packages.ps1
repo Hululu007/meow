@@ -473,7 +473,8 @@ if ($scope -contains 'meow-pc') {
     # ★ 优先版本化原名：publish 会额外生成 `04-win-setup.exe` 固定别名，
     #   用宽匹配 '*setup*' 会同时命中两者（体积相同、排序不稳定），
     #   清单 url 可能指到固定名。固定名指「最新」，旧版本清单会被带偏。
-    $a = Find-Asset 'meow-setup-*.exe'
+    $a = Find-Asset '04-win-setup-*.exe'
+    if (-not $a) { $a = Find-Asset 'meow-setup-*.exe' }
     if (-not $a) { $a = Find-Asset '*-setup*.exe' | Where-Object { $_.name -notmatch '^\d\d-' } }
     if (-not $a) { $a = Find-Asset '*.exe' | Where-Object { $_.name -notlike '*bare*' -and $_.name -notmatch '^\d\d-' } }
     if ($a) {
@@ -488,7 +489,8 @@ if ($scope -contains 'meow-tv') {
     # 只认壳 APK。tv-node-* 是同 release 里的运行时模块，不是壳；
     # 2026-11-09 踩过：原来写 '*.apk' 且 Find-Asset 按体积降序，
     # 54MB 的 tv-node-x86_64 会把 21MB 的 meow-TV 顶掉，清单把 TV 壳指到模块上。
-    $a = Find-Asset 'meow-TV-*.apk'
+    $a = Find-Asset '02-tv-*.apk' -Exclude '02-tv-node-*', '02-tv-python-*'
+    if (-not $a) { $a = Find-Asset 'meow-TV-*.apk' }
     if (-not $a) { $a = Find-Asset '*-TV-*.apk' | Where-Object { $_.name -notlike 'tv-node-*' } }
     if ($a) {
         $packages['meow-tv'] = New-Entry $a $appVersion `
@@ -533,7 +535,8 @@ if ($scope -contains 'plugins') {
         'pyrt'      = 'Python 运行时'
     }
     foreach ($pid2 in $pluginIds) {
-        $a = Find-Asset "$pid2-*.zip"
+        $a = Find-Asset "04-win-$pid2-*.zip"
+        if (-not $a) { $a = Find-Asset "$pid2-*.zip" }
         if (-not $a) {
             Write-Host "  · $pid2：本次无资产，保留原条目" -ForegroundColor DarkGray
             continue
@@ -588,7 +591,8 @@ if ($scope -contains 'plugins') {
     # 单独一条 id + platform=android 的原因：
     #   · PC 插件列表按 windows-x64 过滤 → 不会把这条显示成本机插件
     #   · TV 壳按 id=danmu-payload 取用，版本与 PC 侧天然一致（同一次构建）
-    $dmAsset = Find-Asset 'danmu-api-*.zip'
+    $dmAsset = Find-Asset '04-win-danmu-api-*.zip'
+    if (-not $dmAsset) { $dmAsset = Find-Asset 'danmu-api-*.zip' }
     if ($dmAsset) {
         $pver = if ($dmAsset.name -match 'danmu-api-(\d+\.\d+\.\d+)\.zip') { $Matches[1] } else { '' }
         if (-not $pver) { throw "无法从 $($dmAsset.name) 解析版本号" }
@@ -614,7 +618,8 @@ if (($scope -contains 'meow-tv') -or ($scope -contains 'tv-module')) {
     #   命名约定失效。
     foreach ($abi in @('arm64-v8a', 'armeabi-v7a', 'x86_64')) {
         $id = "tv-node-$abi"
-        $a = Find-Asset "tv-node-$abi-*.apk"
+        $a = Find-Asset "02-tv-node-$abi-*.apk"
+        if (-not $a) { $a = Find-Asset "tv-node-$abi-*.apk" }
         if (-not $a) {
             Write-Host "  · $id：本次无资产，保留原条目" -ForegroundColor DarkGray
             continue
@@ -659,7 +664,9 @@ if (($scope -contains 'meow-tv') -or ($scope -contains 'tv-module')) {
         $abi = $pair[0]
         $flavor = $pair[1]
         $id = "tv-python-$abi"
-        $a = Find-Asset "tv-python-$abi-*.apk"
+        $a = Find-Asset "02-tv-python-$abi-*.apk"
+        if (-not $a) { $a = Find-Asset "02-tv-python-$flavor-*.apk" }
+        if (-not $a) { $a = Find-Asset "tv-python-$abi-*.apk" }
         if (-not $a) { $a = Find-Asset "tv-python-$flavor-*.apk" }
         if (-not $a) {
             Write-Host "  · $id：本次无资产，保留原条目" -ForegroundColor DarkGray
@@ -1160,9 +1167,10 @@ $macPlans = @(
 $macArtifacts = @()
 foreach ($plan in $macPlans) {
     $mp = [ordered]@{}
-    $dmg = Find-Asset "Meow-*-macos-$($plan.dmgArch).dmg"
+    $dmg = Find-Asset "05-macos-$($plan.dmgArch)-*.dmg"
+    if (-not $dmg) { $dmg = Find-Asset "Meow-*-macos-$($plan.dmgArch).dmg" }
     if ($dmg) {
-        $dv = if ($dmg.name -match 'Meow-([0-9]+\.[0-9]+\.[0-9]+)-macos-') { $Matches[1] } else { $appVersion }
+        $dv = if ($dmg.name -match '(?:^05-macos-[^-]+-|^Meow-)([0-9]+\.[0-9]+\.[0-9]+)') { $Matches[1] } else { $appVersion }
         $e = New-Entry $dmg $dv @($plan.asset) 'macOS' -Notes (Get-ReleaseNotes $dv 'macOS')
         $e.display_name = if ($plan.dmgArch -eq 'arm64') {
             '猫窝 macOS 安装包（Apple 芯片）'
@@ -1176,12 +1184,15 @@ foreach ($plan in $macPlans) {
         Write-Host "  · $($plan.asset) 无 dmg 资产，跳过应用条目" -ForegroundColor DarkGray
     }
     foreach ($pid3 in @('apiserver', 'danmu-api', 'drpy', 'ffmpeg', 'node', 'pyrt')) {
-        $a3 = Find-Asset "$pid3-*-$($plan.asset).zip"
+        $a3 = Find-Asset "05-macos-$($plan.dmgArch)-$pid3-*.zip"
+        if (-not $a3) { $a3 = Find-Asset "$pid3-*-$($plan.asset).zip" }
         if (-not $a3) {
             Write-Host "  · $pid3 ($($plan.asset))：本次无资产，跳过" -ForegroundColor DarkGray
             continue
         }
-        $pv3 = if ($a3.name -match "$([regex]::Escape($pid3))-([0-9]+\.[0-9]+\.[0-9]+)-$([regex]::Escape($plan.asset))\.zip") {
+        $pv3 = if ($a3.name -match "$([regex]::Escape($pid3))-([0-9]+\.[0-9]+\.[0-9]+)\.zip$") {
+            $Matches[1]
+        } elseif ($a3.name -match "$([regex]::Escape($pid3))-([0-9]+\.[0-9]+\.[0-9]+)-$([regex]::Escape($plan.asset))\.zip$") {
             $Matches[1]
         } elseif ($existing -and $existing.packages.$pid3 -and $existing.packages.$pid3.platform -contains $plan.asset) {
             $existing.packages.$pid3.version

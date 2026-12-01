@@ -356,24 +356,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/build-plugins
 
 ### 3.3 产物命名：本地中文、CI 英文
 
-| 产物 | 本地 | CI（Release 附件） |
+| 产物 | 本地 | CI（Release 附件，1.3.9+ 唯一名） |
 |---|---|---|
-| TV | `猫窝-TV-0.9.17.apk` | `meow-TV-0.9.17.apk` |
-| PC 安装包 | `猫窝_0.9.17_x64-setup.exe` | `meow-setup-0.9.17.exe` |
-| PC 裸 exe | `猫窝-裸exe-0.9.17.exe` | `meow-bare-0.9.17.exe` |
-| macOS dmg | —（CI / VM 专属） | `Meow-<版本>-macos-arm64.dmg` / `-macos-x64.dmg` |
-| iOS（未签名） | —（CI 专属） | `Meow-unsigned-<版本>.ipa` |
-| 插件 | `apiserver-0.9.17.zip` 等 | 同左；mac 版为 `<id>-<版本>-darwin-<arch>.zip` |
+| fnOS | `猫窝_0.9.17_x86.fpk` | `meow_0.9.17_x86.fpk`（+ `01-fnos-x86.fpk` 排序别名） |
+| TV | `猫窝-TV-0.9.17.apk` | `02-tv-0.9.17.apk` |
+| TV 模块 | `tv-node-<abi>-18.20.4.x.apk` | `02-tv-node-<abi>-18.20.4.x.apk` |
+| iOS（未签名） | —（CI 专属） | `03-ios-<版本>.ipa`（+ 固定名 `Meow-unsigned.ipa`） |
+| Windows 安装包 | `猫窝_0.9.17_x64-setup.exe` | `04-win-setup-0.9.17.exe` |
+| Windows 裸 exe | `猫窝-裸exe-0.9.17.exe` | `04-win-bare-0.9.17.exe` |
+| Windows 插件 | `apiserver-0.9.17.zip` 等 | `04-win-<id>-<版本>.zip` |
+| macOS dmg | —（CI / VM 专属） | `05-macos-<arch>-<版本>.dmg` |
+| macOS 插件 | — | `05-macos-<arch>-<id>-<版本>.zip` |
 
-**Release 资产排序别名（2026-12-01）**：GitHub 资产列表按文件名排序，没有排序字段。
-publish 会给推荐下载再复制一份数字前缀别名，顺序固定：
+前缀即平台，同时决定 GitHub Release 资产排序（`01 fnOS → 02 TV → 03 iOS → 04 Windows → 05 macOS`）。
 
-```
-01-fnos-*  →  02-tv-*  →  03-ios.ipa  →  04-win-*  →  05-macos-*
-```
+两个例外仍保留固定名：
+- `Meow-unsigned.ipa` —— 侧载教程/AltStore 用，始终指向最新；
+- `01-fnos-*.fpk` —— fpk 的历史索引依赖 `meow_<版本>_<arch>.fpk`，额外复制一份排序别名。
 
-版本化原名**保留**（清单 url / FnDepot / AltStore / 侧载教程仍用原名），
-别名只是展示层副本；继承逻辑会先剥掉数字前缀再判断，不会重复继承。
+1.3.8 及以前是旧名（`meow-setup-*` / `Meow-*-macos-*` / `apiserver-*`），
+清单 url 由 sync-packages 按版本生成，旧版客户端不受影响。
 
 **为什么不一样**：GitHub 把非 ASCII 附件名转义成 `-`/`_`（实测显示成
 `-_0.9.17_x64-setup.exe`，用户认不出），所以 CI 侧统一 ASCII；

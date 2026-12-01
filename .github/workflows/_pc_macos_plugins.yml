@@ -183,7 +183,8 @@ jobs:
             else
               continue
             fi
-            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/${id}-${ver}-darwin-${{ matrix.asset }}.zip" "$id")
+            # 唯一名：05-macos-<arch>-<id>-<ver>.zip（前缀决定 Release 排序）
+            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/05-macos-${{ matrix.asset }}-${id}-${ver}.zip" "$id")
           done
           ls -lh out-plugins
 

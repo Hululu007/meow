@@ -197,6 +197,23 @@ jobs:
           path: server/tools/dex2jar
           key: ${{ steps.d2j.outputs.cache-primary-key }}
 
+      # ★ 统一产物名：04-win-<id>-<ver>.zip（2026-12-01 唯一名切换）
+      #   必须在缓存命中时也跑：旧缓存里是 <id>-<ver>.zip 原名。
+      #   04- 前缀同时决定 Release 资产排序（01 fnos → 02 tv → 03 ios → 04 win → 05 macos）。
+      - name: 统一产物名（04-win-*）
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")/plugins-out"
+          [ -d "$OUT" ] || exit 0
+          shopt -s nullglob
+          for f in "$OUT"/*.zip; do
+            b=$(basename "$f")
+            case "$b" in 04-win-*) continue ;; esac
+            mv "$f" "$OUT/04-win-$b"
+          done
+          ls -la "$OUT" | head -20
+
       # 产物齐全才允许写缓存（原因见上面「恢复插件产物缓存」的注释）。
       # 不全时只警告、不红：可选单元（danmu/ffmpeg）失败不该阻断发版
       # （清单会沿用上一版条目），但**绝不能把半套产物缓存成"已构建"**。
@@ -214,7 +231,7 @@ jobs:
           ONLY='${{ inputs.plugins_only }}'
           ok=1
           if [ -z "$ONLY" ]; then
-            for pat in 'apiserver-*.zip' 'drpy-*.zip' 'ffmpeg-*.zip' 'node-*.zip'; do
+            for pat in '04-win-apiserver-*.zip' '04-win-drpy-*.zip' '04-win-ffmpeg-*.zip' '04-win-node-*.zip'; do
               if ! compgen -G "$OUT/$pat" >/dev/null 2>&1; then
                 echo "::warning::产物不全：缺 $pat"; ok=0
               fi

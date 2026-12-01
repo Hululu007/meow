@@ -317,8 +317,8 @@ jobs:
           test -n "$APP"
           rm -rf build/ipa && mkdir -p build/ipa/Payload
           cp -R "$APP" build/ipa/Payload/
-          IPA_NAME="Meow-unsigned-${{ steps.ver.outputs.version }}.ipa"
-          if [ "$NOJVM" = "1" ]; then IPA_NAME="Meow-unsigned-nojvm-${{ steps.ver.outputs.version }}.ipa"; fi
+          IPA_NAME="03-ios-${{ steps.ver.outputs.version }}.ipa"
+          if [ "$NOJVM" = "1" ]; then IPA_NAME="03-ios-nojvm-${{ steps.ver.outputs.version }}.ipa"; fi
           (cd build/ipa && zip -qry "$GITHUB_WORKSPACE/artifacts/$IPA_NAME" Payload)
           ls -lh "$GITHUB_WORKSPACE/artifacts/$IPA_NAME"
           du -sh "$APP" || true
@@ -458,7 +458,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          IPA=$(ls artifacts/Meow-unsigned-*.ipa | grep -v nojvm | head -1)
+          IPA=$(ls artifacts/03-ios-*.ipa | grep -v nojvm | head -1)
           test -n "$IPA"
           cp "$IPA" artifacts/Meow-unsigned-test.ipa
           # 源清单要用的构建 metadata：版本号取刚构建的 CFBundleShortVersionString，

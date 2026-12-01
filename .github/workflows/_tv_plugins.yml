@@ -234,10 +234,21 @@ jobs:
             echo "ok $abi $(du -h "$apk" | cut -f1) $(sha256sum "$apk" | cut -c1-12)"
           done
 
+      - name: 统一产物名（02-tv-*）
+        # 唯一名切换（2026-12-01）：02-tv-node-<abi>-<ver>.apk / 02-tv-python-...
+        # 前缀决定 Release 资产排序；不改构建脚本，只在收集时改名。
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          shopt -s nullglob
+          for f in release/runtime-node-*/tv-node-*.apk release/runtime-python-*/tv-python-*.apk; do
+            cp "$f" "out/02-$(basename "$f")"
+          done
+          ls -lh out
+
       - uses: actions/upload-artifact@v4
         with:
           name: tv-plugins
-          path: |
-            release/runtime-node-*/tv-node-*.apk
-            release/runtime-python-*/tv-python-*.apk
+          path: out/*.apk
           if-no-files-found: error
