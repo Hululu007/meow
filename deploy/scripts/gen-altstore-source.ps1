@@ -55,7 +55,7 @@ if ($RepoRoot) {
 }
 
 # ---------------------------------------------------------------- 收集版本
-# 只认「版本化」的 IPA：03-ios-<x.y.z>.ipa（1.3.9+）/ Meow-unsigned-<x.y.z>.ipa（旧版）。
+# 只认「版本化」的 IPA：Meow_03_ios_<x.y.z>.ipa（1.3.9+）/ Meow-unsigned-<x.y.z>.ipa（旧版）。
 # 固定名 Meow-unsigned.ipa 与 nojvm 排障包都不是可安装版本，排除。
 $byVer = @{}
 foreach ($r in $rels) {
@@ -80,7 +80,7 @@ foreach ($r in $rels) {
         }
     }
 }
-if ($byVer.Count -eq 0) { throw 'Releases 里没有任何 03-ios-<版本>.ipa / Meow-unsigned-<版本>.ipa（发过 iOS 包之后再跑）' }
+if ($byVer.Count -eq 0) { throw 'Releases 里没有任何 Meow_03_ios_<版本>.ipa / Meow-unsigned-<版本>.ipa（发过 iOS 包之后再跑）' }
 
 $entries = @($byVer.Values | Sort-Object -Property { [version]$_.version } -Descending)
 

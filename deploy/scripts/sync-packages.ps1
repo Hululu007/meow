@@ -468,7 +468,7 @@ function Find-Asset([string]$pattern) {
 }
 
 if ($scope -contains 'meow-pc') {
-    # NSIS 安装包：04-win-setup-0.9.30.exe（CI 唯一名，ASCII）；旧版是 meow-setup-*
+    # NSIS 安装包：Meow_04_win_setup_0.9.30.exe（CI 唯一名，ASCII）；旧版是 meow-setup-*
     # 也兼容中文名（早期本地构建是 `猫窝_0.9.30_x64-setup.exe`）
     # ★ 优先版本化原名：publish 会额外生成 `04-win-setup.exe` 固定别名，
     #   用宽匹配 '*setup*' 会同时命中两者（体积相同、排序不稳定），
