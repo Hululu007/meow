@@ -381,7 +381,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/build-plugins
 | `tv-v1.0.10` | tv（**不含模块**） | ✅ draft | `meow-tv` | 2.7 min |
 | `tv-plugins-v18.20.4.1`（示例） | tv_plugins（模块 ×3 ABI）；tag 用模块版本，不是壳版本 | ✅ draft | `tv-module`（只模块三条） | 163 s |
 | `pc-v1.0.10` | pc_shell + plugins（**仅 apiserver**） | ✅ draft | `meow-pc` `plugins` | 13 min（Windows ×2） |
-| `pc-macos-v1.3.7` | pc_macos（**macOS dmg，arm64，macos-14**；全量 `release-v*` 也带） | ✅ draft | `pc-macos` | 首次 15–25 min（Rust 缓存后 8–15） |
+| `pc-macos-v1.3.7` | pc_macos（**macOS dmg，arm64，macos-15**；全量 `release-v*` 也带） | ✅ draft | `pc-macos` | 首次 15–25 min（Rust 缓存后 8–15） |
 | `plugins-v1.0.10`（示例） | plugins（**4 个 PC 插件**，Windows runner，无壳；tv-node 不在此链）；tag 可用插件批次版本 | ✅ draft | `plugins` | 5 min+ |
 | `docker-v1.0.10` | docker（三镜像推 Hub） | ❌ | — | 6 min |
 | `fpk-v1.0.10` | 另一 workflow：fpk plan + build(x86/arm) + **本 tag 的 draft Release**（补包用；全量 `release-v*` 会调它构建但包进主 Release） | ✅ draft（仅单链） | 不走 sync-packages；**Publish 后**写 FnDepot + fpk-updates | ~3m |

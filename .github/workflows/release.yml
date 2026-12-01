@@ -35,7 +35,7 @@ on:
         type: boolean
         default: true
       pc_macos:
-        description: 'macOS dmg（arm64，macos-14）'
+        description: 'macOS dmg（arm64，macos-15）'
         required: false
         type: boolean
         default: false

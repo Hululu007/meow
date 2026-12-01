@@ -2,11 +2,11 @@
 #
 # 被 release.yml 调用（workflow_call）；也可手动 dispatch 只出 artifact。
 #
-# ## 首版只出 arm64（macos-14 原生）
+# ## 首版只出 arm64（macos-15 原生）
 #
 # GitHub 已下线 macos-13（最后的 Intel runner）。x86_64 的 dmg 目前由本地
 # Intel VM（Reims-Go）产出——链路已在 `feat/ios-sim-build-1f8e` 验证。
-# 后续要 CI 出 x64，在 macos-14 上 `rustup target add x86_64-apple-darwin`
+# 后续要 CI 出 x64，在 macos-15 上 `rustup target add x86_64-apple-darwin`
 # 交叉编即可；唯一的坑是 jre（jlink 产的是 runner 架构），需要 x86_64 jmods。
 #
 # ## 插件

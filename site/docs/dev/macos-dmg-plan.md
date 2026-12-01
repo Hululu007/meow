@@ -209,7 +209,7 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
 
 ### 2.3 CI 骨架（细节见 §三）
 
-矩阵两跑：`macos-13`（x86_64）+ `macos-14`（arm64），各自 `tauri build --target … --bundles app,dmg`，
+首版单跑：`macos-15`（arm64）`tauri build --target aarch64-apple-darwin --bundles app,dmg`，
 产物作为两个 artifact。公开仓库 macOS runner 免费（私有仓按 10× 计费）。
 
 **关键约束**：VM 与 CI 必须跑**同一份 `build-macos.sh` + `verify-macos.sh`**，
@@ -265,7 +265,7 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
   "script": "client/apps/desktop/build-macos.sh",
   "args": ["--arch", "x86_64"],
   "runner": "macos",
-  "why_macos": "Xcode toolchain + dmg bundler；arm64 用 macos-14 原生 runner"
+  "why_macos": "Xcode toolchain + dmg bundler；arm64 用 macos-15 原生 runner"
 }
 ```
 
@@ -283,11 +283,7 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
        strategy:
          matrix:
            include:
-             - runner: macos-13
-               target: x86_64-apple-darwin
-               arch: x86_64
-               asset: x64
-             - runner: macos-14
+             - runner: macos-15
                target: aarch64-apple-darwin
                arch: arm64
                asset: arm64
@@ -311,8 +307,10 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
 
 > 前缀后必须紧跟数字（现有约定）；不要另造 `macos-*` 之类未登记的 tag，不会触发。
 
-> `macos-13` 是 GitHub 上最后的 Intel runner；若上游下线，x86_64 改为在 `macos-14`
-> 上交叉编（Rust/Swift 可交叉，插件二进制本来就按架构下载，不受影响）。
+> **实测（2026-12-01）**：`macos-13`（Intel）与 `macos-14` 在该仓库均不可用
+> （job 启动即 cancelled，无 runner 分配）；`macos-15` 正常（`_ios` 一直用它）。
+> x86_64 的 dmg 目前由本地 Intel VM 产出；要 CI 出 x64，可在 `macos-15` 上
+> `rustup target add x86_64-apple-darwin` 交叉编，唯一卡点是 jlink 的 x86_64 jmods。
 
 ### 3.4 缓存（决定 CI 是 25 分钟还是 8 分钟）
 
