@@ -194,6 +194,7 @@ public final class LocalSpiderHost {
                 DexClassLoader same = BY_HASH.get(hash);
                 if (same != null) {
                     LOADERS.put(jarUrl, same);
+                    core.Jars.invalidateClassCache();
                     return true;
                 }
             }
@@ -202,6 +203,15 @@ public final class LocalSpiderHost {
                     ctx.getClassLoader());
             LOADERS.put(jarUrl, loader);
             if (hash != null && !hash.isEmpty()) BY_HASH.put(hash, loader);
+            /*
+             * ★ 新 jar 可用 → 作废 host 的类名存在性缓存（core.Jars 代次 +1）。
+             *
+             * 实测（2026-12-01 .76 肥猫源）：首次导入时探测早于 jar 就绪，
+             * SPIDER_CLASS_MEMO 把 41 个站全记成「类不存在」；之后 jar 下载并
+             * 加载成功、站点实际能搜能播，但代次没变 → 缓存永远返回 false，
+             * 「设置 → 站点明细 → 未生效」一直挂着 39 条，只有再导入一次才恢复。
+             */
+            core.Jars.invalidateClassCache();
             /*
              * 这里**不要**调 seedJarInitFor：普通 jar（肥猫等）的 Init 会被提前初始化，
              * 之后它的 searchContent 反而抛 JSONException（实测 2026-11-23 AppRJ 回归）。
