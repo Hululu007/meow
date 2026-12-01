@@ -817,7 +817,7 @@ final class DebugServer {
                 int gwPort = 0;
                 int locals = 0;
                 try {
-                    gw = GatewayServer.isRunning();
+                    gw = GatewayServer.isRunningNow();
                     gwPort = GatewayServer.port();
                 } catch (Throwable ignored) {
                 }
@@ -1379,7 +1379,7 @@ final class DebugServer {
                 int gwPort = 0;
                 int locals = 0;
                 try {
-                    gw = GatewayServer.isRunning();
+                    gw = GatewayServer.isRunningNow();
                     gwPort = GatewayServer.port();
                 } catch (Throwable ignored) {
                 }

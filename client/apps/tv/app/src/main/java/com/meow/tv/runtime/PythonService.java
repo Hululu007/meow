@@ -92,6 +92,7 @@ public class PythonService extends Service {
             if (!RuntimeModuleHost.pythonInstalled(getApplicationContext())) {
                 state(false, 0, "", "Python 运行时模块未安装");
                 android.util.Log.i(TAG, "python module not installed");
+                com.meow.tv.ProcessLog.append(this, "warn", "py", "runtime module not installed");
                 return;
             }
             String moduleVersion = RuntimeModuleHost.pythonVersion(getApplicationContext());
@@ -140,6 +141,8 @@ public class PythonService extends Service {
             }
             int pushed = pushScripts(scripts, port);
             android.util.Log.i(TAG, "python ready: port=" + port + ", scripts pushed=" + pushed);
+            com.meow.tv.ProcessLog.append(this, "info", "py",
+                    "python ready port=" + port + " scripts=" + pushed);
             state(true, port, moduleVersion, "");
             /*
              * 不在这里写 policy：本服务跑在 :py 进程，而 shared 的 DataPaths
@@ -149,6 +152,8 @@ public class PythonService extends Service {
         } catch (Throwable t) {
             state(false, 0, "", t.getClass().getSimpleName() + ": " + t.getMessage());
             android.util.Log.w(TAG, "python boot failed", t);
+            com.meow.tv.ProcessLog.append(this, "error", "py",
+                    "boot failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
         }
     }
 

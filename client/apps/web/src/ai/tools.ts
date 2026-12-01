@@ -122,6 +122,19 @@ export interface MeowState {
    */
   memory?: { rssMB: number; availMB: number }
   /**
+   * TV 壳原生网关状态（2026-12-01）。
+   *
+   * <p>后端 health 只说明"当前 base 可达"，不说明本机网关处于什么形态；
+   * `mode=paused` / `api` 与页面不一致 / crash 记录只有原生侧知道。
+   */
+  native?: {
+    mode?: string
+    api?: string
+    gatewayRunning?: boolean
+    lastError?: string
+    crash?: string
+  }
+  /**
    * 线程池水位 + 上次搜索耗时（2026-11-27）。
    *
    * <p>「点什么都慢」最常见的原因是请求池被占满（实测 12 个并发搜索后
@@ -135,6 +148,18 @@ export interface MeowState {
     searchActive: number
     searchQueue: number
     lastSearchMs: number
+    /** 已进入 worker 的任务（含在闸门排队） */
+    searchInflight?: number
+    /** 真正在跑 spider 的任务 */
+    searchRunning?: number
+    /** 卡在搜索闸门上的任务数（>0 且长时间不降 = 池子被堵） */
+    searchGateWait?: number
+    /** 慢源闸门剩余许可（0 = 慢源全忙/泄漏） */
+    searchSlowGatePermits?: number
+    /** 单源超时累计次数 */
+    searchTimeouts?: number
+    searchRounds?: number
+    searchSlowEmptySkipped?: number
   }
   /** 脚本运行时（jsRuntime/pyRuntime）—— 最近三个月最高频的故障域 */
   runtime?: { url: string; ok: boolean; py: string; breaker: string; fails: number }
@@ -238,6 +263,24 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
             searchActive: Number(health.searchActive ?? 0),
             searchQueue: Number(health.searchQueue ?? 0),
             lastSearchMs: Number(health.lastSearchMs ?? 0),
+            searchInflight:
+              health.searchInflight != null ? Number(health.searchInflight) : undefined,
+            searchRunning:
+              health.searchRunning != null ? Number(health.searchRunning) : undefined,
+            searchGateWait:
+              health.searchGateWait != null ? Number(health.searchGateWait) : undefined,
+            searchSlowGatePermits:
+              health.searchSlowGatePermits != null
+                ? Number(health.searchSlowGatePermits)
+                : undefined,
+            searchTimeouts:
+              health.searchTimeouts != null ? Number(health.searchTimeouts) : undefined,
+            searchRounds:
+              health.searchRounds != null ? Number(health.searchRounds) : undefined,
+            searchSlowEmptySkipped:
+              health.searchSlowEmptySkipped != null
+                ? Number(health.searchSlowEmptySkipped)
+                : undefined,
           }
         : undefined
     const runtimeInfo = runtime
@@ -270,6 +313,26 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
         }
       })
     }
+    let native: MeowState['native'] = undefined
+    try {
+      const tv = (window as unknown as {
+        meowTv?: { connState?: () => string; crashLog?: () => string }
+      }).meowTv
+      const raw = tv?.connState?.()
+      if (raw) {
+        const c = JSON.parse(raw) as Record<string, unknown>
+        native = {
+          mode: c.mode ? String(c.mode) : undefined,
+          api: c.api ? String(c.api) : undefined,
+          gatewayRunning: typeof c.gatewayRunning === 'boolean' ? c.gatewayRunning : undefined,
+          lastError: c.lastError ? String(c.lastError).slice(0, 200) : undefined,
+        }
+        const crash = tv?.crashLog?.()
+        if (crash) native.crash = String(crash).slice(0, 1200)
+      }
+    } catch {
+      /* 非 TV/老壳 */
+    }
     return ok(
       {
         version: String(health.version || ''),
@@ -286,6 +349,7 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
         logLevel,
         logFile,
         memory,
+        native,
         pool,
         runtime: runtimeInfo,
         metrics: Object.keys(metricInfo).length ? metricInfo : undefined,
@@ -928,6 +992,19 @@ export function filterLogs(
   return { items: hit.slice(-limit), matched: hit.length, scanned: all.length }
 }
 
+/** 客户端日志（JS 错误 + 网络失败 + logEvent），按时间升序。 */
+function collectClientEntries(): LogEntry[] {
+  return [...readClientLogs(), ...readEvents()]
+    .map((i) => ({
+      at: Number(i.at) || 0,
+      level: String(i.level || 'info'),
+      tag: String(i.tag || 'ui'),
+      text: String(i.text || ''),
+      count: typeof i.count === 'number' && i.count > 1 ? i.count : undefined,
+    }))
+    .sort((a, b) => a.at - b.at)
+}
+
 /**
  * 日志查询。
  *
@@ -954,16 +1031,7 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
     // 客户端日志：JS 错误 / 网络记录 / 页面事件。服务端看不到"点了没反应"，
     // 而这类报障占真实反馈的多数。
     if (input.source === 'client') {
-      const allCli: LogEntry[] = [...readClientLogs(), ...readEvents()]
-        .map((i) => ({
-          at: Number(i.at) || 0,
-          level: String(i.level || 'info'),
-          tag: String(i.tag || 'ui'),
-          text: String(i.text || ''),
-          count: typeof i.count === 'number' && i.count > 1 ? i.count : undefined,
-        }))
-        .sort((a, b) => a.at - b.at)
-      const { items, matched, scanned } = filterLogs(allCli, input)
+      const { items, matched, scanned } = filterLogs(collectClientEntries(), input)
       return ok(
         { items, matched, scanned, dropped: 0, file: '' },
         items.length
@@ -980,13 +1048,34 @@ export async function meowLogs(input: LogsInput = {}): Promise<ToolResult<{
         // 增量：只拉 id 更大的（上限给够，过滤仍在本地做）
         ? await fetchServerLogs({ since, limit: 500 }).catch(() => null)
         : await fetchServerLogs({ limit: 2000 }).catch(() => null)
-    if (!r) return fail('后端不可达（/api/logs 无响应）')
+    /*
+     * 后端日志读不到时回退到客户端日志。
+     *
+     * <p>2026-12-01 投影仪实测：后端地址残留/网关没起时，`/api/logs` 本身
+     * 就打不通，旧实现直接返回「后端不可达」——而答案恰恰在客户端：
+     * `__meowDiag.netFail` 里是成百条 `Failed to fetch`。不把这份现场交出去，
+     * AI 只能说"连不上"，用户永远不知道该改哪里。
+     */
+    const fallbackClient = (why: string): ToolResult<{
+      items: LogEntry[]; matched: number; scanned: number; dropped?: number; file?: string
+    }> => {
+      const { items, matched, scanned } = filterLogs(collectClientEntries(), {
+        ...input,
+        source: 'client',
+      })
+      if (!items.length) return fail(why)
+      return ok(
+        { items, matched, scanned, dropped: 0, file: '' },
+        `后端日志不可用（${why}），已回退 ${items.length} 条客户端日志`,
+      )
+    }
+    if (!r) return fallbackClient('后端不可达（/api/logs 无响应）')
     if (r.state === 'unsupported') {
       // 旧后端没有这个端点：明确区分"没有日志"与"读不到日志"
-      return fail(r.detail || '后端版本较旧，没有 /api/logs 端点（需要 0.9.16+）')
+      return fallbackClient(r.detail || '后端版本较旧，没有 /api/logs 端点（需要 0.9.16+）')
     }
-    if (r.state === 'unreachable') return fail(`连不上后端：${r.detail || ''}`)
-    if (r.state !== 'ok' || !r.data) return fail(r.detail || '读取日志失败')
+    if (r.state === 'unreachable') return fallbackClient(`连不上后端：${r.detail || ''}`)
+    if (r.state !== 'ok' || !r.data) return fallbackClient(r.detail || '读取日志失败')
 
     const raw = fromFile ? r.data.fileItems || [] : r.data.items || []
     const all: LogEntry[] = raw.map((i: any) => ({

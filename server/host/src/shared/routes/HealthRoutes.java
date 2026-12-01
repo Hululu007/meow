@@ -188,10 +188,36 @@ public final class HealthRoutes {
         public volatile int slowStreak;
         /** 结构性慢源"被放弃等待"的累计次数（只统计，不参与拉黑）。 */
         public volatile int softTimeout;
+        /**
+         * 连续多少次"慢且空"（成功返回空结构但耗时 ≥ 默认预算）。
+         *
+         * <p>结构性慢源（Gulu：jar 内置 3 次重试，9~11 秒）本意是保留在慢通道
+         * 里等它的结果；但如果它每次都慢且空，保留它就等于每轮白等 10 秒。
+         * 连续 {@link #SLOW_EMPTY_STREAK} 次后临时跳过（指数退避 5→10→20→30 分钟），
+         * 任意一次有内容或快速返回立刻清零。
+         */
+        public volatile int slowEmptyStreak;
+        /** 最近一次"慢且空"的时刻，{@link #isSlowEmptySkipped} 的 TTL 起点。 */
+        public volatile long lastSlowEmptyAt;
+        /** 上一次慢空 TTL 到期放行的时刻（放行本身也要节流）。 */
+        public volatile long lastSlowEmptyProbeAt;
     }
 
     private static final Map<String, SiteHealth> HEALTH = new ConcurrentHashMap<>();
     private static final int HEALTH_DEGRADE_STREAK = 3;
+    /** 连续几次"慢且空"触发临时跳过（3 轮搜索，约 1 分钟内的自然使用）。 */
+    private static final int SLOW_EMPTY_STREAK = 3;
+    /** 慢空跳过的初始 TTL；连续触发按 2 倍退避。 */
+    private static final long SLOW_EMPTY_TTL_MS = 5L * 60 * 1000;
+    private static final long SLOW_EMPTY_MAX_TTL_MS = 30L * 60 * 1000;
+    /**
+     * "慢且空"的耗时门槛。
+     *
+     * <p>与 ApiServer 里 `slow-empty` 日志的 5 秒一致：正常源 0.1~1s，
+     * 超过 5s 说明它在等网络且结果还是空，已经明显拖住收尾。
+     * （Gulu 实测 6~11s，YGP 20s；用 8s 预算会把 6s 那档漏掉。）
+     */
+    private static final long SLOW_EMPTY_MIN_MS = 5_000L;
     /**
      * 主动探活的单站超时。
      *
@@ -298,6 +324,23 @@ public final class HealthRoutes {
                 pushWindow(h, 1);
             } else {
                 pushWindow(h, 0);
+            }
+            /*
+             * 慢且空的连续性（2026-12-01 Gulu 实测）：
+             * 结构性慢源仍保留在慢通道，但如果它每次都是"跑满 10 秒、结果为空"，
+             * 就不该每轮都让整轮搜索等它。连续 3 次慢空 → 临时跳过 5 分钟起，
+             * 指数退避到 30 分钟；任意一次有内容或快速返回立刻清零。
+             */
+            boolean slowEmptyNow = count == 0 && costMs >= SLOW_EMPTY_MIN_MS;
+            if (slowEmptyNow) {
+                h.slowEmptyStreak++;
+                if (h.slowEmptyStreak >= SLOW_EMPTY_STREAK) {
+                    h.lastSlowEmptyAt = System.currentTimeMillis();
+                }
+            } else {
+                h.slowEmptyStreak = 0;
+                h.lastSlowEmptyAt = 0;
+                h.lastSlowEmptyProbeAt = 0;
             }
             /*
              * 慢且空 → 标记。5 秒是"明显拖住收尾"的门槛：正常源 0.1~1s，
@@ -563,6 +606,35 @@ public final class HealthRoutes {
             return false;
         }
         return true;
+    }
+
+    /**
+     * 连续慢空源是否本轮跳过。
+     *
+     * <p>与 {@link #isTimeoutSkipped} 的区别：这类源**没有超时**（它能在预算内
+     * 返回），只是慢且空；结构性慢豁免让它们不会被超时拉黑，于是每轮都拖住收尾。
+     * 这里按"慢空连续次数"做临时跳过，TTL 指数退避，放行一次后仍空则继续跳过。
+     */
+    public static boolean isSlowEmptySkipped(String site) {
+        SiteHealth h = HEALTH.get(site);
+        if (h == null || h.slowEmptyStreak < SLOW_EMPTY_STREAK) return false;
+        long now = System.currentTimeMillis();
+        long since = Math.max(h.lastSlowEmptyAt, h.lastSlowEmptyProbeAt);
+        if (since > 0 && now - since > slowEmptyTtl(h.slowEmptyStreak)) {
+            h.lastSlowEmptyProbeAt = now;
+            saveQuietly();
+            return false;
+        }
+        return true;
+    }
+
+    /** 慢空跳过 TTL：3 次→5m，4 次→10m，5 次→20m，≥6 次→30m 封顶。 */
+    private static long slowEmptyTtl(int streak) {
+        long ttl = SLOW_EMPTY_TTL_MS;
+        for (int i = SLOW_EMPTY_STREAK; i < streak && ttl < SLOW_EMPTY_MAX_TTL_MS; i++) {
+            ttl *= 2;
+        }
+        return Math.min(ttl, SLOW_EMPTY_MAX_TTL_MS);
     }
 
     /** 该站最近一次成功耗时；没记录过返回 0。 */
@@ -870,6 +942,10 @@ public final class HealthRoutes {
                         .put("costEmaMs", h.costEmaMs)
                         .put("slowStreak", h.slowStreak)
                         .put("softTimeout", h.softTimeout)
+                        // 慢空退避（2026-12-01）：连跑满预算还空 → 临时跳过
+                        .put("slowEmptyStreak", h.slowEmptyStreak)
+                        .put("lastSlowEmptyAt", h.lastSlowEmptyAt)
+                        .put("lastSlowEmptyProbeAt", h.lastSlowEmptyProbeAt)
                         .put("lastEmpty", h.lastEmpty)
                         // 窗口压成 "1010..." 字符串：16 次调用只占 16 字节，
                         // 比 JSONArray 省一半以上，且读回解析简单。
@@ -947,6 +1023,9 @@ public final class HealthRoutes {
                 h.costEmaMs = o.optLong("costEmaMs");
                 h.slowStreak = o.optInt("slowStreak");
                 h.softTimeout = o.optInt("softTimeout");
+                h.slowEmptyStreak = o.optInt("slowEmptyStreak");
+                h.lastSlowEmptyAt = o.optLong("lastSlowEmptyAt");
+                h.lastSlowEmptyProbeAt = o.optLong("lastSlowEmptyProbeAt");
                 h.lastEmpty = o.optBoolean("lastEmpty");
                 h.timeoutStreak = o.optInt("timeoutStreak");
                 h.lastTimeoutAt = o.optLong("lastTimeoutAt");

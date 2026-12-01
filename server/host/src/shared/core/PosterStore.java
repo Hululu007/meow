@@ -72,11 +72,32 @@ public final class PosterStore {
      * <p>命中时原来每次 `Files.readAllBytes`：容器在 SSD 上几毫秒，
      * 但 TV/盒子的海报墙经常挂 U 盘或网络盘，一次几十毫秒 × 24 张就是秒级。
      * 最近读过的图直接进内存，上限 64MB（约 400 张 l_ 大图）。
+     *
+     * <p>32 位 Android 压到 16MB：那类设备的 ART 在聚合搜索时对**标记对象量**
+     * 极敏感（实测任何一次 GC 都可能 SIGABRT），64MB 常驻图缓存属于纯 live set，
+     * 会放大每次 GC 的代价。16MB 仍够首屏 24 张，只是二次访问多读几次盘。
      */
-    private static final long MEM_MAX = 64L * 1024 * 1024;
+    private static final long MEM_MAX = is32BitAndroid() ? 16L * 1024 * 1024 : 64L * 1024 * 1024;
     private static final LinkedHashMap<String, byte[]> MEM =
             new LinkedHashMap<>(256, 0.75f, true);
     private static long MEM_BYTES;
+
+    /** 与 ApiServer.is32BitAndroid 同一判据（shared 里不能互相引用私有方法）。 */
+    private static boolean is32BitAndroid() {
+        try {
+            Class<?> b = Class.forName("android.os.Build");
+            String[] abis = (String[]) b.getField("SUPPORTED_64_BIT_ABIS").get(null);
+            if (abis != null && abis.length == 0) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> c = Class.forName("android.os.Process");
+            Object r = c.getMethod("is64Bit").invoke(null);
+            return r instanceof Boolean && !((Boolean) r);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     /**
      * 索引落盘 / 异步写盘共用的守护线程。

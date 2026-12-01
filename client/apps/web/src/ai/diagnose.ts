@@ -89,12 +89,22 @@ interface NetRecord {
   ok: boolean
   ms: number
   error: string | null
+  /** 采样时间（diagnostics.ts 有；老数据可能没有） */
+  at?: number
 }
 
 export interface DiagSources {
   player?: PlayerDebug | null
   hlsError?: string | null
   netFail?: NetRecord[]
+  /**
+   * TV 壳原生 prefs 里的后端地址（`meowTv.connState().api`）。
+   *
+   * <p>2026-12-01 投影仪实测：页面 localStorage 残留 127.0.0.1:9978，
+   * 原生已是 192.168.1.20，两者不一致时所有 `/api/*` 都打空。
+   * 有它才能把「地址不一致」和「后端真挂了」区分开。
+   */
+  nativeApi?: string
   errors?: Array<{ message: string; url?: string }>
   backendLogs?: Array<{ level: string; tag?: string; text: string }>
   route?: string
@@ -156,12 +166,25 @@ export function collectSources(extra: Partial<DiagSources> = {}): DiagSources {
           count: rawSearch.count,
         }
       : null
+  /*
+   * TV 壳原生后端地址（唯一真源）。读不到（非 TV/老壳）就是空串，
+   * 此时地址不一致规则自然不触发。
+   */
+  let nativeApi = ''
+  try {
+    const tv = w.meowTv as { connState?: () => string } | undefined
+    const raw = tv && typeof tv.connState === 'function' ? tv.connState() : ''
+    if (raw) nativeApi = String((JSON.parse(raw) as { api?: unknown }).api || '')
+  } catch {
+    /* 忽略 */
+  }
   return {
     player: dbg,
     hlsError: (dbg?.lastError as string | null) ?? null,
     netFail: diag?.netFail ? diag.netFail() : [],
     errors: diag?.errors ? diag.errors() : [],
     search,
+    nativeApi,
     route: location.hash || '',
     ...extra,
   }
@@ -237,6 +260,48 @@ function isTranscodeSourceFail(s: DiagSources): boolean {
 function firstBackend(s: DiagSources, re: RegExp): string {
   const hit = (s.backendLogs || []).find((l) => re.test(l.text || ''))
   return hit ? hit.text : ''
+}
+
+/** URL 的 origin；畸形 URL 返回空串。 */
+function originOf(u: string): string {
+  if (!u) return ''
+  try {
+    return new URL(u, location.href).origin
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 最近 60 秒内失败的 `/api/*` 请求（网络层失败，不含源站 4xx/5xx）。
+ *
+ * <p>只看 API 路径：视频分片/CDN 的成片失败属于源站问题，不能拿来判后端死活。
+ */
+function recentApiNetFails(s: DiagSources, windowMs = 60_000): NetRecord[] {
+  const now = Date.now()
+  return (s.netFail || []).filter((n) => {
+    if (!/\/api\//.test(n.url || '')) return false
+    if (!(n.error || n.status === 0)) return false
+    return !n.at || now - n.at <= windowMs
+  })
+}
+
+/** 失败的 API 请求集中在哪个 origin（取出现最多的）。 */
+function apiFailOrigin(fails: NetRecord[]): string {
+  const count = new Map<string, number>()
+  for (const f of fails) {
+    const o = originOf(f.url)
+    if (o) count.set(o, (count.get(o) || 0) + 1)
+  }
+  let best = ''
+  let n = 0
+  for (const [o, c] of count) {
+    if (c > n) {
+      best = o
+      n = c
+    }
+  }
+  return best
 }
 
 /** 换线路的建议：把当前线路排除掉，剩下的作为选项 */
@@ -417,6 +482,60 @@ const RULES: Rule[] = [
   },
   {
     /*
+     * 页面请求的后端地址与设备配置不一致（2026-12-01 投影仪实测）。
+     *
+     * 典型：原生 prefs 已切到 192.168.1.20（远端），页面 localStorage 还留着
+     * 127.0.0.1:9978（已停用的本机网关）→ 每 2 秒 `/api/_hb` Failed to fetch，
+     * 而 `/api/health` 永远打不到。旧诊断只看后端日志，命中不了这类"本端地址错"。
+     */
+    code: 'BACKEND_BASE_MISMATCH',
+    severity: 'blocking',
+    confidence: 'high',
+    match: (s) => {
+      const fails = recentApiNetFails(s)
+      if (fails.length < 5) return false
+      const origin = apiFailOrigin(fails)
+      const native = originOf(s.nativeApi || '')
+      return !!origin && !!native && origin !== native
+    },
+    detail: (s) => {
+      const fails = recentApiNetFails(s)
+      return `${fails.length} 次 /api 请求失败在 ${apiFailOrigin(fails)}，`
+        + `设备配置是 ${s.nativeApi || '(空)'}`
+    },
+    suggestion: () => ({
+      action: 'retry',
+      text: '页面用的后端地址和设备配置不一致（常见于从本机网关切回远端后旧地址残留）。刷新页面；仍不行到「设置 → 连接设置」保存一次地址。',
+    }),
+  },
+  {
+    /*
+     * 后端/本机网关整体不可达：最近的 /api 请求成批网络失败，且地址没配错。
+     *
+     * <p>与"某个源 500"区分开：这里只算网络层失败（status=0 / Failed to fetch），
+     * 源站 4xx/5xx 不算——那属于源问题，不能把用户引去重启后端。
+     */
+    code: 'BACKEND_UNREACHABLE',
+    severity: 'blocking',
+    confidence: 'medium',
+    match: (s) => {
+      const fails = recentApiNetFails(s)
+      if (fails.length < 5) return false
+      const origin = apiFailOrigin(fails)
+      const native = originOf(s.nativeApi || '')
+      return !!origin && (!native || origin === native)
+    },
+    detail: (s) => {
+      const fails = recentApiNetFails(s)
+      return `${fails.length} 次 /api 请求网络失败（${apiFailOrigin(fails)}）`
+    },
+    suggestion: () => ({
+      action: 'retry',
+      text: '后端或本机网关当前不可达。TV 先看「设置 → 本机执行」是否已启用；远端部署检查后端地址与服务是否在跑，再点重试。',
+    }),
+  },
+  {
+    /*
      * 聚合搜索一条都没搜到（2026-11-27，AI 面板"为什么什么都搜不到"）。
      *
      * 判据要有"参与源数"才成立：只有真的跑了源、且 0 条结果才算。
@@ -566,6 +685,12 @@ export function diagnose(s: DiagSources): Diagnosis {
     // 规则命中本质是"对 hls/player 数据的解读"，归到 hls 最贴切。
     evidence.push({ kind: 'hls', detail: `命中规则 ${h.code}` })
   }
+  // 命中规则的 detail 是排障最关键的上下文（如"请求打到 9978，设备配置是 .20"）
+  try {
+    evidence.push({ kind: 'backend', detail: main.detail(s) })
+  } catch {
+    /* 单条 detail 失败不影响结论 */
+  }
 
   return {
     ok: true,
@@ -599,5 +724,7 @@ export const CAUSE_LABEL: Record<string, string> = {
   SOURCE_EMPTY_LIST: '源已失效',
   DANMAKU_ONLY: '仅弹幕缺失',
   CORS_BLOCKED: '跨域被拦',
+  BACKEND_BASE_MISMATCH: '后端地址不一致',
+  BACKEND_UNREACHABLE: '后端不可达',
   WEBVIEW_TOO_OLD: 'WebView 过旧',
 }

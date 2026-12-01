@@ -37,6 +37,14 @@ public final class TraceRoutes {
 
     private static volatile ContextProvider contextProvider;
 
+    /**
+     * 客户端在下载诊断包前 POST 上来的现场（客户端日志/netFail/原生崩溃）。
+     * 只保留最近一份；随包写入 client.json，超过 10 分钟不采用。
+     */
+    private static volatile String CLIENT_BUNDLE_JSON = "";
+    private static volatile long CLIENT_BUNDLE_AT = 0L;
+    private static final int CLIENT_BUNDLE_MAX = 512 * 1024;
+
     /** 单 IP 上报限流：60 次/分钟；链路是"失败才常报"，这个额度够用。 */
     private static final Map<String, long[]> UPLOAD_WINDOW = new HashMap<>();
     private static final int UPLOAD_MAX = 60;
@@ -69,6 +77,10 @@ public final class TraceRoutes {
             }
             if (path.equals("/api/diagnostics/bundle")) {
                 handleBundle(ex);
+                return;
+            }
+            if (path.equals("/api/diagnostics/client")) {
+                handleClientBundle(ex);
                 return;
             }
             handleTrace(ex);
@@ -195,6 +207,45 @@ public final class TraceRoutes {
 
     // ---------------------------------------------------------------- 诊断包
 
+    // ---------------------------------------------------------------- 诊断包（客户端现场）
+
+    /**
+     * 接收前端在下载诊断包前 POST 的客户端现场。
+     *
+     * <p>客户端日志（含持久化事件、netFail、原生 crash）只存在于浏览器/WebView，
+     * 后端无法直接读取；先收下再随 zip 打包，用户下载的包才是完整现场。
+     * 只保留最近一份，10 分钟后过期；请求体上限 512KB。
+     */
+    private static void handleClientBundle(HttpExchange ex) throws IOException {
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            Api.sendError(ex, 405, "只支持 POST");
+            return;
+        }
+        String body = Api.read(ex.getRequestBody());
+        if (body == null || body.trim().isEmpty()) {
+            Api.sendError(ex, 400, "空请求体");
+            return;
+        }
+        if (body.length() > CLIENT_BUNDLE_MAX) {
+            Api.sendError(ex, 413, "客户端现场过大（上限 512KB）");
+            return;
+        }
+        try {
+            new JSONObject(body); // 只接受合法 JSON
+        } catch (Exception e) {
+            Api.sendError(ex, 400, "不是合法 JSON");
+            return;
+        }
+        CLIENT_BUNDLE_JSON = body;
+        CLIENT_BUNDLE_AT = System.currentTimeMillis();
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", true).put("bytes", body.length());
+        } catch (Exception ignored) {
+        }
+        Api.sendJson(ex, 200, out.toString());
+    }
+
     private static void handleBundle(HttpExchange ex) throws IOException {
         if (!"GET".equalsIgnoreCase(ex.getRequestMethod())) {
             Api.sendError(ex, 405, "只支持 GET");
@@ -224,6 +275,15 @@ public final class TraceRoutes {
             if (p != null) {
                 JSONObject ctx = p.collect();
                 if (ctx != null) put(zip, "context.json", ctx.toString());
+            }
+            /*
+             * 客户端现场：只接受 10 分钟内的上报，避免把很久以前的错误
+             * 当成"这次问题"打包；没有上报就不写该文件。
+             */
+            String client = CLIENT_BUNDLE_JSON;
+            if (client != null && !client.isEmpty()
+                    && System.currentTimeMillis() - CLIENT_BUNDLE_AT < 10 * 60_000L) {
+                put(zip, "client.json", client);
             }
             zip.finish();
         } catch (Exception e) {

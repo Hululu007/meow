@@ -47,8 +47,71 @@ public final class TraceStore {
     private static String writerDay = "";
     private static long fileBytes = 0;
     private static long dropped = 0;
+    /** 超过这个时长还没有 endedAt 的链路判为挂起（毫秒）。 */
+    private static final long HUNG_MS = 120_000L;
+    private static volatile boolean sweeperStarted;
 
     private TraceStore() {
+    }
+
+    /**
+     * 挂起链路 watchdog（2026-12-01）。
+     *
+     * <p>后端请求卡死（线程池/闸门/网络）时 span 不会结束、trace 也没有 endedAt，
+     * 诊断中心看到的是一条"永远在跑"的链路而不是失败。这里每 30 秒把超过
+     * {@link #HUNG_MS} 仍未结束的链路标成 TRACE_TIMEOUT/ok=false，并补一条伪 span，
+     * 让 AI/日志能直接指出"卡住了"。
+     */
+    private static void startSweeper() {
+        if (sweeperStarted) return;
+        sweeperStarted = true;
+        try {
+            java.util.concurrent.ScheduledExecutorService se =
+                    java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                        Thread t = new Thread(r, "meow-trace-sweep");
+                        t.setDaemon(true);
+                        return t;
+                    });
+            se.scheduleWithFixedDelay(TraceStore::sweepHung, 30, 30,
+                    java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static synchronized void sweepHung() {
+        try {
+            long now = System.currentTimeMillis();
+            for (JSONObject t : RING) {
+                if (t == null) continue;
+                long started = t.optLong("startedAt", 0);
+                long ended = t.optLong("endedAt", 0);
+                if (started <= 0 || ended > 0 || now - started < HUNG_MS) continue;
+                t.put("endedAt", now);
+                t.put("ok", false);
+                t.put("code", "TRACE_TIMEOUT");
+                JSONArray spans = t.optJSONArray("spans");
+                if (spans == null) {
+                    spans = new JSONArray();
+                    t.put("spans", spans);
+                }
+                long lastDur = 0;
+                if (spans.length() > 0) {
+                    JSONObject last = spans.optJSONObject(spans.length() - 1);
+                    if (last != null) lastDur = last.optLong("durMs", 0);
+                }
+                spans.put(new JSONObject()
+                        .put("spanId", t.optString("traceId") + "-hung")
+                        .put("stage", "trace")
+                        .put("ok", false)
+                        .put("code", "HUNG")
+                        .put("startMs", Math.max(0, now - started - lastDur))
+                        .put("durMs", Math.max(HUNG_MS, now - started)));
+                LogBuffer.warn("trace", "链路超时判死 " + t.optString("traceId")
+                        + " scene=" + t.optString("scene")
+                        + " 已挂起 " + ((now - started) / 1000) + "s");
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -66,6 +129,7 @@ public final class TraceStore {
             dir = d;
             purgeOld();
             openWriter();
+            startSweeper();
         } catch (Throwable t) {
             core.LogBuffer.warn("trace", "链路落盘不可用：" + t);
         }

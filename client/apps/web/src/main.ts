@@ -36,6 +36,7 @@ import {
   isDesktop,
   pushStatePrefs,
   pushStateProgress,
+  pushStateProgressBeacon,
   removeStateFavorite,
   reportClientLog,
   stateCapabilitySettled,
@@ -763,7 +764,9 @@ function pushOnHide() {
   const key = `${item.site}|${item.vod_id}|${item.ep_at ?? ''}`
   if (key === lastHiddenPush) return
   lastHiddenPush = key
-  // keepalive：普通 fetch 会随页面卸载被砍掉，最后一次进度就到不了后端
+  // keepalive fetch 在旧 WebView（Chromium 66）上直接失败（实测），
+  // 所以先走 sendBeacon；它不可用/入队失败再退回 keepalive fetch。
+  if (pushStateProgressBeacon(item)) return
   void pushStateProgress(item, { keepalive: true })
 }
 

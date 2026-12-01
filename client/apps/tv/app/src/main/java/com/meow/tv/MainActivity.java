@@ -964,8 +964,11 @@ public class MainActivity extends Activity {
         final android.content.Context ctx = getApplicationContext();
         // ★ 不在 onCreate 里立刻起：等首屏那波类加载/解析过去（见 GW_BOOT_DELAY_MS）
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            if (GatewayServer.isRunning()) return;
             new Thread(() -> {
+                // ★ 真实探活只能在后台线程：主线程连 socket 会抛
+                //   NetworkOnMainThreadException，被吞成 false → 每次回前台
+                //   都重排启动并 reload 页面（白闪、打断播放）。
+                if (GatewayServer.isRunningNow()) return;
                 // 前端 4B 的启动线程可能刚拿到启动权：不要并发起第二个
                 if (!beginLocalStart()) return;
                 try {
@@ -994,11 +997,20 @@ public class MainActivity extends Activity {
      * @return 网关是否已就绪
      */
     static boolean startGatewayWatched(android.content.Context ctx) {
+        return startGatewayWatched(ctx, false);
+    }
+
+    /** @param force 用户手动启用（paused 也要放行，见 GatewayService.ACTION_START_FORCE） */
+    /** 最近一次"主动踢启动"的时刻（看护用来避开刚发起的启动）。 */
+    private static volatile long sGatewayStartKickAt = 0L;
+
+    static boolean startGatewayWatched(android.content.Context ctx, boolean force) {
+        sGatewayStartKickAt = android.os.SystemClock.elapsedRealtime();
         android.content.SharedPreferences sp =
                 ctx.getSharedPreferences(PREF, MODE_PRIVATE);
         sp.edit().putLong(K_GW_BOOT, System.currentTimeMillis()).apply();
         long t0 = android.os.SystemClock.elapsedRealtime();
-        boolean up = GatewayServer.start(ctx);
+        boolean up = GatewayServer.start(ctx, force);
         android.util.Log.i("MeowTv", "localGateway(预启)="
                 + (up ? GatewayServer.baseUrl() : "FAILED")
                 + " 耗时 " + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
@@ -1009,8 +1021,15 @@ public class MainActivity extends Activity {
         TvBridge.awaitGatewayReady();
         // 还没到稳定窗口：标记继续留着，进程若在这段时间死掉，下次启动就知道
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            if (!GatewayServer.isRunning()) return;
-            sp.edit().putBoolean(K_GW_FAIL, false).remove(K_GW_BOOT).apply();
+            /*
+             * 稳定窗口到期时的确认必须走后台线程：主线程连 socket 会抛
+             * NetworkOnMainThreadException → 恒 false → K_GW_BOOT 永远清不掉，
+             * 下次冷启动被当成"上次崩过"（32 位非隔离会因此熔断自动启动）。
+             */
+            new Thread(() -> {
+                if (!GatewayServer.isRunningNow()) return;
+                sp.edit().putBoolean(K_GW_FAIL, false).remove(K_GW_BOOT).apply();
+            }, "meow-gw-stable").start();
         }, GW_STABLE_MS);
         return true;
     }
@@ -1145,7 +1164,23 @@ public class MainActivity extends Activity {
                  */
                 boolean want = !MODE_PAUSED.equals(prefs.getString(K_MODE, ""))
                         && (gwWanted || isLocalGateway(prefs.getString(K_API, "")));
-                if (want && GatewayServer.isolateMode() && !GatewayServer.httpListening()) {
+                /*
+                 * 这里**必须**用主线程安全的 isRunning()（读缓存 + 后台探测）。
+                 * 直接调 httpListening() 会在主线程抛 NetworkOnMainThreadException
+                 * → 恒 false → 每 5~20 秒反复 startService、还误报"反复崩溃"。
+                 */
+                boolean up = GatewayServer.isRunning();
+                /*
+                 * 冷启动时 ensureLocalGateway 的启动线程正握着启动权
+                 * （beginLocalStart → startGatewayWatched，最长 12 秒）。
+                 * 看护这时别再插一脚：它会让每次开机都多一条
+                 * "keeper restart #1" 警告和一次重复 startService，
+                 * 诊断时看起来像"网关刚崩过"。
+                 */
+                boolean booting = isLocalStartInFlight()
+                        || (sGatewayStartKickAt > 0
+                        && android.os.SystemClock.elapsedRealtime() - sGatewayStartKickAt < 15_000L);
+                if (want && GatewayServer.isolateMode() && !up && !booting) {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now >= gwNextTryAt) {
                         long delay = gwRetry < GW_RETRY_BACKOFF.length
@@ -1153,6 +1188,8 @@ public class MainActivity extends Activity {
                         if (gwRetry < GW_RETRY_BACKOFF.length) gwRetry++;
                         gwNextTryAt = now + delay;
                         startService(new Intent(MainActivity.this, GatewayService.class));
+                        ProcessLog.append(MainActivity.this, "warn", "gateway",
+                                "keeper restart #" + gwRetry + " next in " + delay + "ms");
                         android.util.Log.i("MeowTv", "gateway keeper: restart #" + gwRetry
                                 + " next in " + delay + "ms");
                         if (gwRetry >= GW_RETRY_BACKOFF.length && !gwGaveUpNotified) {
@@ -1162,7 +1199,11 @@ public class MainActivity extends Activity {
                                     android.widget.Toast.LENGTH_LONG).show();
                         }
                     }
-                } else if (GatewayServer.httpListening()) {
+                } else if (up) {
+                    if (gwRetry > 0) {
+                        ProcessLog.append(MainActivity.this, "info", "gateway",
+                                "keeper recovered after " + gwRetry + " retries");
+                    }
                     gwRetry = 0;
                     gwNextTryAt = 0L;
                     gwGaveUpNotified = false;
@@ -1232,10 +1273,12 @@ public class MainActivity extends Activity {
             if (web == null) return;
             String api = prefs.getString(K_API, "");
             if (api == null || api.isEmpty()) return;
-            injectApiBase(api);
             injectedApi = api;
-            // 用 reload 而不是 loadUrl：保持同一个 origin，localStorage 才在
-            web.reload();
+            // 写入完成后再 reload：否则 evaluateJavascript 会被导航抢掉，
+            // 表现为「网关起来了但页面仍用旧地址/空地址」。
+            injectApiBase(api, () -> {
+                if (web != null) web.reload();
+            });
             // 重载不挂看门狗：都是本机 assets，慢≠打不开（见 armLoadWatchdog 注释）
         });
     }
@@ -1276,11 +1319,20 @@ public class MainActivity extends Activity {
             injectApiBase("");
             injectedApi = "";
             return false;
-        }        injectApiBase(api);
+        }
         // 同步记录：onResume 靠它判断"地址变了没"，不记会重复 reload
         injectedApi = api;
-        // 用 reload 而不是 loadUrl：保持同一个 origin，localStorage 才在
-        web.reload();
+        /*
+         * ★ reload 必须等 localStorage 写完再做（2026-12-01 投影仪实测）。
+         *
+         * evaluateJavascript 是异步入队的；紧接着 web.reload() 会让导航抢占
+         * 渲染线程，这次写入经常被丢掉 —— 结果 prefs 是新地址、localStorage
+         * 还是旧值（如已停用的 127.0.0.1:9978），页面每 2 秒往死端口发
+         * `/api/_hb`，而 injectedApi 已经等于新地址，onResume 也不会再补。
+         */
+        web.evaluateJavascript(injectApiBaseJs(api), v -> {
+            if (web != null) web.reload();
+        });
         // 重载也要重新上表：否则 reload 卡住时没有任何兜底
         // 重载不挂看门狗：都是本机 assets，慢≠打不开（见 armLoadWatchdog 注释）
         return true;
@@ -1304,14 +1356,28 @@ public class MainActivity extends Activity {
 
     /** 把后端地址写进 WebView 的 localStorage（前端 resolveBase 的第一优先级）。 */
     private void injectApiBase(String api) {
+        injectApiBase(api, null);
+    }
+
+    /**
+     * 写入 localStorage，可选写完回调。
+     *
+     * <p>回调用于「写入后立刻 reload」：evaluateJavascript 是异步的，直接
+     * reload 会把这次写入抢掉（2026-12-01 投影仪实测）。
+     */
+    private void injectApiBase(String api, Runnable after) {
+        if (web == null) return;
+        web.evaluateJavascript(injectApiBaseJs(api), after == null ? null : v -> after.run());
+    }
+
+    private static String injectApiBaseJs(String api) {
         // 空地址时直接删键，而不是 setItem('')：resolveBase() 对空串虽也能退回
         // 同源，但留着空键会让"设置页读到 api='' 还是 undefined"在不同路径上不一致。
-        String js = (api == null || api.isEmpty())
+        return (api == null || api.isEmpty())
                 ? "try{localStorage.removeItem('meow.api');"
                   + "localStorage.removeItem('meow.api.scope')}catch(e){}"
                 : "try{localStorage.setItem('meow.api'," + jsonStr(api) + ");"
                   + "localStorage.removeItem('meow.api.scope')}catch(e){}";
-        web.evaluateJavascript(js, null);
     }
 
     private Runnable watchdog;
@@ -1811,11 +1877,23 @@ public class MainActivity extends Activity {
             if (api == null) api = "";
             if (!api.equals(injectedApi)) {
                 injectedApi = api;
-                injectApiBase(api);
                 if (!api.isEmpty()) {
+                    // 写入完成后再重载，避免 evaluateJavascript 被导航抢掉
+                    injectApiBase(api, () -> {
+                        if (web != null) web.reload();
+                    });
                     // 重载不挂看门狗：都是本机 assets，慢≠打不开（见 armLoadWatchdog 注释）
-                    web.reload();
+                } else {
+                    injectApiBase("");
                 }
+            } else {
+                /*
+                 * 地址没变也补写一次（2026-12-01 投影仪实测）：
+                 * 冷启动那次「写入 + reload」有竞争窗口，写入可能已经丢了，
+                 * 而 injectedApi 已被置成新值 → 只靠上面的分支永远修不回来。
+                 * 这里不打 reload，只保证下一个文档/下一次请求读到正确值。
+                 */
+                injectApiBase(api);
             }
         }
         /*
