@@ -36,6 +36,13 @@ function fmtSize(n?: number) {
     : `${Math.round(n / 1024)} KB`
 }
 
+/** macOS dmg 直链：用清单里的版本号拼版本化文件名（Release 里就是这个名）。 */
+function macDmg(arch: 'arm64' | 'x64') {
+  const v = appVersion.value
+  if (!v) return 'https://github.com/upchr/meow/releases/latest'
+  return `https://github.com/upchr/meow/releases/latest/download/Meow-${v}-macos-${arch}.dmg`
+}
+
 async function copySha(name: string, sha?: string) {
   if (!sha) return
   try {
@@ -108,6 +115,29 @@ onMounted(async () => {
         >
           {{ copied === 'pc' ? '已复制 SHA256' : '复制 SHA256' }}
         </button>
+      </article>
+
+      <article class="mw-dl-card">
+        <h3>macOS</h3>
+        <p class="mw-dl-file">
+          Meow-{{ appVersion || '<版本>' }}-macos-arm64.dmg<br />
+          Meow-{{ appVersion || '<版本>' }}-macos-x64.dmg
+        </p>
+        <p class="mw-dl-meta">Apple 芯片 / Intel 按机器选 · 未签名，右键打开</p>
+        <a
+          class="mw-dl-btn"
+          :href="macDmg('arm64')"
+          target="_blank"
+          rel="noreferrer"
+          >下载 Apple 芯片版</a
+        >
+        <a
+          class="mw-dl-btn is-ghost"
+          :href="macDmg('x64')"
+          target="_blank"
+          rel="noreferrer"
+          >下载 Intel 版</a
+        >
       </article>
 
       <article class="mw-dl-card">

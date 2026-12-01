@@ -476,6 +476,14 @@ jobs:
             cp "$f" upload/Meow-unsigned.ipa
             break
           done
+          # macOS dmg 固定名副本（2026-12-01）：站点/文档的 latest/download 直链
+          # 必须文件名稳定，而版本化名字（Meow-<v>-macos-<arch>.dmg）每版都变。
+          # arm64 / x64 各留一份固定名；版本化原名保留，Release 页仍可核对版本。
+          for a in arm64 x64; do
+            f=$(ls upload/Meow-*-macos-$a.dmg 2>/dev/null | head -1 || true)
+            [ -n "$f" ] || continue
+            cp "$f" "upload/Meow-macos-$a.dmg"
+          done
           ls -la upload
           # 公开壳发布守卫：绝不允许源包混进 Release
           # （.ipa 里也不该有：iOS 载荷只有 host.jar + danmu-api 运行时，仍在 IP 外）
@@ -677,7 +685,9 @@ jobs:
             |---|---|
             | `meow-TV-*.apk` | TV 空壳 |
             | `tv-node-*.apk` | TV 运行时模块 |
-            | `meow-setup-*.exe` / `meow-bare-*.exe` | PC 空壳 |
+            | `meow-setup-*.exe` / `meow-bare-*.exe` | PC 空壳（安装包 / 免安装排障用） |
+            | `Meow-*-macos-arm64.dmg` / `Meow-*-macos-x64.dmg` | macOS 空壳（Apple 芯片 / Intel，未签名） |
+            | `Meow-macos-arm64.dmg` / `Meow-macos-x64.dmg` | 固定名，始终指向最新（站点下载用） |
             | `apiserver-*.zip` | PC 后端插件 |
             | `drpy-*.zip` / `danmu-api-*.zip` / `node-*.zip` / `ffmpeg-*.zip` | PC 插件 |
             | `*-darwin-arm64.zip` / `*-darwin-x64.zip` | macOS 插件（按架构） |

@@ -22,10 +22,10 @@
 | [插件系统](./plugin-system.md) | manifest、插件源、校验 |
 | [插件生态统一规范](./plugin-ecosystem.md) | 三端清单/状态/生命周期、迁移路线 |
 | [TV 接入与 Fongmi](./tv-integration.md) | `/config.json`、加载器、签名与分发 |
-| [iOS 端接入（IPA）](./ios-integration.md) | 与 TV 壳的形态对照、能力边界、IPA 发版 CI 与签名（**未实现**） |
-| [iOS 运行时（js / py 源）](./ios-runtime.md) | 端内 Node 跑 drpy + 内嵌 CPython 跑 py、一个地址服务 js+py 的设计与执行清单（**设计稿**） |
+| [iOS 端接入（IPA）](./ios-integration.md) | 与 TV 壳的形态对照、能力边界、IPA 发版 CI 与签名（**1.2.22 起已发布未签名 IPA**） |
+| [iOS 运行时（js / py 源）](./ios-runtime.md) | 端内 Node 跑 drpy + 内嵌 CPython 跑 py、一个地址服务 js+py 的设计与执行清单（**已实现**） |
 | [macOS 构建机（虚拟机装机 · IPA 打包 · 验证）](./macos-build-vm.md) | Windows 上 WHPX 虚拟机装 macOS、离线安装器、抹盘禁区、SSH/Guest Tools/VNC、Xcode 26 与未签名 IPA 的构建和验收 |
-| [macOS 桌面端（dmg）落地方案](./macos-dmg-plan.md) | VM x86_64 全链路（构建/安装/运行验证）与 arm64、universal、签名公证、CI 的融入顺序（**设计稿**） |
+| [macOS 桌面端（dmg）落地方案](./macos-dmg-plan.md) | VM x86_64 全链路（构建/安装/运行验证）与 arm64、universal、签名公证、CI 的融入顺序（**1.3.8 起已发布双架构 dmg**） |
 | [数据与状态](./data-state.md) | 数据目录、policy.json、跨端通道 |
 | [Docker 部署](./docker.md) | 四容器、`.env`、排障、多架构 |
 | [公网部署与访问控制](./public-deployment.md) | 端口收口、令牌分层、三端影响、验收断言 |
