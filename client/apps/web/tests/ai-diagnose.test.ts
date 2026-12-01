@@ -373,3 +373,51 @@ describe('诊断：本端没有转码能力', () => {
     expect(CAUSE_LABEL.TRANSCODE_UNAVAILABLE).toBe('本端无法转码')
   })
 })
+
+describe('诊断：后端地址/连通性（2026-12-01 投影仪）', () => {
+  const now = Date.now()
+  function fails(to: string, n = 6) {
+    return Array.from({ length: n }, (_, i) => ({
+      method: 'GET',
+      url: to + '/api/_hb',
+      status: null,
+      ok: false,
+      ms: 5,
+      error: 'Failed to fetch',
+      at: now - i * 2000,
+    }))
+  }
+
+  it('页面地址与原生 prefs 不一致 → BACKEND_BASE_MISMATCH', () => {
+    const d = diagnose(s({ netFail: fails('http://127.0.0.1:9978'), nativeApi: 'http://192.168.1.20:30010' }))
+    expect(d.cause?.code).toBe('BACKEND_BASE_MISMATCH')
+    expect(d.cause?.severity).toBe('blocking')
+    expect(d.suggestion.action).toBe('retry')
+    expect(d.evidence.some((e) => e.detail.includes('9978') && e.detail.includes('192.168.1.20'))).toBe(true)
+  })
+
+  it('地址一致但 API 成批网络失败 → BACKEND_UNREACHABLE', () => {
+    const d = diagnose(s({ netFail: fails('http://192.168.1.20:30010'), nativeApi: 'http://192.168.1.20:30010' }))
+    expect(d.cause?.code).toBe('BACKEND_UNREACHABLE')
+    expect(d.suggestion.text).toContain('本机执行')
+  })
+
+  it('源站 500 不算后端不可达（不能把用户引去重启后端）', () => {
+    const d = diagnose(
+      s({
+        netFail: Array.from({ length: 6 }, () => ({
+          method: 'POST',
+          url: 'http://192.168.1.20:30010/api/PanWebShare%235/home',
+          status: 500,
+          ok: false,
+          ms: 120,
+          error: null,
+          at: now,
+        })),
+        nativeApi: 'http://192.168.1.20:30010',
+      }),
+    )
+    expect(d.cause?.code).not.toBe('BACKEND_UNREACHABLE')
+    expect(d.cause?.code).not.toBe('BACKEND_BASE_MISMATCH')
+  })
+})
