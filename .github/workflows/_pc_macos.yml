@@ -2,20 +2,23 @@
 #
 # 被 release.yml 调用（workflow_call）；也可手动 dispatch 只出 artifact。
 #
-# ## 首版只出 arm64（macos-15 原生）
+# ## 为什么两个架构都在 macos-15（arm64）上跑
 #
-# GitHub 已下线 macos-13（最后的 Intel runner）。x86_64 的 dmg 目前由本地
-# Intel VM（Reims-Go）产出——链路已在 `feat/ios-sim-build-1f8e` 验证。
-# 后续要 CI 出 x64，在 macos-15 上 `rustup target add x86_64-apple-darwin`
-# 交叉编即可；唯一的坑是 jre（jlink 产的是 runner 架构），需要 x86_64 jmods。
+# GitHub 已下线 macos-13（最后的 Intel runner），macos-14 在该仓库实测也不可用
+# （job 启动即 cancelled）。x86_64 只能**交叉编译**：
+#   - Rust/Tauri：`--target x86_64-apple-darwin`（Xcode SDK 自带 x86_64 slice）
+#   - jre：jlink 产的是 runner 架构。x64 job 下载 Temurin **x64** JDK，
+#     用 `arch -x86_64` 跑它的 jlink —— 探针实测产出 `Mach-O x86_64`（2026-12-01）
+#   - node/ffmpeg/pyrt：直接下载 darwin-x64 二进制
 #
 # ## 插件
 #
-# mac 插件由各自脚本产出：
+# mac 插件由各自脚本产出，按矩阵架构构建：
 #   - apiserver：build-plugin-macos.sh（JDK 17 → fat jar + jlink）
-#   - node：直接拷 setup-node 的 node（danmu 的 execFallback 找 ../node/node）
-#   - ffmpeg：build-plugin-ffmpeg-macos.sh（下载 evermeet 构建，失败不阻断）
-#   - danmu / pyrt：需要上游源码与 pip 依赖，首版不在 CI 里做（本地构建后随包/插件源分发）
+#   - node：拷对应架构的 node（x64 从 nodejs.org 下 darwin-x64）
+#   - danmu：danmu_api 上游 clone + npm（纯 JS，与架构无关）
+#   - pyrt：内嵌 CPython（python-build-standalone 按 ARCH 取包）
+#   - ffmpeg：ffmpeg-static 按 ARCH 取包
 
 name: _pc_macos
 
@@ -27,7 +30,7 @@ on:
         type: string
     outputs:
       artifact:
-        description: 产出的 artifact 名
+        description: 产出的 artifact 名（两个架构各一份）
         value: pc-macos
   workflow_dispatch:
     inputs:
@@ -38,9 +41,21 @@ on:
 
 jobs:
   macos:
-    name: macOS dmg（arm64）
+    name: macOS dmg（${{ matrix.asset }}）
     runs-on: macos-15
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            asset: arm64
+            target: aarch64-apple-darwin
+            jdk: setup
+          - arch: x86_64
+            asset: x64
+            target: x86_64-apple-darwin
+            jdk: download
     steps:
       - uses: actions/checkout@v4
 
@@ -86,14 +101,29 @@ jobs:
         run: pnpm --filter @meow/web build
 
       - uses: actions/setup-java@v4
+        if: ${{ matrix.jdk == 'setup' }}
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: 安装 Rust（arm64 原生）
+      - name: 下载 x64 JDK（jlink 产 x64 jre）
+        if: ${{ matrix.jdk == 'download' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_mac_hotspot_17.0.13_11.tar.gz"
+          curl -L --fail --retry 3 -o /tmp/jdk-x64.tar.gz "$URL"
+          mkdir -p /tmp/jdk-x64 && tar xzf /tmp/jdk-x64.tar.gz -C /tmp/jdk-x64 --strip-components=1
+          JH=/tmp/jdk-x64/Contents/Home
+          file "$JH/bin/java" | head -1
+          arch -x86_64 "$JH/bin/java" -version 2>&1 | head -1
+          echo "JAVA_HOME=$JH" >> "$GITHUB_ENV"
+          echo "JAVA_RUN=arch -x86_64" >> "$GITHUB_ENV"
+
+      - name: 安装 Rust（交叉目标）
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: ${{ matrix.target }}
 
       # 与 _pc_shell.yml 同样的归一化：剔除本包 version 行，避免每版缓存失效
       - name: 计算 Rust 依赖指纹
@@ -121,9 +151,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             client/apps/desktop/src-tauri/target
-          key: pc-macos-cargo-${{ runner.os }}-${{ steps.dep.outputs.hash }}
+          key: pc-macos-cargo-${{ runner.os }}-${{ matrix.target }}-${{ steps.dep.outputs.hash }}
           restore-keys: |
-            pc-macos-cargo-${{ runner.os }}-
+            pc-macos-cargo-${{ runner.os }}-${{ matrix.target }}-
 
       - name: 准备 danmu 上游
         shell: bash
@@ -133,20 +163,34 @@ jobs:
           cd research/upstream/danmu_api
           npm install --omit=dev
 
+      - name: 准备 node（按架构）
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.asset }}" = "x64" ]; then
+            V=$(node -v); V=${V#v}
+            curl -L --fail --retry 3 -o /tmp/node.tar.gz "https://nodejs.org/dist/v$V/node-v$V-darwin-x64.tar.gz"
+            mkdir -p /tmp/node-x64 && tar xzf /tmp/node.tar.gz -C /tmp/node-x64 --strip-components=1
+            echo "NODE_BIN=/tmp/node-x64/bin/node" >> "$GITHUB_ENV"
+          else
+            echo "NODE_BIN=$(command -v node)" >> "$GITHUB_ENV"
+          fi
+
       - name: 构建插件
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           bash server/build-plugin-macos.sh
           mkdir -p server/build/plugins/node
-          cp "$(command -v node)" server/build/plugins/node/node
+          cp "$NODE_BIN" server/build/plugins/node/node
           chmod +x server/build/plugins/node/node
           bash server/build-plugin-danmu-macos.sh || echo "::warning::danmu 插件跳过"
-          bash server/build-plugin-pyrt-macos.sh || echo "::warning::pyrt 插件跳过"
-          # ffmpeg 是可选单元：失败只警告，不阻断发版
-          bash server/build-plugin-ffmpeg-macos.sh || echo "::warning::ffmpeg 插件跳过"
+          ARCH="$ARCH" bash server/build-plugin-pyrt-macos.sh || echo "::warning::pyrt 插件跳过"
+          ARCH="$ARCH" bash server/build-plugin-ffmpeg-macos.sh || echo "::warning::ffmpeg 插件跳过"
 
-      - name: 打包插件（darwin-arm64）
+      - name: 打包插件（darwin-${{ matrix.asset }}）
         shell: bash
         run: |
           set -euo pipefail
@@ -156,28 +200,28 @@ jobs:
             if [ -f "$d/manifest.json" ]; then
               ver=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['version'])" "$d/manifest.json")
             elif [ "$id" = "node" ] && [ -x "$d/node" ]; then
-              ver=$("$d/node" -v | sed 's/^v//')
+              ver=$("$d/node" -v 2>/dev/null | sed 's/^v//' || echo 0)
             else
               continue
             fi
-            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/${id}-${ver}-darwin-arm64.zip" "$id")
+            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/${id}-${ver}-darwin-${{ matrix.asset }}.zip" "$id")
           done
           ls -lh out-plugins
 
       - uses: actions/upload-artifact@v4
         with:
-          name: pc-macos-plugins
+          name: pc-macos-plugins-${{ matrix.asset }}
           path: out-plugins/*
           if-no-files-found: warn
 
-      - name: 构建 dmg
+      - name: 构建 dmg（${{ matrix.asset }}）
         shell: bash
         env:
           MEOW_SKIP_WEB_BUILD: '1'
           SKIP_PLUGINS: '1'
         run: |
           set -euo pipefail
-          bash client/apps/desktop/build-macos.sh --arch arm64
+          bash client/apps/desktop/build-macos.sh --arch ${{ matrix.arch }}
 
       - name: 保存 Rust 缓存（仅 main）
         if: ${{ github.ref == 'refs/heads/main' && steps.maccache.outputs.cache-hit != 'true' }}
@@ -194,14 +238,16 @@ jobs:
         run: |
           set -euo pipefail
           V='${{ steps.v.outputs.version }}'
+          T='${{ matrix.target }}'
+          A='${{ matrix.asset }}'
           mkdir -p "${{ runner.temp }}/macos-out"
-          SRC="client/apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/Meow-${V}-macos-arm64.dmg"
-          [ -f "$SRC" ] || { echo "::error::找不到 $SRC"; ls -R client/apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle 2>/dev/null || true; exit 1; }
+          SRC="client/apps/desktop/src-tauri/target/$T/release/bundle/dmg/Meow-${V}-macos-${A}.dmg"
+          [ -f "$SRC" ] || { echo "::error::找不到 $SRC"; ls -R "client/apps/desktop/src-tauri/target/$T/release/bundle" 2>/dev/null || true; exit 1; }
           cp "$SRC" "${{ runner.temp }}/macos-out/"
           ls -lh "${{ runner.temp }}/macos-out"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: pc-macos
+          name: pc-macos-${{ matrix.asset }}
           path: ${{ runner.temp }}/macos-out/*
           if-no-files-found: error

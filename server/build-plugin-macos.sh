@@ -33,6 +33,12 @@ if [ ! -x "${JAVA_HOME:-}/bin/javac" ]; then
     echo "JAVA_HOME 未设置或没有 javac：${JAVA_HOME:-<empty>}" >&2
     exit 1
 fi
+# JAVA_RUN：交叉产 jre 时用 `arch -x86_64` 包住 x64 JDK 的调用
+# （macos-15 是 arm64，x64 的 jlink 需要 Rosetta；探针实测可行）
+JAVA_RUN="${JAVA_RUN:-}"
+run_java() {
+    if [ -n "$JAVA_RUN" ]; then $JAVA_RUN "$@"; else "$@"; fi
+}
 JAVA="$JAVA_HOME/bin/java"
 JAVAC="$JAVA_HOME/bin/javac"
 JAR="$JAVA_HOME/bin/jar"
@@ -50,7 +56,7 @@ find "$ROOT/host/src" -name '*.java' > "$SOURCES"
 echo "  源文件: $(wc -l < "$SOURCES" | tr -d ' ') 个"
 
 # 与 ps1 同：javac 的 unchecked 警告走 stderr，不能当失败
-if ! "$JAVAC" -encoding UTF-8 -cp "$ROOT/host/libs/*" -d "$TMP/classes" "@$SOURCES" 2>"$TMP/javac.log"; then
+if ! run_java "$JAVAC" -encoding UTF-8 -cp "$ROOT/host/libs/*" -d "$TMP/classes" "@$SOURCES" 2>"$TMP/javac.log"; then
     grep -E '错误|error:' "$TMP/javac.log" || cat "$TMP/javac.log"
     echo "javac 失败" >&2
     exit 1
@@ -79,14 +85,14 @@ done
 find . -path '*/META-INF/*' \( -name '*.SF' -o -name '*.RSA' -o -name '*.DSA' \) -delete
 
 mkdir -p "$OUT"
-"$JAR" --create --file "$OUT/apiserver.jar" --main-class ApiServer .
+run_java "$JAR" --create --file "$OUT/apiserver.jar" --main-class ApiServer .
 echo "  apiserver.jar: $(du -m "$OUT/apiserver.jar" | cut -f1)MB"
 
 # ---------------------------------------------------------------- 3-4. jlink
 if [ "$SKIP_JRE" -eq 0 ]; then
     echo ""
     echo "[3/5] jdeps 分析（仅参考）..."
-    "$JAVA_HOME/bin/jdeps" --multi-release 17 --ignore-missing-deps --print-module-deps \
+    run_java "$JAVA_HOME/bin/jdeps" --multi-release 17 --ignore-missing-deps --print-module-deps \
         --class-path "$ROOT/host/libs/*" "$OUT/apiserver.jar" 2>&1 | tail -1 | sed 's/^/  jdeps 认为: /'
 
     # 白名单与 ps1 完全一致：jdeps 漏 jdk.crypto.ec 会 HTTPS 全挂，
@@ -97,7 +103,7 @@ if [ "$SKIP_JRE" -eq 0 ]; then
     echo ""
     echo "[4/5] jlink 裁剪运行时..."
     rm -rf "$OUT/jre"
-    "$JLINK" --add-modules "$MODULES" --strip-debug --no-header-files \
+    run_java "$JLINK" --add-modules "$MODULES" --strip-debug --no-header-files \
         --no-man-pages --compress=2 --output "$OUT/jre"
     echo "  jre: $(du -sm "$OUT/jre" | cut -f1 | awk '{printf "%.1f", $1}')MB"
 else
