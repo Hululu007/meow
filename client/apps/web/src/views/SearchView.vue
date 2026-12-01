@@ -52,6 +52,7 @@ import {
   startSearch,
 } from '@/api'
 import { beginTrace, endTrace } from '@/trace'
+import { logEvent } from '@/api/logs'
 import { rankGroups } from '@/api/searchRank'
 import { siteAffinity } from '@/api/searchAffinity'
 import { networkErrorText, nextRetryDelay } from '@/api/networkRetry'
@@ -448,12 +449,26 @@ async function run(force = false, retry = 0, silent = false) {
       // 首屏：先把手上的结果渲染出来，加载态保持到第一次拿到内容或任务结束
       let lastError = ''
       let pollFailures = 0
+      const searchStartedAt = Date.now()
+      let stallLogged = false
       while (true) {
         if (runId !== runSeq) return
         const groupsNow = snapshot.groups || []
         searchProgress.value = { returned: snapshot.returned || 0, total: snapshot.total || 0 }
         noiseFiltered.value = snapshot.noiseFiltered || 0
         noiseDowngraded.value = snapshot.noiseDowngraded || 0
+        /*
+         * 搜索停滞的客户端证据（2026-12-01）。
+         *
+         * 后端线程池被占满时不会产生 5xx/异常，health 也正常；
+         * 不在这里记一条，日志页/AI 面板事后什么都看不到。
+         */
+        if (!stallLogged && !snapshot.done && Date.now() - searchStartedAt > 30_000
+            && (snapshot.returned || 0) === 0) {
+          stallLogged = true
+          logEvent('warn', 'search', `搜索「${k}」超过 30 秒无任何源返回`
+            + `（参与 ${snapshot.total || 0} 个），可能是后端线程池卡住或本机网关异常`)
+        }
         if (groupsNow.length) {
           groups.value = groupsNow
           loading.value = false
@@ -487,6 +502,7 @@ async function run(force = false, retry = 0, silent = false) {
           pollFailures++
           if (pollFailures >= 5) {
             lastError = e?.message || String(e)
+            logEvent('error', 'search', `搜索轮询连续失败 5 次：${lastError.slice(0, 160)}`)
             endTrace(false, 'SEARCH_POLL_FAIL')
             break
           }

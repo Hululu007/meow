@@ -20,6 +20,7 @@
 import { onBeforeUnmount, onMounted } from 'vue'
 import { listPlugins, probeBackend, refreshDesktopBase } from '@/api'
 import { isDesktopShell, isIosShell, isTvShell } from '@/compat/shell'
+import { logEvent } from '@/api/logs'
 import { useAppStore } from '@/stores/app'
 import type { BackendProfile, TvBackendMode } from '@/utils/backendProfile'
 import { currentBackendProfile, TV_GATEWAY_BASE } from '@/utils/backendProfile'
@@ -44,6 +45,7 @@ export interface TvBridgeLike {
   ensureLocalBackendFast?: () => string
   localGatewayRunning?: () => boolean
   startLocalGateway?: () => string
+  crashLog?: () => string
 }
 
 interface TvState {
@@ -298,11 +300,13 @@ function pollGatewayStart(): void {
       if (o.ok) {
         state.starting = true
         store.markStarting('正在启动本机网关…')
+        logEvent('info', 'gateway', `本机网关启动请求已受理（${kind}）`)
         if (o.gateway) setGatewayBase(String(o.gateway))
         pollGatewayStart()
         return o.starting || !o.running ? 'started' : 'running'
       }
       store.nativeMessage = String(o.message || '').slice(0, 160)
+      logEvent('error', 'gateway', `本机网关启动失败（${kind}）：${store.nativeMessage}`)
       store.markOffline()
       return 'failed'
     }
@@ -371,6 +375,7 @@ function pollGatewayStart(): void {
 
     const r = await startGatewayNative('ensure').catch(() => {
       store.nativeMessage = '本机执行桥调用失败'
+      logEvent('error', 'gateway', '本机执行桥调用异常（ensure）')
       store.markOffline()
       return 'failed' as const
     })
@@ -416,6 +421,7 @@ function pollGatewayStart(): void {
         if (onlineFailStreak < 2) return
         onlineFailStreak = 0
         store.detail = alive.reason
+        logEvent('warn', 'gateway', `在线探活连续失败，转离线（${alive.reason}）`)
         store.markOffline()
         return
       }
@@ -481,6 +487,31 @@ function pollGatewayStart(): void {
   async function start(): Promise<void> {
     if (started) return
     started = true
+
+    /*
+     * 把上次本机网关的崩溃记录并入客户端日志（只报新内容）。
+     *
+     * 2026-12-01：crash.log 原来只能在设置页手动点开，AI 面板/日志页
+     * 完全看不到；而 :spider 崩溃正是"网关忽然没了"的唯一现场。
+     * 同一条崩溃只记一次（按文本比较），避免每次进页面重复刷。
+     */
+    try {
+      const crash = tvBridge()?.crashLog?.()
+      if (crash) {
+        const key = 'meow.gw.crash.reported'
+        const prev = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null
+        if (crash !== prev) {
+          logEvent('error', 'gateway', '上次本机网关崩溃记录：' + String(crash).slice(0, 2000))
+          try {
+            localStorage.setItem(key, crash)
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } catch {
+      /* 旧壳没有 crashLog */
+    }
 
     /*
      * fpk 是异步探测的：不先等它，冷启动前 1–2 秒会按 web 同源文案渲染。
@@ -646,6 +677,7 @@ function pollGatewayStart(): void {
     const bridge = tvBridge()
     if (!bridge || typeof bridge.startLocalGateway !== 'function') {
       store.nativeMessage = '当前壳版本不支持本机执行'
+      logEvent('error', 'gateway', '手动启用失败：当前壳不支持本机执行')
       store.markOffline()
       return
     }
@@ -656,14 +688,17 @@ function pollGatewayStart(): void {
       const url = bridge.startLocalGateway()
       if (!url) {
         store.nativeMessage = '网关启动失败（12 秒内未就绪：端口被占用或网关进程崩溃）'
+        logEvent('error', 'gateway', `手动启用失败：${store.nativeMessage}`)
         store.markOffline()
         return
       }
+      logEvent('info', 'gateway', `手动启用成功：${url}`)
       setGatewayBase(url)
       await refreshProfile()
       await store.boot()
     } catch (e: any) {
       store.nativeMessage = String(e?.message || e).slice(0, 160)
+      logEvent('error', 'gateway', `手动启用异常：${store.nativeMessage}`)
       store.markOffline()
     }
   }

@@ -253,15 +253,64 @@ export function readClientLogs(): LogItem[] {
  * 但恰恰是用户报"播不了"时最需要看的上下文。
  *
  * 只进内存环形缓冲（复用 diagnostics 的 errors 数组会污染"错误"语义），
- * 所以这里自己维护一份：最多 300 条，页面刷新即清空。
+ * 所以这里自己维护一份：最多 300 条。
+ *
+ * <p>★ 2026-12-01：持久化最近 200 条到 localStorage。原实现"页面刷新即清空"，
+ * 导致"出问题 → 刷新/重进应用 → 现场没了 → AI 面板查不到"。
+ * 写入节流 800ms，避免播放失败密集时每行都写盘；配额不足时静默放弃。
  */
-const events: LogItem[] = []
+const EVENTS_KEY = 'meow.client.events.v1'
 const MAX_EVENTS = 300
+const MAX_PERSIST = 200
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+function loadPersistedEvents(): LogItem[] {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(EVENTS_KEY) : null
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    if (!Array.isArray(arr)) return []
+    return arr
+      .filter((e) => e && typeof e === 'object')
+      .slice(-MAX_PERSIST)
+      .map((e: any, i: number) => ({
+        key: `cli-ev-${Number(e.at) || 0}-${i}`,
+        origin: 'client' as const,
+        at: Number(e.at) || 0,
+        level: String(e.level || 'info') as LogLevel,
+        tag: String(e.tag || 'ui'),
+        text: String(e.text || ''),
+      }))
+  } catch {
+    return []
+  }
+}
+
+const events: LogItem[] = loadPersistedEvents()
+
+function persistEventsSoon(): void {
+  if (typeof localStorage === 'undefined' || saveTimer) return
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    try {
+      const tail = events.slice(-MAX_PERSIST).map(({ at, level, tag, text }) => ({
+        at,
+        level,
+        tag,
+        text,
+      }))
+      localStorage.setItem(EVENTS_KEY, JSON.stringify(tail))
+    } catch {
+      /* 配额满/隐私模式：日志持久化失败不影响功能 */
+    }
+  }, 800)
+}
 
 export function logEvent(level: LogLevel, tag: string, text: string): void {
   const at = Date.now()
   events.push({ key: `cli-ev-${at}-${events.length}`, origin: 'client', at, level, tag, text })
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS)
+  persistEventsSoon()
 }
 
 /** 读自定义事件（与 readClientLogs 合并展示）。 */
@@ -271,6 +320,15 @@ export function readEvents(): LogItem[] {
 
 export function clearClientLogs(): void {
   events.length = 0
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(EVENTS_KEY)
+  } catch {
+    /* ignore */
+  }
   const w = window as unknown as { __meowDiag?: { clear?: () => void } }
   w.__meowDiag?.clear?.()
 }

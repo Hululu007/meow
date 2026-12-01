@@ -122,6 +122,19 @@ export interface MeowState {
    */
   memory?: { rssMB: number; availMB: number }
   /**
+   * TV 壳原生网关状态（2026-12-01）。
+   *
+   * <p>后端 health 只说明"当前 base 可达"，不说明本机网关处于什么形态；
+   * `mode=paused` / `api` 与页面不一致 / crash 记录只有原生侧知道。
+   */
+  native?: {
+    mode?: string
+    api?: string
+    gatewayRunning?: boolean
+    lastError?: string
+    crash?: string
+  }
+  /**
    * 线程池水位 + 上次搜索耗时（2026-11-27）。
    *
    * <p>「点什么都慢」最常见的原因是请求池被占满（实测 12 个并发搜索后
@@ -270,6 +283,26 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
         }
       })
     }
+    let native: MeowState['native'] = undefined
+    try {
+      const tv = (window as unknown as {
+        meowTv?: { connState?: () => string; crashLog?: () => string }
+      }).meowTv
+      const raw = tv?.connState?.()
+      if (raw) {
+        const c = JSON.parse(raw) as Record<string, unknown>
+        native = {
+          mode: c.mode ? String(c.mode) : undefined,
+          api: c.api ? String(c.api) : undefined,
+          gatewayRunning: typeof c.gatewayRunning === 'boolean' ? c.gatewayRunning : undefined,
+          lastError: c.lastError ? String(c.lastError).slice(0, 200) : undefined,
+        }
+        const crash = tv?.crashLog?.()
+        if (crash) native.crash = String(crash).slice(0, 1200)
+      }
+    } catch {
+      /* 非 TV/老壳 */
+    }
     return ok(
       {
         version: String(health.version || ''),
@@ -286,6 +319,7 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
         logLevel,
         logFile,
         memory,
+        native,
         pool,
         runtime: runtimeInfo,
         metrics: Object.keys(metricInfo).length ? metricInfo : undefined,
