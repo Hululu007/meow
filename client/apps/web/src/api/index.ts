@@ -47,6 +47,43 @@ export { isLoopbackUrl }
  */
 let desktopBase = ''
 
+/**
+ * TV 壳原生 prefs 里的后端地址（每次页面加载读一次）。
+ *
+ * <p>2026-12-01 投影仪实测：原生「写入 localStorage → reload」有竞争窗口，
+ * 冷启动时注入可能被导航抢掉，于是 prefs 已是 `http://192.168.1.20:30010`
+ * 而 localStorage 还留着旧的 `127.0.0.1:9978` —— 页面每 2 秒向死端口发
+ * `/api/_hb`，首页却以为自己在连远端。native prefs 是 TV 端唯一真源，
+ * 放在 localStorage 之前读；读不到（老壳/非 TV）再退回旧逻辑。
+ */
+let tvNativeApi: string | null = null
+let tvNativeApiAt = 0
+let tvNativeApiLs = ''
+function nativeTvApi(): string {
+  const ls =
+    typeof localStorage !== 'undefined' ? localStorage.getItem('meow.api') || '' : ''
+  const now = Date.now()
+  // localStorage 变了或缓存过期就重读：用户在设置页切换本机/远端时
+  // 原生 prefs 会立刻变，缓存太久会把请求继续打到旧地址。
+  if (tvNativeApi !== null && now - tvNativeApiAt < 1500 && tvNativeApiLs === ls) {
+    return tvNativeApi
+  }
+  tvNativeApi = ''
+  tvNativeApiLs = ls
+  tvNativeApiAt = now
+  try {
+    const w = window as unknown as { meowTv?: { connState?: () => string } }
+    const raw = w.meowTv && typeof w.meowTv.connState === 'function' ? w.meowTv.connState() : ''
+    if (raw) {
+      const api = String((JSON.parse(raw) as { api?: unknown }).api || '').trim()
+      if (api) tvNativeApi = api.replace(/\/$/, '')
+    }
+  } catch {
+    /* 老壳/非 TV：走 localStorage */
+  }
+  return tvNativeApi
+}
+
 function resolveBase(): string {
   // 桌面端的地址由插件协商决定，**不能被历史遗留的手填地址劫持**。
   //
@@ -86,6 +123,15 @@ function resolveBase(): string {
   if (isIosShell()) {
     const viaBridge = String(iosShellInfo()?.apiBase || '').trim()
     if (viaBridge) return viaBridge.replace(/\/$/, '')
+  }
+
+  /*
+   * TV 壳：原生 prefs 才是权威（见 nativeTvApi 注释）。只在非空时优先，
+   * 空地址（首次启动/未配置）继续走 localStorage/同源，保留原有引导流程。
+   */
+  if (isTvShell()) {
+    const native = nativeTvApi()
+    if (native) return native
   }
 
   const runtime =

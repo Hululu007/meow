@@ -26,6 +26,7 @@ const settings = read('client', 'apps', 'web', 'src', 'views', 'SettingsView.vue
 const recovery = read('client', 'apps', 'web', 'src', 'composables', 'useBackendRecovery.ts')
 const dex2 = read('server', 'host', 'src', 'shared', 'core', 'Dex2Jvm.java')
 const uri = read('server', 'host', 'src', 'android', 'net', 'Uri.java')
+const apiIndex = read('client', 'apps', 'web', 'src', 'api', 'index.ts')
 
 describe('搜索慢源闸门：申请与归还必须是同一个', () => {
   it('acquire(siteGate) 必须配 siteGate.release()，不能释放主闸门', () => {
@@ -67,6 +68,24 @@ describe('class 形态的 spider jar 也要过 DexJvmFix', () => {
 
   it('android.net.Uri 桩补了 getScheme（Xunlei8 等磁力源需要）', () => {
     expect(uri).toContain('public String getScheme()')
+  })
+})
+
+describe('TV 后端地址以原生 prefs 为准，注入不留竞争窗口', () => {
+  it('写 localStorage 完成后再 reload（evaluateJavascript 是异步的）', () => {
+    // 2026-12-01 投影仪实测：prefs 已切到 192.168.1.20，localStorage 仍是
+    // 127.0.0.1:9978；页面每 2 秒向死端口发 /api/_hb，且 injectedApi 已更新
+    // 导致 onResume 不再补写。
+    expect(main).toContain('web.evaluateJavascript(injectApiBaseJs(api), v -> {')
+    expect(main).toContain('injectApiBase(api, () -> {')
+    // onResume：地址没变也要补写一次
+    expect(main).toContain('地址没变也补写一次')
+  })
+
+  it('resolveBase 在 TV 壳优先读 meowTv.connState().api', () => {
+    expect(apiIndex).toContain('function nativeTvApi()')
+    expect(apiIndex).toContain('if (isTvShell()) {')
+    expect(apiIndex).toContain('const native = nativeTvApi()')
   })
 })
 

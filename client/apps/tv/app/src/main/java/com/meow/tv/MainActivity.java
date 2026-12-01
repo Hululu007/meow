@@ -1237,10 +1237,12 @@ public class MainActivity extends Activity {
             if (web == null) return;
             String api = prefs.getString(K_API, "");
             if (api == null || api.isEmpty()) return;
-            injectApiBase(api);
             injectedApi = api;
-            // 用 reload 而不是 loadUrl：保持同一个 origin，localStorage 才在
-            web.reload();
+            // 写入完成后再 reload：否则 evaluateJavascript 会被导航抢掉，
+            // 表现为「网关起来了但页面仍用旧地址/空地址」。
+            injectApiBase(api, () -> {
+                if (web != null) web.reload();
+            });
             // 重载不挂看门狗：都是本机 assets，慢≠打不开（见 armLoadWatchdog 注释）
         });
     }
@@ -1281,11 +1283,20 @@ public class MainActivity extends Activity {
             injectApiBase("");
             injectedApi = "";
             return false;
-        }        injectApiBase(api);
+        }
         // 同步记录：onResume 靠它判断"地址变了没"，不记会重复 reload
         injectedApi = api;
-        // 用 reload 而不是 loadUrl：保持同一个 origin，localStorage 才在
-        web.reload();
+        /*
+         * ★ reload 必须等 localStorage 写完再做（2026-12-01 投影仪实测）。
+         *
+         * evaluateJavascript 是异步入队的；紧接着 web.reload() 会让导航抢占
+         * 渲染线程，这次写入经常被丢掉 —— 结果 prefs 是新地址、localStorage
+         * 还是旧值（如已停用的 127.0.0.1:9978），页面每 2 秒往死端口发
+         * `/api/_hb`，而 injectedApi 已经等于新地址，onResume 也不会再补。
+         */
+        web.evaluateJavascript(injectApiBaseJs(api), v -> {
+            if (web != null) web.reload();
+        });
         // 重载也要重新上表：否则 reload 卡住时没有任何兜底
         // 重载不挂看门狗：都是本机 assets，慢≠打不开（见 armLoadWatchdog 注释）
         return true;
@@ -1309,14 +1320,28 @@ public class MainActivity extends Activity {
 
     /** 把后端地址写进 WebView 的 localStorage（前端 resolveBase 的第一优先级）。 */
     private void injectApiBase(String api) {
+        injectApiBase(api, null);
+    }
+
+    /**
+     * 写入 localStorage，可选写完回调。
+     *
+     * <p>回调用于「写入后立刻 reload」：evaluateJavascript 是异步的，直接
+     * reload 会把这次写入抢掉（2026-12-01 投影仪实测）。
+     */
+    private void injectApiBase(String api, Runnable after) {
+        if (web == null) return;
+        web.evaluateJavascript(injectApiBaseJs(api), after == null ? null : v -> after.run());
+    }
+
+    private static String injectApiBaseJs(String api) {
         // 空地址时直接删键，而不是 setItem('')：resolveBase() 对空串虽也能退回
         // 同源，但留着空键会让"设置页读到 api='' 还是 undefined"在不同路径上不一致。
-        String js = (api == null || api.isEmpty())
+        return (api == null || api.isEmpty())
                 ? "try{localStorage.removeItem('meow.api');"
                   + "localStorage.removeItem('meow.api.scope')}catch(e){}"
                 : "try{localStorage.setItem('meow.api'," + jsonStr(api) + ");"
                   + "localStorage.removeItem('meow.api.scope')}catch(e){}";
-        web.evaluateJavascript(js, null);
     }
 
     private Runnable watchdog;
@@ -1816,11 +1841,23 @@ public class MainActivity extends Activity {
             if (api == null) api = "";
             if (!api.equals(injectedApi)) {
                 injectedApi = api;
-                injectApiBase(api);
                 if (!api.isEmpty()) {
+                    // 写入完成后再重载，避免 evaluateJavascript 被导航抢掉
+                    injectApiBase(api, () -> {
+                        if (web != null) web.reload();
+                    });
                     // 重载不挂看门狗：都是本机 assets，慢≠打不开（见 armLoadWatchdog 注释）
-                    web.reload();
+                } else {
+                    injectApiBase("");
                 }
+            } else {
+                /*
+                 * 地址没变也补写一次（2026-12-01 投影仪实测）：
+                 * 冷启动那次「写入 + reload」有竞争窗口，写入可能已经丢了，
+                 * 而 injectedApi 已被置成新值 → 只靠上面的分支永远修不回来。
+                 * 这里不打 reload，只保证下一个文档/下一次请求读到正确值。
+                 */
+                injectApiBase(api);
             }
         }
         /*
