@@ -335,19 +335,19 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
 
-  pc_macos_plugins:
-    name: macOS 插件
-    needs: [plan]
-    if: ${{ needs.plan.outputs.pcmacosplugins == 'true' }}
-    uses: ./.github/workflows/_pc_macos_plugins.yml
-
   pc_macos:
-    name: macOS dmg
+    name: macOS 壳+插件
     needs: [plan, web]
-    if: ${{ needs.plan.outputs.pcmacos == 'true' }}
+    if: ${{ needs.plan.outputs.pcmacos == 'true' || needs.plan.outputs.pcmacosplugins == 'true' }}
     uses: ./.github/workflows/_pc_macos.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+      # pcmacos-plugins-v* 只要插件：同一个工作流，跳过 dmg 段。
+      # （不再单独一条链：全量时 4 个 macOS job 抢 5 个并发 → dmg 排队 15 分钟
+      #   被 GitHub 自动取消，2026-12-01 实测 run 46623426732）
+      # ★ 必须叠加 pcmacos != true：全量 release-v* 两个 scope 同时为 true，
+      #   只写 pcmacosplugins == true 会把全量的 dmg 也跳过。
+      plugins_only: ${{ needs.plan.outputs.pcmacosplugins == 'true' && needs.plan.outputs.pcmacos != 'true' }}
 
   docker:
     name: Docker 三镜像
@@ -444,13 +444,12 @@ jobs:
     #   不另出 fpk-v* Release —— 用户下载/归档只认一个 Release，
     #   和 TV/PC 的包同级。副作用：fpk 失败 = 这轮不建 Release（和 web/tv/pc 同语义）。
     # ★ ios 同样进 needs（2026-11-24）：全量发版必须带未签名 IPA，失败同样不建 Release。
-    needs: [plan, web, tv, pc, pc_macos, pc_macos_plugins, ios, plugins, docker, tv_plugins, fpk]
+    needs: [plan, web, tv, pc, pc_macos, ios, plugins, docker, tv_plugins, fpk]
     if: ${{ !cancelled() && github.event_name == 'push' && needs.plan.outputs.release == 'true'
             && needs.web.result != 'failure' && needs.web.result != 'cancelled'
             && needs.tv.result != 'failure' && needs.tv.result != 'cancelled'
             && needs.pc.result != 'failure' && needs.pc.result != 'cancelled'
             && needs.pc_macos.result != 'failure' && needs.pc_macos.result != 'cancelled'
-            && needs.pc_macos_plugins.result != 'failure' && needs.pc_macos_plugins.result != 'cancelled'
             && needs.ios.result != 'failure' && needs.ios.result != 'cancelled'
             && needs.plugins.result != 'failure' && needs.plugins.result != 'cancelled'
             && needs.docker.result != 'failure' && needs.docker.result != 'cancelled'

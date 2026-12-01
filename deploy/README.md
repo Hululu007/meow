@@ -394,8 +394,8 @@ fnOS 索引按 Release 实际资产名写 url，新旧都能解析。）
 | `tv-v1.0.10` | tv（**不含模块**） | ✅ draft | `meow-tv` | 2.7 min |
 | `tv-plugins-v18.20.4.1`（示例） | tv_plugins（模块 ×3 ABI）；tag 用模块版本，不是壳版本 | ✅ draft | `tv-module`（只模块三条） | 163 s |
 | `pc-v1.0.10` | pc_shell + plugins（**仅 apiserver**） | ✅ draft | `meow-pc` `plugins` | 13 min（Windows ×2） |
-| `pc-macos-v1.3.7` | pc_macos（**仅 macOS dmg，arm64 + x64 矩阵，macos-15**；全量 `release-v*` 也带）；**不再随壳重建插件** | ✅ draft | `plugins`（顺带刷新主清单；无 dmg 的 mac 条目由全量链出） | 首次 15–25 min（Rust 缓存后 8–15） |
-| `pcmacos-plugins-v0.1.5`（示例） | pc_macos_plugins（**macOS 6 插件 ×2 架构**；内容指纹没变则直接复用缓存）；tag 用插件批次版本 | ✅ draft | `plugins` + 生成 `packages-macos-*.json` | 缓存命中约 2 min；全建 8–15 min |
+| `pc-macos-v1.3.7` | pc_macos（**macOS 壳 + 插件，arm64 + x64 矩阵，macos-15**；全量 `release-v*` 也带） | ✅ draft | `plugins`（顺带刷新主清单与 `packages-macos-*.json`） | 首次 20–30 min（Rust/插件缓存后 8–15） |
+| `pcmacos-plugins-v0.1.5`（示例） | pc_macos（**plugins_only=true：只出 macOS 6 插件 ×2 架构**，跳过 dmg；内容指纹没变则直接复用缓存）；tag 用插件批次版本 | ✅ draft | `plugins` + 生成 `packages-macos-*.json` | 缓存命中约 2 min；全建 8–15 min |
 | `plugins-v1.0.10`（示例） | plugins（**4 个 PC 插件**，Windows runner，无壳；tv-node 不在此链）；tag 可用插件批次版本 | ✅ draft | `plugins` | 5 min+ |
 | `docker-v1.0.10` | docker（三镜像推 Hub） | ❌ | — | 6 min |
 | `fpk-v1.0.10` | 另一 workflow：fpk plan + build(x86/arm) + **本 tag 的 draft Release**（补包用；全量 `release-v*` 会调它构建但包进主 Release） | ✅ draft（仅单链） | 不走 sync-packages；**Publish 后**写 FnDepot + fpk-updates | ~3m |

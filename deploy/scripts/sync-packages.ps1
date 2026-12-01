@@ -109,7 +109,16 @@ function Get-GhApi([string]$path) {
             & $CurlBin -s -L --fail --max-time 45 -o $tmp @headers $url 2>$null
             if ($LASTEXITCODE -eq 0 -and (Test-Path $tmp) -and (Get-Item $tmp).Length -gt 0) {
                 $json = [IO.File]::ReadAllText($tmp, [Text.UTF8Encoding]::new($false))
-                return $json | ConvertFrom-Json
+                # ★ 不能直接 `return $json | ConvertFrom-Json`：PS 5.1 的 ConvertFrom-Json
+                #   把**顶层数组**当成单个对象输出，于是 `@(Get-GhApi '/releases?...')`
+                #   得到 1 个元素（元素是 N 条 release 的数组），而不是 N 个元素。
+                #   实测（2026-12-01）：42 条 release 变成 1 条，`$r.draft` 是数组、
+                #   转 bool 恒为真 → 生成 altstore 时全部 `continue` → 报「没有任何
+                #   版本化 IPA」。只有列表接口受影响，单 release 接口（tag）不受影响。
+                $j = $json | ConvertFrom-Json
+                if ($null -eq $j) { return }
+                if ($j -is [System.Array]) { $j | ForEach-Object { $_ } } else { $j }
+                return
             }
             if ($i -lt 6) {
                 Write-Host "  · API 请求失败（第 $i 次，curl=$LASTEXITCODE），$i s 后重试…" -ForegroundColor DarkYellow
@@ -459,7 +468,7 @@ function Test-AutoDesc([string]$d) {
     return ($d -match '^(猫窝插件|猫窝弹幕组件|TV 运行时模块|TV Python 运行时)\s')
 }
 
-function Find-Asset([string]$pattern) {
+function Find-Asset([string]$pattern, [string[]]$Exclude = @()) {
     # 排除 darwin 资产：mac 插件与 Windows 插件同 id 但架构不同（apiserver 带 jre），
     # 主清单按前缀取体积最大的会把 Windows 条目指到 mac 包（2026-12-01 加）。
     $hit = $rel.assets | Where-Object {

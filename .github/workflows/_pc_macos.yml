@@ -1,25 +1,32 @@
-# 可复用工作流：构建 macOS 桌面端 dmg（Tauri）。
+# 可复用工作流：构建 macOS 桌面端（dmg + 插件 zip），每架构一个 job。
 #
-# 被 release.yml 调用（workflow_call）；也可手动 dispatch 只出 artifact。
+# ## 为什么壳和插件放在同一个 job（2026-12-01 第二次调整）
 #
-# ## 插件已拆到 _pc_macos_plugins.yml（2026-12-01）
+# 上一版把插件拆成独立工作流（_pc_macos_plugins.yml），理由是"发壳不必重建插件"。
+# 但实测（release-v1.3.8 全量，run 46623426732）暴露了调度问题：
+#   · 全量一次会往 macOS 并发池里塞 4 个 job（dmg×2 + 插件×2）；
+#   · dmg job 排队 15 分钟**从未拿到 runner**（API: runner_id=0）→ 被 GitHub
+#     按"排队超 15 分钟"自动取消，而同一 run 里后入队的插件 job 反而先跑。
+# 现在合并成**每架构一个 job**（arm64 / x64 各一个），全量只占 2 个 macOS 并发，
+# 排队概率大幅下降；插件构建产物留在同一个 artifact 里，publish 按扩展名收集，
+# 下游无感。
 #
-# 以前壳和插件在同一个 job 里顺序跑，每发一次壳都要重建 6 个插件。现在：
-#   · 插件：_pc_macos_plugins.yml（独立链、内容指纹缓存、可单发）
-#   · 壳：本文件，只出 dmg，不再装 JDK / Node / CPython
-# 发布时两个 job 并行，产物在 publish 里按 `*.dmg` 与 `*.zip` 各自收集。
+# 想"只重建插件、不出 dmg"时：dispatch 本工作流并勾选 `plugins_only`
+# （全量链里由 `pcmacos-plugins-v*` tag 对应 plan 的 pcmacosplugins scope 传入）。
+# 插件内容没变时靠内容指纹缓存命中，只重打 zip（几秒）。
 #
 # ## 为什么两个架构都在 macos-15（arm64）上跑
 #
 # GitHub 已下线 macos-13（最后的 Intel runner），macos-14 在该仓库实测也不可用
 # （job 启动即 cancelled）。x86_64 只能**交叉编译**：
 #   - Rust/Tauri：`--target x86_64-apple-darwin`（Xcode SDK 自带 x86_64 slice）
+#   - 插件：apiserver 的 jlink、node/ffmpeg/pyrt 的原生二进制都要按目标架构出
 #
-# ## 插件
+# ## 插件打包命名
 #
-# 本工作流**不构建插件**：dmg 是纯壳，插件由 _pc_macos_plugins.yml 单独产出
-# （`*-darwin-<arch>.zip`），客户端按架构安装。SKIP_PLUGINS=1 保证
-# build-macos.sh 不会因为缺 JAVA_HOME 而失败。
+# `MeowTV_05_macos_<arch>_<id 下划线>_<ver>.zip`（唯一名，数字前缀决定 Release
+# 资产排序）。node 必须带 manifest.json：安装器靠它认插件根，漏了会报
+# 「包结构不对：找不到 manifest.json」，drpy/danmu/pyrt 全依赖 node。
 
 name: _pc_macos
 
@@ -29,6 +36,11 @@ on:
       version:
         required: true
         type: string
+      plugins_only:
+        description: 只构建插件（不出 dmg；pcmacos-plugins-v* 用）
+        required: false
+        type: boolean
+        default: false
     outputs:
       artifact:
         description: 产出的 artifact 名（两个架构各一份）
@@ -39,22 +51,31 @@ on:
         description: '版本号（留空读 client/package.json）'
         required: false
         type: string
+      plugins_only:
+        description: 只构建插件（不出 dmg）
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   macos:
-    name: macOS dmg（${{ matrix.asset }}）
+    name: macOS 壳+插件（${{ matrix.asset }}）
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
+          # jdk: arm64 用 setup-java 的原生 temurin；x64 必须下载 x64 的 JDK
+          # （setup-java 在 arm64 runner 上装的是 arm64 版，jlink 出来的 jre 也是 arm64）。
           - arch: arm64
             asset: arm64
             target: aarch64-apple-darwin
+            jdk: setup
           - arch: x86_64
             asset: x64
             target: x86_64-apple-darwin
+            jdk: download
     steps:
       - uses: actions/checkout@v4
 
@@ -84,10 +105,170 @@ jobs:
         working-directory: client
         run: pnpm install --frozen-lockfile
 
+      # ---------------------------------------------------------------- 插件
+      #
+      # 插件先于 dmg 构建：dmg 是纯壳（SKIP_PLUGINS=1），不需要插件产物；
+      # 但顺序放在前面能让"缓存命中 + 只重打 zip"的最快路径先完成，
+      # 出错时也能尽早失败，不用等 Rust 编译几分钟。
+
+      - uses: actions/setup-java@v4
+        if: ${{ matrix.jdk == 'setup' }}
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 下载 x64 JDK（jlink 产 x64 jre）
+        if: ${{ matrix.jdk == 'download' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_mac_hotspot_17.0.13_11.tar.gz"
+          curl -L --fail --retry 3 -o /tmp/jdk-x64.tar.gz "$URL"
+          mkdir -p /tmp/jdk-x64 && tar xzf /tmp/jdk-x64.tar.gz -C /tmp/jdk-x64 --strip-components=1
+          JH=/tmp/jdk-x64/Contents/Home
+          file "$JH/bin/java" | head -1
+          arch -x86_64 "$JH/bin/java" -version 2>&1 | head -1
+          echo "JAVA_HOME=$JH" >> "$GITHUB_ENV"
+          echo "JAVA_RUN=arch -x86_64" >> "$GITHUB_ENV"
+
+      - name: 准备 danmu 上游
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/huangxd-/danmu_api.git research/upstream/danmu_api
+          cd research/upstream/danmu_api
+          npm install --omit=dev
+
+      - name: 准备 node（按架构，官方 tarball）
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=$(node -v); V=${V#v}
+          if [ "${{ matrix.asset }}" = "x64" ]; then NA=x64; else NA=arm64; fi
+          # ★ 两腿都从 nodejs.org 下官方包，不用 runner 自带的 node：
+          #   macOS runner 的 `node` 是 Homebrew 的 67KB launcher（真正 V8 在
+          #   libnode dylib 里），复制进插件目录后到了用户机就跑不起来
+          #   （2026-12-01 实测：node-0-darwin-arm64.zip / 67KB）。
+          curl -L --fail --retry 3 -o /tmp/node.tar.gz "https://nodejs.org/dist/v$V/node-v$V-darwin-$NA.tar.gz"
+          mkdir -p /tmp/node-$NA && tar xzf /tmp/node.tar.gz -C /tmp/node-$NA --strip-components=1
+          echo "NODE_BIN=/tmp/node-$NA/bin/node" >> "$GITHUB_ENV"
+
+      # ★ 指纹只取真正影响插件的输入。改壳（client/、site/）不该让插件缓存失效。
+      - name: 计算插件输入指纹
+        id: dep
+        shell: bash
+        run: |
+          set -euo pipefail
+          NEW=$(mktemp)
+          {
+            cat deploy/units.json
+            node -v
+            for f in server/build-plugin-macos.sh server/build-plugin-danmu-macos.sh \
+                     server/build-plugin-drpy-macos.sh server/build-plugin-pyrt-macos.sh \
+                     server/build-plugin-ffmpeg-macos.sh; do
+              cat "$f"
+            done
+            find server/host/src server/drpy server/plugin-manifests -type f \
+              \( -name '*.java' -o -name '*.json' -o -name '*.js' -o -name '*.py' \) -print0 \
+              | sort -z | xargs -0 shasum -a 256
+          } > "$NEW"
+          echo "hash=$(shasum -a 256 "$NEW" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复插件产物缓存
+        id: pcache
+        uses: actions/cache/restore@v4
+        with:
+          path: server/build/plugins
+          key: pc-macos-plugins-${{ runner.os }}-${{ matrix.asset }}-${{ steps.dep.outputs.hash }}
+          restore-keys: |
+            pc-macos-plugins-${{ runner.os }}-${{ matrix.asset }}-
+
+      - name: 构建插件
+        if: ${{ steps.pcache.outputs.cache-hit != 'true' }}
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          # ★ 缓存可能只是 restore-keys 的部分命中（指纹变了但命中旧版本）：
+          #   恢复出来的 node 是只读的，直接 cp 覆盖会 Permission denied
+          #   （2026-12-01 实测）。先清空再全量构建。
+          rm -rf server/build/plugins
+          bash server/build-plugin-macos.sh
+          bash server/build-plugin-danmu-macos.sh || echo "::warning::danmu 插件跳过"
+          bash server/build-plugin-drpy-macos.sh || echo "::warning::drpy 插件跳过"
+          ARCH="$ARCH" bash server/build-plugin-pyrt-macos.sh || echo "::warning::pyrt 插件跳过"
+          ARCH="$ARCH" bash server/build-plugin-ffmpeg-macos.sh || echo "::warning::ffmpeg 插件跳过"
+
+      - name: 同步 node 到插件目录
+        # 缓存命中也要跑：缓存里的 node 可能是坏 shim / 缺执行位（实测踩过）。
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p server/build/plugins/node
+          rm -f server/build/plugins/node/node
+          cp -L "$NODE_BIN" server/build/plugins/node/node
+          chmod +x server/build/plugins/node/node
+          "$NODE_BIN" -v
+          sz=$(stat -f%z server/build/plugins/node/node)
+          [ "$sz" -gt 10000000 ] || { echo "::error::node 文件只有 ${sz}B，不是真实二进制"; exit 1; }
+          # ★ 必须写 manifest.json：安装器靠它认插件根（installer.rs 的 find_plugin_root）。
+          #   漏了它 → 设置页点安装 node 报「包结构不对：找不到 manifest.json」；
+          #   而 drpy / danmu-api / pyrt 的 execFallback 都指向 ../node/node，
+          #   等于 macOS 插件区整条链全挂（2026-12-01 实测：1.3.8 的 mac node zip
+          #   只有 node/node，PC 的 zip 是 manifest.json + node.exe）。
+          ver=$("$NODE_BIN" -v | sed 's/^v//')
+          cat > server/build/plugins/node/manifest.json <<EOF
+          {
+            "id": "node",
+            "name": "Node 运行时",
+            "version": "${ver}",
+            "tool": true,
+            "exec": "node",
+            "args": [],
+            "autostart": false
+          }
+          EOF
+
+      - name: 打包插件（darwin-${{ matrix.asset }}）
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -d server/build/plugins ] || { echo "::error::插件目录不存在（缓存与构建都没产出）"; exit 1; }
+          mkdir -p "${{ runner.temp }}/macos-out"
+          for d in server/build/plugins/*/; do
+            id=$(basename "$d")
+            if [ -f "$d/manifest.json" ]; then
+              ver=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['version'])" "$d/manifest.json")
+            elif [ "$id" = "node" ] && [ -x "$d/node" ]; then
+              # node 一定会有 manifest（上一步写死）；这里兜底旧缓存
+              ver=$(node -v 2>/dev/null | sed 's/^v//' || true)
+              [ -n "$ver" ] || { echo "::error::取不到 node 版本"; exit 1; }
+            else
+              continue
+            fi
+            # 唯一名：MeowTV_05_macos_<arch>_<id 下划线>_<ver>.zip
+            id2=$(printf '%s' "$id" | tr '-' '_')
+            (cd server/build/plugins && zip -qry "${{ runner.temp }}/macos-out/MeowTV_05_macos_${{ matrix.asset }}_${id2}_${ver}.zip" "$id")
+          done
+          ls -lh "${{ runner.temp }}/macos-out"
+
+      - name: 保存插件产物缓存（仅 main）
+        if: ${{ github.ref == 'refs/heads/main' && steps.pcache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: server/build/plugins
+          key: ${{ steps.pcache.outputs.cache-primary-key }}
+
+      # ---------------------------------------------------------------- dmg
+      #
+      # plugins_only 时整段跳过（pcmacos-plugins-v* 只出插件）。
+
       # 前端 dist 由 release.yml 的 web job 统一构建（同 run 的 artifact）；
       # 手动 dispatch 没有 artifact 时本地兜底。
       - name: 取前端 dist
         id: webdist
+        if: ${{ !inputs.plugins_only }}
         continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
         uses: actions/download-artifact@v4
         with:
@@ -95,18 +276,20 @@ jobs:
           path: client/apps/web/dist
 
       - name: 兜底构建前端（手动 dispatch）
-        if: ${{ github.event_name == 'workflow_dispatch' && steps.webdist.outcome != 'success' }}
+        if: ${{ !inputs.plugins_only && github.event_name == 'workflow_dispatch' && steps.webdist.outcome != 'success' }}
         working-directory: client
         run: pnpm --filter @meow/web build
 
       - name: 安装 Rust（交叉目标）
+        if: ${{ !inputs.plugins_only }}
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
       # 与 _pc_shell.yml 同样的归一化：剔除本包 version 行，避免每版缓存失效
       - name: 计算 Rust 依赖指纹
-        id: dep
+        id: rdep
+        if: ${{ !inputs.plugins_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -124,17 +307,19 @@ jobs:
 
       - name: 恢复 Rust 缓存
         id: maccache
+        if: ${{ !inputs.plugins_only }}
         uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             client/apps/desktop/src-tauri/target
-          key: pc-macos-cargo-${{ runner.os }}-${{ matrix.target }}-${{ steps.dep.outputs.hash }}
+          key: pc-macos-cargo-${{ runner.os }}-${{ matrix.target }}-${{ steps.rdep.outputs.hash }}
           restore-keys: |
             pc-macos-cargo-${{ runner.os }}-${{ matrix.target }}-
 
       - name: 构建 dmg（${{ matrix.asset }}）
+        if: ${{ !inputs.plugins_only }}
         shell: bash
         env:
           MEOW_SKIP_WEB_BUILD: '1'
@@ -144,7 +329,7 @@ jobs:
           bash client/apps/desktop/build-macos.sh --arch ${{ matrix.arch }}
 
       - name: 保存 Rust 缓存（仅 main）
-        if: ${{ github.ref == 'refs/heads/main' && steps.maccache.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.plugins_only && github.ref == 'refs/heads/main' && steps.maccache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |
@@ -153,14 +338,14 @@ jobs:
             client/apps/desktop/src-tauri/target
           key: ${{ steps.maccache.outputs.cache-primary-key }}
 
-      - name: 收集产物
+      - name: 收集 dmg
+        if: ${{ !inputs.plugins_only }}
         shell: bash
         run: |
           set -euo pipefail
           V='${{ steps.v.outputs.version }}'
           T='${{ matrix.target }}'
           A='${{ matrix.asset }}'
-          mkdir -p "${{ runner.temp }}/macos-out"
           # ★ 按实际产物 glob，不拿输入版本拼死文件名：dispatch 传的 version 与
           #   tauri.conf.json 的版本可能不一致（踩过：传 1.3.7、包里是 1.3.8，
           #   构建与 verify 全绿，收集步报"找不到 Meow-1.3.7-…"）。
