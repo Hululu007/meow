@@ -752,7 +752,9 @@ public class TvBridge {
                 // 形态跟着地址走：手填 127.0.0.1:9978 也算本机（下次启动会自动拉起网关）
                 .putString(MainActivity.K_MODE,
                         MainActivity.isLocalGateway(u) ? "local" : "remote")
-                .apply();
+                // ★ 同步落盘：apply() 是异步的，用户保存后立刻杀进程/断电时
+                //   这次形态切换会丢，下次启动仍按旧 mode 拉起网关。
+                .commit();
         return "{\"ok\":true,\"api\":" + q(u) + ",\"config\":" + q(c) + "}";
     }
 
@@ -908,7 +910,8 @@ public class TvBridge {
                 .putString(MainActivity.K_MODE, "local")
                 // 用户明确要求再试一次 → 撤销"上次崩过"的结论
                 .putBoolean(MainActivity.K_GW_FAIL, false)
-                .apply();
+                // 同步落盘：刚启用就杀进程时，异步 apply 可能还没写盘
+                .commit();
     }
 
     /**
@@ -1968,7 +1971,8 @@ public class TvBridge {
         activity.getSharedPreferences(MainActivity.PREF, android.content.Context.MODE_PRIVATE)
                 .edit()
                 .putString(MainActivity.K_MODE, MainActivity.MODE_PAUSED)
-                .apply();
+                // 同步落盘：停用后立刻杀进程/断电，异步 apply 会丢 → 下次启动又拉起
+                .commit();
         MainActivity.setBootstrapMessage("本机网关已停用");
     }
 
@@ -2064,7 +2068,8 @@ public class TvBridge {
                         .putString(MainActivity.K_API, gw)
                         // 记住形态：下次启动自动把网关拉起来（见 MainActivity.restoreBackendMode）
                         .putString(MainActivity.K_MODE, "local")
-                        .apply();
+                        // 同步落盘：刚起来就杀进程时不能丢
+                        .commit();
                 // 等端口真的能连上再返回。
                 //
                 // 踩过：GatewayServer.start 返回时 ServerSocket 已 bind，但 accept

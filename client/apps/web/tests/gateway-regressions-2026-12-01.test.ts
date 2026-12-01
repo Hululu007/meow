@@ -87,6 +87,14 @@ describe('TV 后端地址以原生 prefs 为准，注入不留竞争窗口', () 
     expect(apiIndex).toContain('if (isTvShell()) {')
     expect(apiIndex).toContain('const native = nativeTvApi()')
   })
+
+  it('后端地址/形态写入同步落盘（apply 异步会丢）', () => {
+    // 2026-12-01 实测：saveConn 写 remote 后立刻强杀，mode 仍是 local，
+    // 下次启动又把本机网关拉起来。
+    expect(bridge).toContain('同步落盘')
+    expect((bridge.match(/\.commit\(\);/g) || []).length).toBeGreaterThanOrEqual(4)
+    expect(bridge).not.toMatch(/K_MODE,\s*MainActivity\.MODE_PAUSED\)\s*\.apply\(\)/)
+  })
 })
 
 describe('本机网关 paused 后仍可手动启用', () => {
