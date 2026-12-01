@@ -187,6 +187,7 @@ jobs:
           cp "$NODE_BIN" server/build/plugins/node/node
           chmod +x server/build/plugins/node/node
           bash server/build-plugin-danmu-macos.sh || echo "::warning::danmu 插件跳过"
+          bash server/build-plugin-drpy-macos.sh || echo "::warning::drpy 插件跳过"
           ARCH="$ARCH" bash server/build-plugin-pyrt-macos.sh || echo "::warning::pyrt 插件跳过"
           ARCH="$ARCH" bash server/build-plugin-ffmpeg-macos.sh || echo "::warning::ffmpeg 插件跳过"
 
