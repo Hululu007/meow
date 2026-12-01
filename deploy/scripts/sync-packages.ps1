@@ -473,7 +473,7 @@ if ($scope -contains 'meow-pc') {
     $a = Find-Asset '*setup*.exe'
     if (-not $a) { $a = Find-Asset '*.exe' | Where-Object { $_.name -notlike '*bare*' } }
     if ($a) {
-        $packages['meow-pc'] = New-Entry $a $appVersion @('windows-x64') 'PC'
+        $packages['meow-pc'] = New-Entry $a $appVersion @('windows-x64') '猫窝 Windows'
         Write-Host "  meow-pc  <- $($a.name)  $([math]::Round($a.size/1MB,2))MB" -ForegroundColor Green
     } else {
         Write-Host "  ! release 里没有 PC 安装包，保留原 meow-pc 条目" -ForegroundColor DarkYellow
@@ -1160,7 +1160,11 @@ foreach ($plan in $macPlans) {
     if ($dmg) {
         $dv = if ($dmg.name -match 'Meow-([0-9]+\.[0-9]+\.[0-9]+)-macos-') { $Matches[1] } else { $appVersion }
         $e = New-Entry $dmg $dv @($plan.asset) 'macOS' -Notes (Get-ReleaseNotes $dv 'macOS')
-        $e.display_name = '猫窝 macOS 安装包'
+        $e.display_name = if ($plan.dmgArch -eq 'arm64') {
+            '猫窝 macOS 安装包（Apple 芯片）'
+        } else {
+            '猫窝 macOS 安装包（Intel）'
+        }
         $e.hidden = $true
         $mp[$plan.appId] = $e
         Write-Host "  $($plan.appId) <- $($dmg.name)  $([math]::Round($dmg.size/1MB,2))MB" -ForegroundColor Green

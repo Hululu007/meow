@@ -140,6 +140,10 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          # ★ 缓存可能只是 restore-keys 的部分命中（指纹变了但命中旧版本）：
+          #   恢复出来的 node 是只读的，直接 cp 覆盖会 Permission denied
+          #   （2026-12-01 实测）。先清空再全量构建。
+          rm -rf server/build/plugins
           bash server/build-plugin-macos.sh
           mkdir -p server/build/plugins/node
           cp "$NODE_BIN" server/build/plugins/node/node

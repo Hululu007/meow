@@ -86,61 +86,22 @@ onMounted(async () => {
     </header>
 
     <div class="mw-dl-grid">
-      <article class="mw-dl-card">
-        <h3>Windows</h3>
-        <p class="mw-dl-file">meow-setup{{ appVersion ? `-${appVersion}` : '' }}.exe</p>
-        <p class="mw-dl-meta">{{ fmtSize(pc?.size) || '安装版 · NSIS' }}</p>
+<article class="mw-dl-card">
+        <h3>飞牛 fnOS</h3>
+        <p class="mw-dl-file">
+          meow_{{ appVersion || '<版本>' }}_x86.fpk<br />meow_{{ appVersion || '<版本>' }}_arm.fpk
+        </p>
+        <p class="mw-dl-meta">按机器架构选；也可走 FnDepot 源</p>
         <a
-          v-if="pc?.url"
           class="mw-dl-btn"
-          :href="pc.url"
-          target="_blank"
-          rel="noreferrer"
-          >下载安装包</a
-        >
-        <a
-          v-else
-          class="mw-dl-btn is-ghost"
           href="https://github.com/upchr/meow/releases/latest"
           target="_blank"
           rel="noreferrer"
           >去 Releases</a
         >
-        <button
-          v-if="pc?.sha256"
-          class="mw-dl-sha"
-          type="button"
-          :title="pc.sha256"
-          @click="copySha('pc', pc.sha256)"
-        >
-          {{ copied === 'pc' ? '已复制 SHA256' : '复制 SHA256' }}
-        </button>
       </article>
 
-      <article class="mw-dl-card">
-        <h3>macOS</h3>
-        <p class="mw-dl-file">
-          Meow-{{ appVersion || '<版本>' }}-macos-arm64.dmg<br />
-          Meow-{{ appVersion || '<版本>' }}-macos-x64.dmg
-        </p>
-        <p class="mw-dl-meta">Apple 芯片 / Intel 按机器选 · 未签名，右键打开</p>
-        <a
-          class="mw-dl-btn"
-          :href="macDmg('arm64')"
-          target="_blank"
-          rel="noreferrer"
-          >下载 Apple 芯片版</a
-        >
-        <a
-          class="mw-dl-btn is-ghost"
-          :href="macDmg('x64')"
-          target="_blank"
-          rel="noreferrer"
-          >下载 Intel 版</a
-        >
-      </article>
-
-      <article class="mw-dl-card">
+<article class="mw-dl-card">
         <h3>Android TV · 手机</h3>
         <p class="mw-dl-file">meow-TV{{ appVersion ? `-${appVersion}` : '' }}.apk</p>
         <p class="mw-dl-meta">{{ fmtSize(tv?.size) || 'release 签名 · Android 8.0+' }}</p>
@@ -171,7 +132,7 @@ onMounted(async () => {
         </button>
       </article>
 
-      <article class="mw-dl-card">
+<article class="mw-dl-card">
         <h3>iPhone / iPad</h3>
         <p class="mw-dl-file">Meow-unsigned.ipa</p>
         <p class="mw-dl-meta">固定名，始终最新；未签名，需自签</p>
@@ -184,22 +145,61 @@ onMounted(async () => {
         >
       </article>
 
-      <article class="mw-dl-card">
-        <h3>飞牛 fnOS</h3>
-        <p class="mw-dl-file">
-          meow_{{ appVersion || '<版本>' }}_x86.fpk<br />meow_{{ appVersion || '<版本>' }}_arm.fpk
-        </p>
-        <p class="mw-dl-meta">按机器架构选；也可走 FnDepot 源</p>
+<article class="mw-dl-card">
+        <h3>Windows</h3>
+        <p class="mw-dl-file">meow-setup{{ appVersion ? `-${appVersion}` : '' }}.exe</p>
+        <p class="mw-dl-meta">{{ fmtSize(pc?.size) || '安装版 · NSIS' }}</p>
         <a
+          v-if="pc?.url"
           class="mw-dl-btn"
+          :href="pc.url"
+          target="_blank"
+          rel="noreferrer"
+          >下载安装包</a
+        >
+        <a
+          v-else
+          class="mw-dl-btn is-ghost"
           href="https://github.com/upchr/meow/releases/latest"
           target="_blank"
           rel="noreferrer"
           >去 Releases</a
         >
+        <button
+          v-if="pc?.sha256"
+          class="mw-dl-sha"
+          type="button"
+          :title="pc.sha256"
+          @click="copySha('pc', pc.sha256)"
+        >
+          {{ copied === 'pc' ? '已复制 SHA256' : '复制 SHA256' }}
+        </button>
       </article>
 
-      <article class="mw-dl-card">
+<article class="mw-dl-card">
+        <h3>macOS</h3>
+        <p class="mw-dl-file">
+          Meow-{{ appVersion || '<版本>' }}-macos-arm64.dmg<br />
+          Meow-{{ appVersion || '<版本>' }}-macos-x64.dmg
+        </p>
+        <p class="mw-dl-meta">Apple 芯片 / Intel 按机器选 · 未签名，右键打开</p>
+        <a
+          class="mw-dl-btn"
+          :href="macDmg('arm64')"
+          target="_blank"
+          rel="noreferrer"
+          >下载 Apple 芯片版</a
+        >
+        <a
+          class="mw-dl-btn is-ghost"
+          :href="macDmg('x64')"
+          target="_blank"
+          rel="noreferrer"
+          >下载 Intel 版</a
+        >
+      </article>
+
+<article class="mw-dl-card">
         <h3>NAS / 服务器</h3>
         <p class="mw-dl-file">docker compose</p>
         <p class="mw-dl-meta">无需下载：拉镜像、浏览器打开</p>
@@ -207,7 +207,8 @@ onMounted(async () => {
           >Docker 部署</a
         >
       </article>
-    </div>
+
+      </div>
 
     <p v-if="failed" class="mw-dl-fallback">
       实时清单拉取失败（网络或代理限制），版本与直链以

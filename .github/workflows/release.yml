@@ -476,13 +476,45 @@ jobs:
             cp "$f" upload/Meow-unsigned.ipa
             break
           done
-          # macOS dmg 固定名副本（2026-12-01）：站点/文档的 latest/download 直链
-          # 必须文件名稳定，而版本化名字（Meow-<v>-macos-<arch>.dmg）每版都变。
-          # arm64 / x64 各留一份固定名；版本化原名保留，Release 页仍可核对版本。
+          # 固定名副本（2026-12-01）：GitHub Release 的资产列表按**文件名**
+          # 不区分大小写排序，没有排序字段。要让「用户先看到哪个」可控，只能
+          # 用数字前缀把推荐下载顶到最前，顺序固定为：
+          #   01 fnOS → 02 TV → 03 iOS → 04 Windows → 05 macOS
+          # 版本化原名保留（清单 url / 归档 / 外部引用继续可用），排在后面。
+          # Windows 安装包（避开 bare）
+          f=$(ls upload/meow-setup-*.exe 2>/dev/null | head -1 || true)
+          [ -n "$f" ] && cp "$f" upload/04-win-setup.exe
+          # TV 壳（避开 tv-node / tv-python）
+          f=$(ls upload/meow-TV-*.apk 2>/dev/null | head -1 || true)
+          [ -n "$f" ] && cp "$f" upload/02-tv.apk
+          # iOS（保留 Meow-unsigned.ipa 兼容侧载教程）
+          f=$(ls upload/Meow-unsigned-*.ipa 2>/dev/null | grep -v 'nojvm' | head -1 || true)
+          [ -n "$f" ] && cp "$f" upload/03-ios.ipa
+          # fnOS 套件
+          for a in x86 arm; do
+            f=$(ls upload/meow_*_$a.fpk 2>/dev/null | head -1 || true)
+            [ -n "$f" ] && cp "$f" "upload/01-fnos-$a.fpk"
+          done
+          # macOS dmg
           for a in arm64 x64; do
             f=$(ls upload/Meow-*-macos-$a.dmg 2>/dev/null | head -1 || true)
             [ -n "$f" ] || continue
-            cp "$f" "upload/Meow-macos-$a.dmg"
+            cp "$f" "upload/05-macos-$a.dmg"
+          done
+          # 插件也归入各自平台的数字区（原名保留，清单 url 不受影响）：
+          #   02-tv-*（TV 运行时模块） / 04-win-*（Windows 插件） / 05-macos-*（mac 插件）
+          for f in upload/apiserver-*.zip upload/drpy-*.zip upload/danmu-api-*.zip \
+                   upload/node-*.zip upload/ffmpeg-*.zip upload/pyrt-*.zip; do
+            [ -e "$f" ] || continue
+            b=$(basename "$f")
+            case "$b" in
+              *-darwin-*) cp "$f" "upload/05-macos-$b" ;;
+              *)          cp "$f" "upload/04-win-$b" ;;
+            esac
+          done
+          for f in upload/tv-node-*.apk upload/tv-python-*.apk; do
+            [ -e "$f" ] || continue
+            cp "$f" "upload/02-$(basename "$f")"
           done
           ls -la upload
           # 公开壳发布守卫：绝不允许源包混进 Release
@@ -512,11 +544,14 @@ jobs:
           if [ -z "${PREV:-}" ]; then echo "::warning::找不到上一版正式 Release，跳过继承"; exit 0; fi
           echo "继承源：$PREV"
           prefix_of() {
-            case "$1" in
+            # 先剥掉数字前缀（04-win- / 05-macos- / 02-）：数字别名只是展示排序，
+            # 继承判断要按"原名"的前缀来，否则别名会让同一插件被误判成两件。
+            n="$1"; n="${n#[0-9][0-9]-}"
+            case "$n" in
               # mac 插件按「id+架构」独立继承：PC 的 apiserver-<v>.zip 不应让
               # darwin 的资产被跳过（否则只发 PC 插件的版本会让 mac 插件 404）。
-              *-darwin-arm64.zip) echo "$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*-darwin-arm64\.zip$/-darwin-arm64/')" ;;
-              *-darwin-x64.zip)   echo "$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*-darwin-x64\.zip$/-darwin-x64/')" ;;
+              *-darwin-arm64.zip) echo "$(printf '%s' "$n" | sed -E 's/-[0-9][0-9.]*-darwin-arm64\.zip$/-darwin-arm64/')" ;;
+              *-darwin-x64.zip)   echo "$(printf '%s' "$n" | sed -E 's/-[0-9][0-9.]*-darwin-x64\.zip$/-darwin-x64/')" ;;
               tv-node-*)   echo tv-node ;;
               tv-python-*) echo tv-python ;;
               danmu-api-*) echo danmu-api ;;
@@ -681,19 +716,55 @@ jobs:
             本 Release 只含空壳，不含 spider jar / 真实站点配置 / payload。
             安装后请在应用内导入自己的源包。
 
+            按端选择，顺序：**fnOS → TV → iOS → Windows → macOS**。
+            Assets 列表按文件名排序，所以推荐下载用 `01-`…`05-` 前缀顶到最前；
+            版本化原名保留在下方，供归档与校验。
+
+            ### fnOS 套件
             | 文件 | 说明 |
             |---|---|
-            | `meow-TV-*.apk` | TV 空壳 |
-            | `tv-node-*.apk` | TV 运行时模块 |
-            | `meow-setup-*.exe` / `meow-bare-*.exe` | PC 空壳（安装包 / 免安装排障用） |
-            | `Meow-*-macos-arm64.dmg` / `Meow-*-macos-x64.dmg` | macOS 空壳（Apple 芯片 / Intel，未签名） |
-            | `Meow-macos-arm64.dmg` / `Meow-macos-x64.dmg` | 固定名，始终指向最新（站点下载用） |
-            | `apiserver-*.zip` | PC 后端插件 |
-            | `drpy-*.zip` / `danmu-api-*.zip` / `node-*.zip` / `ffmpeg-*.zip` | PC 插件 |
-            | `*-darwin-arm64.zip` / `*-darwin-x64.zip` | macOS 插件（按架构） |
-            | `meow_*.fpk` | fnOS 套件（x86 / arm） |
-            | `Meow-unsigned-*.ipa`（版本化）/ `Meow-unsigned.ipa`（固定名，始终指向最新） | iOS 空壳（未签名，需自签侧载 / LiveContainer） |
-            | `packages.json` | 客户端更新清单 |
+            | `01-fnos-x86.fpk` / `01-fnos-arm.fpk`（固定名） | 按 NAS 架构选；也可走 FnDepot 源 |
+            | `meow_<版本>_x86.fpk` / `meow_<版本>_arm.fpk` | 版本化原名 |
+
+            ### TV
+            | 文件 | 说明 |
+            |---|---|
+            | `02-tv.apk`（固定名） | TV 空壳，Android 8.0+ |
+            | `meow-TV-<版本>.apk` | 版本化原名 |
+            | `tv-node-<abi>-<版本>.apk` | TV 运行时模块（按 ABI 装） |
+            | `02-tv-node-<abi>-<版本>.apk` / `02-tv-python-<abi>-<版本>.apk` | 同上，数字别名（归入 TV 区） |
+
+            ### iOS
+            | 文件 | 说明 |
+            |---|---|
+            | `03-ios.ipa`（固定名，始终最新） | 未签名 IPA，需自签侧载 / LiveContainer |
+            | `Meow-unsigned.ipa`（兼容固定名） | 同上，旧链接继续可用 |
+            | `Meow-unsigned-<版本>.ipa` | 版本化原名 |
+
+            ### Windows PC
+            | 文件 | 说明 |
+            |---|---|
+            | `04-win-setup.exe`（固定名） | 安装包（NSIS），普通用户选这个 |
+            | `meow-setup-<版本>.exe` | 版本化原名 |
+            | `meow-bare-<版本>.exe` | 免安装裸壳，排障用，普通用户不用 |
+            | `apiserver-<版本>.zip` | Windows 后端插件（内置 JRE） |
+            | `drpy-<版本>.zip` / `danmu-api-<版本>.zip` / `node-<版本>.zip` / `ffmpeg-<版本>.zip` / `pyrt-<版本>.zip` | Windows 其余插件 |
+            | `04-win-apiserver-<版本>.zip` 等 `04-win-*.zip` | 同上，数字别名（归入 Windows 区） |
+
+            ### macOS PC
+            | 文件 | 说明 |
+            |---|---|
+            | `05-macos-arm64.dmg`（固定名） | Apple 芯片（M 系列） |
+            | `05-macos-x64.dmg`（固定名） | Intel |
+            | `Meow-<版本>-macos-arm64.dmg` / `Meow-<版本>-macos-x64.dmg` | 版本化原名 |
+            | `*-<版本>-darwin-arm64.zip` / `*-<版本>-darwin-x64.zip` | macOS 插件（按架构） |
+            | `05-macos-<原名>.zip` | 同上，数字别名（归入 macOS 区） |
+
+            ### 清单与校验
+            | 文件 | 说明 |
+            |---|---|
+            | `packages.json` | Windows / TV 更新与插件清单 |
+            | `packages-macos-arm64.json` / `packages-macos-x64.json` | macOS 更新与插件清单 |
             | `altstore-source.json` | 侧载商店源（SideStore / LiveContainer / AltStore），每版一条 |
             | `SHA256SUMS.txt` | 校验 |
 
