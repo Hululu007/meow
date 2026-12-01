@@ -16,7 +16,7 @@
     "-XX:+UnlockDiagnosticVMOptions",
     "-XX:-BytecodeVerificationRemote",
     "-cp",
-    "apiserver.jar;dist/spider.jar",
+    "apiserver.jar{pathSep}dist/spider.jar",
     "ApiServer",
     "--port={port}",
     "--data-dir={dataDir}"

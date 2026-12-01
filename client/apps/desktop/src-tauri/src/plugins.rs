@@ -416,6 +416,9 @@ impl PluginManager {
         let data_dir = self.resolve_data_dir(&manifest);
         std::fs::create_dir_all(&data_dir).ok();
 
+        // {pathSep}：JVM classpath 分隔符，Windows 是 `;`、macOS/Linux 是 `:`。
+        // 清单里写成 `a.jar{pathSep}dist/spider.jar`，两边渲染结果与手写一致。
+        let path_sep = if cfg!(windows) { ";" } else { ":" };
         let args: Vec<String> = manifest
             .args
             .iter()
@@ -423,6 +426,7 @@ impl PluginManager {
                 a.replace("{port}", &port.to_string())
                     .replace("{dataDir}", &data_dir.to_string_lossy())
                     .replace("{appData}", &self.app_data.to_string_lossy())
+                    .replace("{pathSep}", path_sep)
             })
             .collect();
 
@@ -430,6 +434,18 @@ impl PluginManager {
             Some(c) if c != "." => dir.join(c),
             _ => dir.clone(),
         };
+
+        // macOS：zip 解压回来的二进制可能丢可执行位（Windows 打的 zip 没有 unix mode），
+        // 启动前补一次 0755。已在 Windows 分支外，真机行为不变。
+        #[cfg(unix)]
+        if let Ok(meta) = std::fs::metadata(&exe) {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = meta.permissions();
+            if perm.mode() & 0o111 == 0 {
+                perm.set_mode(perm.mode() | 0o755);
+                let _ = std::fs::set_permissions(&exe, perm);
+            }
+        }
 
         let mut cmd = Command::new(&exe);
         // ★ stderr 落盘（2026-11-26）：以前是 NUL，插件启动失败时一点线索都没有
