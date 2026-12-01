@@ -437,9 +437,11 @@ public final class GatewayServer {
      * （首次装包还会叠加内置 jar 落地）。等太久没有意义 —— 进程若在启动期
      * 崩了，早返回才能让 gwKeeper 早一轮拉回。
      */
-    private static boolean startIsolated(Context ctx) {
+    private static boolean startIsolated(Context ctx, boolean force) {
         try {
-            ctx.startService(new android.content.Intent(ctx, GatewayService.class));
+            android.content.Intent intent = new android.content.Intent(ctx, GatewayService.class);
+            if (force) intent.setAction(GatewayService.ACTION_START_FORCE);
+            ctx.startService(intent);
         } catch (Throwable t) {
             android.util.Log.w(TAG, "startService failed: " + t);
             return false;
@@ -475,6 +477,14 @@ public final class GatewayServer {
      * 任何一步提前都会拿到空配置。
      */
     public static synchronized boolean start(Context ctx) {
+        return start(ctx, false);
+    }
+
+    /**
+     * @param force 用户手动「启用本机执行」：即使上次是 paused 停用，也要真正拉起服务。
+     *              GatewayService 的 paused 闸门会把 ACTION_START_FORCE 当作显式指令放行。
+     */
+    public static synchronized boolean start(Context ctx, boolean force) {
         /*
          * 进程隔离模式（`setprop debug.meow.iso 1`，32 位默认开启见 plan）。
          *
@@ -485,7 +495,7 @@ public final class GatewayServer {
          * 与 Fongmi 的进程画像一致；即使它崩了，UI 进程也活着。
          */
         if (isolateMode() && !serviceProcess) {
-            return startIsolated(ctx);
+            return startIsolated(ctx, force);
         }
         return startInProcess(ctx);
     }

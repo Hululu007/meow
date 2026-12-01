@@ -655,7 +655,7 @@ function pollGatewayStart(): void {
     try {
       const url = bridge.startLocalGateway()
       if (!url) {
-        store.nativeMessage = '网关启动失败（端口 9978 可能被占用）'
+        store.nativeMessage = '网关启动失败（12 秒内未就绪：端口被占用或网关进程崩溃）'
         store.markOffline()
         return
       }

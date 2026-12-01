@@ -25,6 +25,15 @@ public class GatewayService extends Service {
 
     /** 导入配置后要求重建网关（旧 loader / 站点表作废）。 */
     static final String ACTION_RESTART = "com.meow.tv.action.GATEWAY_RESTART";
+    /**
+     * 用户手动「启用本机执行」：显式放行 paused。
+     *
+     * <p>踩过（2026-12-01 极米投影仪）：paused 时服务自己 stopSelf，而
+     * startLocalGateway 只写 prefs 的时机在启动成功之后 → 服务永远先被 paused
+     * 挡住，启动永远失败，用户看到「端口 9978 被占用」。手动启用必须带这个 action，
+     * 绕开 paused 闸门；自动路径（gwKeeper/冷启动）仍然尊重 paused。
+     */
+    static final String ACTION_START_FORCE = "com.meow.tv.action.GATEWAY_START_FORCE";
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -33,12 +42,19 @@ public class GatewayService extends Service {
          * 用户主动停用（paused）后，系统仍可能因 START_STICKY 重建本服务；
          * 不在这里拦，32 位隔离模式的网关会被系统悄悄拉起来，"停用"又失效。
          */
+        String action = intent == null ? null : intent.getAction();
+        boolean force = ACTION_START_FORCE.equals(action);
         String mode = getSharedPreferences(MainActivity.PREF, MODE_PRIVATE)
                 .getString(MainActivity.K_MODE, "");
-        if (MainActivity.MODE_PAUSED.equals(mode)) {
+        if (MainActivity.MODE_PAUSED.equals(mode) && !force) {
             android.util.Log.i("MeowTv", "GatewayService skip: paused by user");
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (force) {
+            // 显式启用：把 paused 改回 local（commit 同步落盘，其他进程下一次读取能看到）
+            getSharedPreferences(MainActivity.PREF, MODE_PRIVATE).edit()
+                    .putString(MainActivity.K_MODE, "local").commit();
         }
         if (ACTION_RESTART.equals(intent == null ? null : intent.getAction())) {
             new Thread(() -> {

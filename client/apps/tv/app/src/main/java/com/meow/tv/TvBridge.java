@@ -887,7 +887,7 @@ public class TvBridge {
         // gwKeeper 也要接着把 :spider 拉回来（2026-11-05 实测踩过）。
         MainActivity.gwWanted = true;
         // 走"带观察的启动"：万一起崩了，下次启动能识别出来自动停手（见 K_GW_BOOT）
-        boolean ok = MainActivity.startGatewayWatched(activity);
+        boolean ok = MainActivity.startGatewayWatched(activity, true);
         if (!ok) return "";
         persistLocalGateway();
         return GatewayServer.baseUrl();
@@ -925,7 +925,7 @@ public class TvBridge {
         // 同 startLocalGateway：看护标志先置，再谈这次成功与否
         MainActivity.gwWanted = true;
         // backendBase 已忽略：复用后端代码后弹幕在本机抓。
-        boolean ok = MainActivity.startGatewayWatched(activity);
+        boolean ok = MainActivity.startGatewayWatched(activity, true);
         if (!ok) return "";
         persistLocalGateway();
         return GatewayServer.baseUrl();

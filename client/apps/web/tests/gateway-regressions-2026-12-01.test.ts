@@ -1,0 +1,95 @@
+import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+/**
+ * 2026-12-01 投影仪/OECT 回归门禁。
+ *
+ * 两条真实故障：
+ *  1. 搜索慢源闸门 `acquire(siteGate)` 却 `release(gate)` —— 3 个慢源后慢闸门永久归零，
+ *     搜索工作线程全部卡死，之后每轮搜索 0 条、界面一直「搜索中」（OECT 实测 jstack）。
+ *  2. 本机网关 paused 后，手动「启用本机执行」仍被 GatewayService 的 paused 闸门拦住，
+ *     永远返回空串，界面误报「端口 9978 被占用」（极米 Z8 实测）。
+ */
+const REPO = join(__dirname, '..', '..', '..', '..')
+
+function read(...parts: string[]): string {
+  return readFileSync(join(REPO, ...parts), 'utf8').replace(/\r\n/g, '\n')
+}
+
+const api = read('server', 'host', 'src', 'shared', 'ApiServer.java')
+const svc = read('client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'GatewayService.java')
+const gws = read('client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'GatewayServer.java')
+const bridge = read('client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'TvBridge.java')
+const main = read('client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'MainActivity.java')
+const settings = read('client', 'apps', 'web', 'src', 'views', 'SettingsView.vue')
+const recovery = read('client', 'apps', 'web', 'src', 'composables', 'useBackendRecovery.ts')
+const dex2 = read('server', 'host', 'src', 'shared', 'core', 'Dex2Jvm.java')
+const uri = read('server', 'host', 'src', 'android', 'net', 'Uri.java')
+
+describe('搜索慢源闸门：申请与归还必须是同一个', () => {
+  it('acquire(siteGate) 必须配 siteGate.release()，不能释放主闸门', () => {
+    expect(api).toContain('siteGate.tryAcquire(')
+    expect(api).toContain('if (acquired) siteGate.release();')
+    // 旧的错误写法（慢源许可泄漏的根因）不能再出现
+    expect(api).not.toContain('siteGate.acquire();')
+    expect(api).not.toMatch(/if \(acquired\) gate\.release\(\);/)
+  })
+
+  it('许可等待有界，单个源不能永久占住搜索线程', () => {
+    expect(api).toContain('acquired = siteGate.tryAcquire(')
+    expect(api).toContain('Math.max(2_000L, siteBudget)')
+  })
+})
+
+describe('普通 jar 的 Init 注入真实 Application', () => {
+  it('优先用 Bridge.context()，不再无条件 new 空 Application（Android 上 mBase 为 null）', () => {
+    // 2026-12-01 极米实测：只 new Application 时 Init.context().getPackageName() NPE，
+    // /api/App99/detail、/api/Duboku/detail 等一律 500；换真实 Application 后恢复。
+    expect(api).toContain('app = platform.Bridge.context();')
+    expect(api).toContain('if (app == null || !f.getType().isInstance(app))')
+    // 字段名不能写死 c（别的包是混淆名）
+    expect(api).toContain('"android.app.Application".equals(cand.getType().getName())')
+  })
+})
+
+describe('class 形态的 spider jar 也要过 DexJvmFix', () => {
+  it('外部转好的 class jar 走 fixClassJar，而不是原样返回', () => {
+    // 2026-12-01 OECT 实测：spiderJvm 是外部工具转好的 class jar，里面的
+    // AppDrama 系仍是 new Object → detail 抛 ArrayStoreException/AbstractMethodError。
+    expect(dex2).toContain('if (!info.hasDex) {')
+    expect(dex2).toContain('return fixClassJar(src);')
+    expect(dex2).toContain('classfix1-jvm.jar')
+    expect(dex2).toContain('DexJvmFix.patchJar(tmp)')
+    // 旧写法把 class jar 直接放过去（回归点）
+    expect(dex2).not.toContain('info.hasSpiderClass || info.hasNative || !info.hasDex) return src;')
+  })
+
+  it('android.net.Uri 桩补了 getScheme（Xunlei8 等磁力源需要）', () => {
+    expect(uri).toContain('public String getScheme()')
+  })
+})
+
+describe('本机网关 paused 后仍可手动启用', () => {
+  it('GatewayService 只在非 force 时被 paused 拦住', () => {
+    expect(svc).toContain('ACTION_START_FORCE')
+    expect(svc).toContain('MainActivity.MODE_PAUSED.equals(mode) && !force')
+    expect(svc).toContain('.putString(MainActivity.K_MODE, "local").commit();')
+  })
+
+  it('手动启动走 force 通道（paused 也放行），自动路径保持尊重 paused', () => {
+    expect(gws).toContain('static synchronized boolean start(Context ctx, boolean force)')
+    expect(gws).toContain('return startIsolated(ctx, force);')
+    expect(gws).toContain('if (force) intent.setAction(GatewayService.ACTION_START_FORCE);')
+    expect(main).toContain('static boolean startGatewayWatched(android.content.Context ctx, boolean force)')
+    // 两个手动入口都必须 force；自动路径（bootstrapLocal/ensure）保持原样
+    expect(bridge.match(/MainActivity\.startGatewayWatched\(activity, true\)/g)?.length).toBe(2)
+  })
+
+  it('失败提示不再武断说「端口 9978 被占用」', () => {
+    expect(settings).not.toContain('端口 9978 被占用')
+    expect(settings).toContain('12 秒内未就绪')
+    expect(recovery).not.toContain('端口 9978 可能被占用')
+    expect(recovery).toContain('12 秒内未就绪')
+  })
+})

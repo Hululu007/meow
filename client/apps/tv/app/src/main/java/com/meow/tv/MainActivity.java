@@ -994,11 +994,16 @@ public class MainActivity extends Activity {
      * @return 网关是否已就绪
      */
     static boolean startGatewayWatched(android.content.Context ctx) {
+        return startGatewayWatched(ctx, false);
+    }
+
+    /** @param force 用户手动启用（paused 也要放行，见 GatewayService.ACTION_START_FORCE） */
+    static boolean startGatewayWatched(android.content.Context ctx, boolean force) {
         android.content.SharedPreferences sp =
                 ctx.getSharedPreferences(PREF, MODE_PRIVATE);
         sp.edit().putLong(K_GW_BOOT, System.currentTimeMillis()).apply();
         long t0 = android.os.SystemClock.elapsedRealtime();
-        boolean up = GatewayServer.start(ctx);
+        boolean up = GatewayServer.start(ctx, force);
         android.util.Log.i("MeowTv", "localGateway(预启)="
                 + (up ? GatewayServer.baseUrl() : "FAILED")
                 + " 耗时 " + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");

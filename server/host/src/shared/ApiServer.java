@@ -3175,13 +3175,47 @@ public class ApiServer {
             Class<?> ic = cl.loadClass("com.github.catvod.spider.Init");
             Object inst = ic.getMethod("get").invoke(null);
             if (inst == null) return;
-            java.lang.reflect.Field f = ic.getDeclaredField("c");
+            /*
+             * 字段名不能写死 c：肥猫系的 Init 是 c，别的包里可能是混淆名。
+             * 按**类型**（android.app.Application）找；找不到说明这个包不需要注入。
+             * 类型用字符串比，避免 shared 被 TV 单独编译时依赖 android stub。
+             */
+            java.lang.reflect.Field f = null;
+            for (java.lang.reflect.Field cand : ic.getDeclaredFields()) {
+                if ("android.app.Application".equals(cand.getType().getName())) {
+                    f = cand;
+                    break;
+                }
+            }
+            if (f == null) return;
             f.setAccessible(true);
             if (f.get(inst) != null) return;
-            // Application 也走反射：直接 new 会让 ApiServer 编译期依赖 android stub
-            // （见上面 init 调用处同一理由）。
-            Object app = cl.loadClass("android.app.Application")
-                    .getDeclaredConstructor().newInstance();
+            /*
+             * ★ 优先塞真实 Application（2026-12-01 极米投影仪实测）。
+             *
+             * 原实现无条件 new 一个 android.app.Application：它在 JVM 上是
+             * stub，getPackageName() 返回占位串；但在 Android 上这个实例
+             * 没有 attachBaseContext，内部 mBase == null —— 肥猫系
+             * Init.context().getPackageName() 直接 NPE：
+             *   Attempt to invoke virtual method 'String
+             *   android.content.Context.getPackageName()' on a null object reference
+             * 后端日志里表现为 /api/App99/detail、/api/AppRJ/detail 等一律 500。
+             *
+             * 真实 Context 由 platform.Bridge 注入（TV 是 appCtx，JVM 无则 null），
+             * 这里只写字段、不调 Init.init()，所以不会触发 2026-11-23 那个
+             * 「普通 jar 提前 init → searchContent JSONException」的回归。
+             */
+            Object app = null;
+            try {
+                app = platform.Bridge.context();
+            } catch (Throwable ignored) {
+            }
+            if (app == null || !f.getType().isInstance(app)) {
+                // Application 也走反射：直接 new 会让 ApiServer 编译期依赖 android stub
+                // （见上面 init 调用处同一理由）。
+                app = cl.loadClass("android.app.Application")
+                        .getDeclaredConstructor().newInstance();
+            }
             f.set(inst, app);
         } catch (Throwable ignored) {
         }
@@ -7283,8 +7317,19 @@ public class ApiServer {
                     boolean acquired = false;
                     try {
                         try {
-                            siteGate.acquire();
-                            acquired = true;
+                            /*
+                             * ★ 有界获取，不能无限等（2026-12-01 OECT 死锁实测）。
+                             *
+                             * 慢源闸门只有 3 个许可，且历史 bug 里释放的是**主闸门**，
+                             * 三个许可被永久泄漏后，后续慢源任务在 acquire 上永久阻塞；
+                             * 共享池工作线程一个个被占满，整轮搜索 0 条、后续搜索也 0 条，
+                             * 只能重启后端（jstack 实测 8 个 meow-search 全卡在这里）。
+                             * 现在：许可等不到就放弃这个源，绝不让一个源拖死整池。
+                             */
+                            acquired = siteGate.tryAcquire(
+                                    Math.max(2_000L, siteBudget),
+                                    java.util.concurrent.TimeUnit.MILLISECONDS);
+                            if (!acquired) return "";
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                             return "";
@@ -7389,9 +7434,17 @@ public class ApiServer {
                             if (cost > 3_000L) System.err.println("[search] slow " + s + " " + cost + "ms");
                         }
                     } finally {
-                        // 任何 return 都要归还许可，否则闸门漏一次，
-                        // 后续搜索的并发就永久少一格。
-                        if (acquired) gate.release();
+                        /*
+                         * ★ 必须归还**用来申请的那个**闸门（siteGate）。
+                         *
+                         * 踩过（2026-12-01 OECT 实测）：这里原来写的是 gate.release()，
+                         * 而 acquire 用的是慢源独立闸门 siteGate —— 慢源每跑一次，
+                         * 慢闸门少一个许可、主闸门多一个。3 个慢源之后慢闸门归零，
+                         * 后续慢源任务永久阻塞，把 8~12 个搜索工作线程全部占死，
+                         * 整轮 0 条、以后每轮都 0 条，只能重启后端。
+                         * 慢源分流（2026-11-29 1.3.4）引入，是本次「一直在搜索」的根因。
+                         */
+                        if (acquired) siteGate.release();
                     }
                 });
             } catch (java.util.concurrent.RejectedExecutionException rex) {
