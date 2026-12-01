@@ -462,8 +462,11 @@ function Test-AutoDesc([string]$d) {
 function Find-Asset([string]$pattern) {
     # 排除 darwin 资产：mac 插件与 Windows 插件同 id 但架构不同（apiserver 带 jre），
     # 主清单按前缀取体积最大的会把 Windows 条目指到 mac 包（2026-12-01 加）。
-    $hit = $rel.assets | Where-Object { $_.name -like $pattern -and $_.name -notlike '*-darwin-*' } |
-        Sort-Object size -Descending | Select-Object -First 1
+    $hit = $rel.assets | Where-Object {
+        $n = $_.name
+        ($n -like $pattern) -and ($n -notlike '*-darwin-*') -and
+        (-not (@($Exclude | Where-Object { $n -like $_ }).Count))
+    } | Sort-Object size -Descending | Select-Object -First 1
     return $hit
 }
 
@@ -599,7 +602,7 @@ if ($scope -contains 'plugins') {
     if (-not $dmAsset) { $dmAsset = Find-Asset '04-win-danmu-api-*.zip' }
     if (-not $dmAsset) { $dmAsset = Find-Asset 'danmu-api-*.zip' }
     if ($dmAsset) {
-        $pver = if ($dmAsset.name -match 'danmu-api-(\d+\.\d+\.\d+)\.zip') { $Matches[1] } else { '' }
+        $pver = if ($dmAsset.name -match 'danmu[_-]api[_-](\d+\.\d+\.\d+)\.zip$') { $Matches[1] } else { '' }
         if (-not $pver) { throw "无法从 $($dmAsset.name) 解析版本号" }
         $pe = New-Entry $dmAsset $pver @('android') '弹幕组件' -Notes "猫窝弹幕组件 $pver"
         $pe.hidden = $false            # TV 更新中心/运行时分区要能看到
