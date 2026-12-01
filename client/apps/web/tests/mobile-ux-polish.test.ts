@@ -427,7 +427,7 @@ describe('⑦ 直播页：返回键跟面板同显隐 + 信号源可导航 + 面
     expect(i).toBeGreaterThan(0)
     const body = live.slice(i, i + 500)
     expect(body).toContain('current.value')
-    expect(body).toContain('!isBigScreenLandscape()')
+    expect(body).toContain('!tvLandscape.value')
     // ★ 2026-11-12 用户口径：PC/Web 也不常驻——返回键和面板同时显示/消失。
     // 面板已挪到右侧，宽屏上左按钮/右面板互不遮挡。
     expect(body).toContain('showGuide.value')
@@ -517,10 +517,10 @@ describe('⑦ 直播页：返回键跟面板同显隐 + 信号源可导航 + 面
     expect(live).toContain('function scrollGuideColIntoView(')
   })
 
-  it('全屏退出键在面板打开时隐藏（避免和面板返回键叠在同一位置）', () => {
-    const i = live.indexOf('const showExitFsButton = computed(')
+  it('顶栏返回键在面板打开时隐藏（避免和面板返回键叠在同一位置）', () => {
+    const i = live.indexOf('const showLiveBackBtn = computed(')
     expect(i).toBeGreaterThan(0)
-    const body = live.slice(i, i + 400)
+    const body = live.slice(i, i + 500)
     expect(body).toContain('!showGuide.value')
   })
 

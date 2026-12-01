@@ -24,6 +24,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
 import MeTabs from '@/components/common/MeTabs.vue'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
+import { isLandscapeViewport } from '@/compat/deviceForm'
 import {
   cachePoster,
   clearMetaMirror,
@@ -100,6 +101,8 @@ const crumb = computed(() => {
  */
 const rootEl = ref<HTMLElement | null>(null)
 useSwipeTabs(rootEl, {
+  // 页签是竖屏专属：横屏用顶栏进入，手势同步禁用
+  enabled: () => !isLandscapeViewport(),
   onPrev: () => {
     if (trail.value.length > 1) return
     void router.replace({ name: 'me', query: { tab: 'favorites' } })

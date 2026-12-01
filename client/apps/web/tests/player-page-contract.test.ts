@@ -221,32 +221,33 @@ describe('直播播放页：旋转控制对齐点播', () => {
   })
 })
 
-describe('直播播放页：全屏退出按钮（手机唯一出口）', () => {
+describe('直播播放页：左上角返回（对齐点播）', () => {
   const src = readFileSync(LIVE, 'utf8')
 
-  it('判据复用点播那套：触屏 + 紧凑视口（大屏 TV 不给）', () => {
-    // 用户口径：大屏 TV 不显示（遥控器有返回键、几何选焦会误触），
-    // 竖屏设备切换成横屏的正常显示。
-    expect(src, '缺少 compactViewport').toMatch(/function syncCompactViewport\(/)
-    expect(src, '阈值必须是 480（与点播同款）').toContain('Math.min(window.innerWidth, window.innerHeight) < 480')
-    expect(src, '缺少 showExitFsButton').toMatch(/const showExitFsButton = computed/)
-    // 三要素：触屏、非 TV 或紧凑视口（=手机）
-    expect(src).toMatch(/isTouch\.value[\s\S]{0,120}!isTvEnv\(\) \|\| compactViewport\.value/)
+  it('判据复用点播 showPlayerBackButton；位置用顶栏同级 padding', () => {
+    // 2026-12-01 用户口径：位置对齐点播；TV 壳 + 大屏横屏 + 无指针 → 不给
+    // （遥控器有 BACK，几何选焦会误触）。TV 接了鼠标/触摸 → 给（R6 红线）。
+    expect(src, '缺少 showLiveBackBtn').toMatch(/const showLiveBackBtn = computed/)
+    expect(src).toContain('showPlayerBackButton(isTvEnv(), pointerSeen.value, isBigScreenLandscape())')
+    expect(src).toContain('pointerSeen')
+    const i = src.indexOf('v-if="showLiveBackBtn"')
+    const seg = src.slice(i, i + 1000)
+    expect(seg).toContain('left-[calc(1rem+env(safe-area-inset-left))]')
+    expect(seg).toContain('sm:left-[calc(1.25rem+env(safe-area-inset-left))]')
+    expect(seg).toContain('sm:top-[calc(1rem+env(safe-area-inset-top))]')
   })
 
-  it('★ 不能用 landscape 判据（手机全屏后已转成横屏，按钮会被藏掉）', () => {
-    const i = src.indexOf('const showExitFsButton')
-    // 只取这个 computed 自己的表达式：原来写死 700 字符，后面新增的
-    // showLiveBack（里面合法地用了 landscape）会落进窗口，误报成回归。
-    const seg = src.slice(i, src.indexOf('/**', i))
-    expect(seg, 'showExitFsButton 不能用 landscape 判定').not.toContain('landscape')
+  it('点击是离开直播页，不是退出全屏（用户报返回无效的根因）', () => {
+    const i = src.indexOf('v-if="showLiveBackBtn"')
+    const seg = src.slice(i, i + 1000)
+    expect(seg).toContain('@click.stop="leaveLive"')
+    expect(src).not.toContain('showExitFsButton')
+    expect(src).not.toContain('title="退出全屏"')
   })
 
-  it('控制栏唤出时隐藏，且点击就是退出全屏', () => {
-    // 2026-11-30 用户口径改成「与底栏同步」：唤出控制栏就带出返回，收起一起收走。
-    // 原契约是"互斥"（!showCtrl），唤出底栏时返回反而消失，反直觉。
-    expect(src, '按钮要和底栏同步').toMatch(/showExitFsButton = computed\([\s\S]{0,400}showCtrl\.value/)
-    expect(src, '按钮点击应调 toggleFullscreen').toMatch(/title="退出全屏"[\s\S]{0,120}toggleFullscreen/)
+  it('与底栏同步显隐，面板打开时让位给面板返回', () => {
+    expect(src, '按钮要和底栏同步').toMatch(/showLiveBackBtn = computed\([\s\S]{0,600}showCtrl\.value/)
+    expect(src, '面板打开时隐藏').toMatch(/showLiveBackBtn = computed\([\s\S]{0,600}!showGuide\.value/)
   })
 })
 

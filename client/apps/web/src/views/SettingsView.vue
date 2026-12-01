@@ -188,7 +188,7 @@ import {
   type SyncStatus,
 } from '@/stores/sync'
 import { clearSearchHistory, listSearchHistory } from '@/stores/searchHistory'
-import { iosNotify, tvInlineInput } from '@/api/nativeBridge'
+import { iosNotify, nativeInputText, tvInlineInput } from '@/api/nativeBridge'
 import { qrSvg } from '@/utils/qr'
 import FpkUpgradePanel from '@/components/common/FpkUpgradePanel.vue'
 import UpdateCenter from '@/components/common/UpdateCenter.vue'
@@ -5511,6 +5511,21 @@ function buildSetIndex() {
  * 用 watch 而不是 computed：computed 里写 setIndex 会造成递归依赖。
  */
 const setHits = ref<SetHit[]>([])
+/**
+ * TV 壳的设置搜索入口（2026-12-01 用户报「设置页搜索框 TV 无法聚焦」）。
+ *
+ * <p>根因：搜索框是跨两栏的 grid 首行，右侧内容区和左导航都在它下面——
+ * 从任何一侧按方向键，几何上都先命中更近的分区项，**永远走不到这个框**。
+ * 顶栏搜索在 TV 上从来不是真 input，而是一个能聚焦的按钮（点了进搜索页）。
+ * 这里对齐同一套：TV 上渲染成按钮，OK 弹原生输入框，输完写回 setQuery。
+ */
+function openSetSearch() {
+  const v = nativeInputText('搜索设置项', setQuery.value, false)
+  if (v === null) return // 取消 / 旧壳没有原生输入
+  setQuery.value = v.trim()
+  buildSetIndex()
+}
+
 watch(setQuery, (q) => {
   const k = q.trim().toLowerCase()
   if (!k) {
@@ -5982,7 +5997,22 @@ onBeforeUnmount(() => {
             <circle cx="11" cy="11" r="7" />
             <path d="m20 20-3.5-3.5" />
           </svg>
+          <!--
+            TV 壳渲染成按钮（对齐顶栏搜索的交互）：OK 弹原生输入框。
+            真 <input> 在几何选焦里永远走不到（见 openSetSearch 注释）。
+          -->
+          <button
+            v-if="isTvShell()"
+            type="button"
+            class="w-full truncate bg-transparent text-left text-sm outline-none"
+            :class="setQuery ? 'text-ink' : 'text-ink-3'"
+            aria-label="搜索设置项"
+            @click="openSetSearch"
+          >
+            {{ setQuery || '搜索设置项（如 缓存 / 主题 / 弹幕）' }}
+          </button>
           <input
+            v-else
             v-model="setQuery"
             data-tv-input-owner
             type="text"

@@ -7,6 +7,12 @@ interface SwipeTabsOptions {
   onNext?: () => void
   /** 触发所需的最小水平位移，默认 64px（约屏宽 1/6） */
   minDx?: number
+  /**
+   * 当前是否允许滑动切页。
+   * 页签是竖屏专属（横屏用顶栏进入），横屏必须同步禁用，
+   * 否则页签已经藏了、左右滑却还能无声切页（2026-12-01）。
+   */
+  enabled?: () => boolean
 }
 
 /**
@@ -47,6 +53,10 @@ export function useSwipeTabs(el: Ref<HTMLElement | null>, opts: SwipeTabsOptions
   }
 
   function onStart(e: TouchEvent) {
+    if (opts.enabled && !opts.enabled()) {
+      tracking = false
+      return
+    }
     if (e.touches.length !== 1) {
       tracking = false
       return

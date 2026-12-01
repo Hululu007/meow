@@ -24,7 +24,12 @@ const router = useRouter()
 </script>
 
 <template>
-  <div class="mb-4 flex gap-1 rounded-full border border-line bg-card p-1" role="tablist">
+  <!--
+    竖屏专用（2026-12-01 用户口径）：横屏时片库/历史/收藏从顶栏进入，
+    顶部不再出现这条 历史/收藏/片库 页签；`landscape:hidden` 在 CSS 层收口，
+    MeView / LibraryView 的左右滑手势也同步按方向禁用（见 useSwipeTabs enabled）。
+  -->
+  <div class="mb-4 flex gap-1 rounded-full border border-line bg-card p-1 landscape:hidden" role="tablist">
     <button
       type="button"
       role="tab"

@@ -5,6 +5,7 @@ import HistoryView from './HistoryView.vue'
 import FavoritesView from './FavoritesView.vue'
 import MeTabs from '@/components/common/MeTabs.vue'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
+import { isLandscapeViewport } from '@/compat/deviceForm'
 
 /**
  * 「我的」：历史 + 收藏 + 片库（片库是入口页签）为一个一级入口
@@ -65,6 +66,8 @@ function goTab(next: 'history' | 'favorites' | 'library') {
 }
 
 useSwipeTabs(rootEl, {
+  // 页签是竖屏专属：横屏用顶栏进入，手势同步禁用，避免"页签藏了还能无声切页"
+  enabled: () => !isLandscapeViewport(),
   onPrev: () => {
     if (tab.value === 'favorites') goTab('history')
   },
