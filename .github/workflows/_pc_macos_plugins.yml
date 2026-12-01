@@ -100,7 +100,10 @@ jobs:
             mkdir -p /tmp/node-x64 && tar xzf /tmp/node.tar.gz -C /tmp/node-x64 --strip-components=1
             echo "NODE_BIN=/tmp/node-x64/bin/node" >> "$GITHUB_ENV"
           else
-            echo "NODE_BIN=$(command -v node)" >> "$GITHUB_ENV"
+            # ★ 用 process.execPath 解析出真实二进制：runner 的 `node` 可能是
+            #   包管理器/工具链放的 shim（实测踩过：拷进包里的只有 67KB，
+            #   执行失败，版本号变成 0）。
+            echo "NODE_BIN=$(node -p 'process.execPath')" >> "$GITHUB_ENV"
           fi
 
       # ★ 指纹只取真正影响插件的输入。改壳（client/、site/）不该让插件缓存失效。
@@ -145,13 +148,23 @@ jobs:
           #   （2026-12-01 实测）。先清空再全量构建。
           rm -rf server/build/plugins
           bash server/build-plugin-macos.sh
-          mkdir -p server/build/plugins/node
-          cp "$NODE_BIN" server/build/plugins/node/node
-          chmod +x server/build/plugins/node/node
           bash server/build-plugin-danmu-macos.sh || echo "::warning::danmu 插件跳过"
           bash server/build-plugin-drpy-macos.sh || echo "::warning::drpy 插件跳过"
           ARCH="$ARCH" bash server/build-plugin-pyrt-macos.sh || echo "::warning::pyrt 插件跳过"
           ARCH="$ARCH" bash server/build-plugin-ffmpeg-macos.sh || echo "::warning::ffmpeg 插件跳过"
+
+      - name: 同步 node 到插件目录
+        # 缓存命中也要跑：缓存里的 node 可能是坏 shim / 缺执行位（实测踩过）。
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p server/build/plugins/node
+          rm -f server/build/plugins/node/node
+          cp -L "$NODE_BIN" server/build/plugins/node/node
+          chmod +x server/build/plugins/node/node
+          "$NODE_BIN" -v
+          sz=$(stat -f%z server/build/plugins/node/node)
+          [ "$sz" -gt 10000000 ] || { echo "::error::node 文件只有 ${sz}B，不是真实二进制"; exit 1; }
 
       - name: 打包插件（darwin-${{ matrix.asset }}）
         shell: bash
@@ -164,7 +177,9 @@ jobs:
             if [ -f "$d/manifest.json" ]; then
               ver=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['version'])" "$d/manifest.json")
             elif [ "$id" = "node" ] && [ -x "$d/node" ]; then
-              ver=$("$d/node" -v 2>/dev/null | sed 's/^v//' || echo 0)
+              # 版本用 runner 的 node（缓存里的副本可能执行不了）；不能静默成 0
+              ver=$(node -v 2>/dev/null | sed 's/^v//' || true)
+              [ -n "$ver" ] || { echo "::error::取不到 node 版本"; exit 1; }
             else
               continue
             fi
