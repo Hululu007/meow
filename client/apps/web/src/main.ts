@@ -50,7 +50,7 @@ import { installDiagnostics } from './diagnostics'
 import { installToolBridge } from './ai/bridge'
 import { installMediaExclusivity } from './utils/mediaExclusive'
 import { autoPullOnStart, cancelPending, flushUpload, scheduleUpload } from './stores/sync'
-import { applyRemoteHistory, listHistory } from './stores/history'
+import { applyRemoteHistory, flushHistoryTombstones, listHistory } from './stores/history'
 import {
   applyRemoteFavorites,
   listFavorites,
@@ -804,6 +804,10 @@ async function startStateChannel() {
 
   // 启动拉一次并合并。applyRemoteHistory 刻意不派发 'meow:history-changed'，
   // 否则"拉取 → 触发上传 → 下次启动又拉取"会变成自激循环。
+  //
+  // ★ 拉之前先把上次没删成功的墓碑重放一遍（离线清空、后端一时不通都会留下）：
+  //   顺序反了就等于"先把要删的拉回来，再删"，用户看到的是清空后闪烁复原。
+  await flushHistoryTombstones()
   const remote = await fetchStateProgress()
   if (remote.length) applyRemoteHistory(remote)
 

@@ -18,6 +18,9 @@
  */
 
 import { getPrefs } from './prefs'
+// 删除要把远端那份也删掉，否则下一次启动的并集合并会把它拉回来（见下方墓碑）。
+// api 只在类型层依赖本模块（`import type { HistoryItem }`），运行期无循环。
+import { clearStateProgress, deleteStateProgress } from '@/api'
 
 export interface HistoryItem {
   site: string
@@ -146,9 +149,119 @@ function persist(items: HistoryItem[], opts: { notify?: boolean } = {}) {
   }
 }
 
+/**
+ * 删除墓碑：本机删掉的条目，远端（后端 state / WebDAV）也必须删。
+ *
+ * <p>为什么必须有：历史是"本机 localStorage + 后端 `state-progress.json`"
+ * 两份数据，启动时会做**并集**合并（`applyRemoteHistory`）。只删本地，
+ * 下一次拉取就把整条恢复回来 —— 用户看到「反复清空还会复原」
+ * （2026-12-01 论坛反馈）。
+ *
+ * <p>形状：
+ * - `{ all: <ts> }`：用户清了全部。合并时远端整份丢弃。
+ * - `{ keys: ["site|vod_id", ...] }`：删了单条（含"从头开始"清进度）。
+ *
+ * <p>墓碑只在「远端确实删成功」后清除；后端没有 DELETE（老版本）时
+ * 会一直留着并每次启动重试，直到升级 —— 不这样做，那次删除就静静丢掉了。
+ */
+const TOMBSTONE_KEY = 'meow.history.tombstones'
+interface StoredTombstones {
+  all?: number
+  keys?: string[]
+}
+function tombKey(site: string, vodId: string): string {
+  return `${site}|${vodId}`
+}
+function readTombstones(): StoredTombstones {
+  try {
+    const raw = localStorage.getItem(TOMBSTONE_KEY)
+    if (!raw) return {}
+    const v = JSON.parse(raw) as StoredTombstones
+    if (!v || typeof v !== 'object') return {}
+    return {
+      all: typeof v.all === 'number' && v.all > 0 ? v.all : undefined,
+      keys: Array.isArray(v.keys) ? v.keys.filter((x) => typeof x === 'string') : [],
+    }
+  } catch {
+    return {}
+  }
+}
+function writeTombstones(t: StoredTombstones) {
+  try {
+    if (!t.all && !(t.keys && t.keys.length)) localStorage.removeItem(TOMBSTONE_KEY)
+    else localStorage.setItem(TOMBSTONE_KEY, JSON.stringify(t))
+  } catch {
+    /* 配额/隐私模式：下次启动合并可能复原，但不该阻塞删除 */
+  }
+}
+/** 给 WebDAV 合并用：远端数据要按这两个规则过滤 */
+export function historyTombstones(): { all: boolean; keys: string[] } {
+  const t = readTombstones()
+  return { all: !!t.all, keys: t.keys || [] }
+}
+/** push 成功后调用：远端已经是"删干净"的状态，墓碑可以清了 */
+export function clearHistoryTombstones() {
+  writeTombstones({})
+}
+/** 队列一条删除（单条 / 清空） */
+function queueTombstone(site?: string, vodId?: string) {
+  const t = readTombstones()
+  if (site == null || vodId == null) {
+    // 清空覆盖之前所有单条墓碑
+    writeTombstones({ all: Date.now() })
+    return
+  }
+  if (t.all) return // 已经整份清空，单条墓碑没有意义
+  const k = tombKey(site, vodId)
+  const keys = t.keys || []
+  if (!keys.includes(k)) keys.push(k)
+  writeTombstones({ keys })
+}
+/** 把墓碑里的删除打到后端（fire-and-forget 由调用方触发，启动时也会重放） */
+export async function flushHistoryTombstones(): Promise<void> {
+  const t = readTombstones()
+  if (!t.all && !(t.keys && t.keys.length)) return
+  if (t.all) {
+    if (await clearStateProgress()) clearHistoryTombstones()
+    return
+  }
+  const keys = t.keys || []
+  const failed: string[] = []
+  for (const k of keys) {
+    const at = k.indexOf('|')
+    const site = at >= 0 ? k.slice(0, at) : ''
+    const vodId = at >= 0 ? k.slice(at + 1) : ''
+    if (!site || !vodId) continue
+    if (!(await deleteStateProgress(site, vodId))) failed.push(k)
+  }
+  // 与并发产生的新墓碑合并：只清掉这次确实处理过的
+  const cur = readTombstones()
+  if (cur.all) return
+  const flushed = new Set(keys)
+  const keep = [...failed, ...(cur.keys || []).filter((k) => !flushed.has(k))]
+  writeTombstones({ keys: keep })
+}
+
+/**
+ * 用户又看/又记了这条：之前"删掉它"的墓碑作废。
+ *
+ * <p>典型场景：离线删了进度（DELETE 还没打通）→ 又点开同一部片继续看 →
+ * 进度 POST 上去 → 启动时重放墓碑把刚写的进度删了。有新记录就说明
+ * "删"这个意图已经过期。
+ */
+function dropTombstoneFor(site: string, vodId: string) {
+  const t = readTombstones()
+  if (t.all || !t.keys || !t.keys.length) return
+  const k = tombKey(site, vodId)
+  if (!t.keys.includes(k)) return
+  writeTombstones({ keys: t.keys.filter((x) => x !== k) })
+}
+
 /** 记录一次观看。同一部影片只保留最新一条，且不会丢掉已有进度。 */
 export function pushHistory(item: HistoryInput, opts: { notify?: boolean } = {}) {
   const list = listHistory()
+  // 重新记录 = 这条不再处于"已删除"状态
+  dropTombstoneFor(item.site, item.vod_id)
   const idx = list.findIndex((x) => x.site === item.site && x.vod_id === item.vod_id)
   const entry = mergeInto(idx >= 0 ? list[idx] : undefined, item)
   const rest = list.filter((_, i) => i !== idx)
@@ -174,6 +287,8 @@ export function saveProgress(
   const list = listHistory()
   const idx = list.findIndex((x) => x.site === key.site && x.vod_id === key.vod_id)
   if (idx < 0) return // 没有历史记录就不为它凭空造一条
+  // 又在看了：之前"删掉这条"的墓碑作废（见 dropTombstoneFor）
+  dropTombstoneFor(key.site, key.vod_id)
 
   const prev = list[idx]
   // 同一集才沿用"进度只能前进"的判断；换集直接记新集的。
@@ -313,17 +428,33 @@ export function clearProgress(
   const list = listHistory()
   const idx = list.findIndex((x) => x.site === key.site && x.vod_id === key.vod_id)
   if (idx < 0) return
+  // 本来就没有进度（已经清过）：别再排一次 DELETE，快看完时 flush 会反复调
+  const hadProgress = typeof list[idx].ep_at === 'number' && list[idx].ep_at > 0
   const { pos, dur, flag, ep, ep_url, ep_at, ...rest } = list[idx]
   list[idx] = rest
   persist(list, opts)
+  if (hadProgress) {
+    queueTombstone(key.site, key.vod_id)
+    void flushHistoryTombstones()
+  }
 }
 
 export function removeHistory(site: string, vodId: string) {
   persist(listHistory().filter((x) => !(x.site === site && x.vod_id === vodId)))
+  // 只删本地的话，下一次启动的并集合并又会把它拉回来
+  queueTombstone(site, vodId)
+  void flushHistoryTombstones()
 }
 
 export function clearHistory() {
   persist([])
+  /*
+   * 清空必须同时清远端：后端 `state-progress.json` 是跨端共享的，
+   * 下次启动 `main.ts` 会拉回来并集合并 —— 只清 localStorage 的后果就是
+   * 「反复清空还会复原」（2026-12-01 论坛反馈）。
+   */
+  queueTombstone()
+  void flushHistoryTombstones()
 }
 
 /**
@@ -374,10 +505,21 @@ export function restoreHistoryFrom(
  */
 export function applyRemoteHistory(items: HistoryItem[]): void {
   if (!Array.isArray(items) || items.length === 0) return
+  /*
+   * 本机刚删过（墓碑还没落地）的条目不要合并回来。
+   *
+   * <p>正常路径是墓碑先打到后端、后端不再返回它；但后端是老版本（没有
+   * DELETE）或删除请求刚好失败时，拉取仍会带回旧记录 —— 这里按墓碑
+   * 过滤，至少界面不会被"清空后又冒出来"骗一次。
+   */
+  const t = readTombstones()
+  if (t.all) return
+  const tomb = new Set(t.keys || [])
   const known = new Set(listHistory().map((x) => `${x.site}|${x.vod_id}`))
   const normalized: HistoryItem[] = []
   for (const x of items) {
     if (!x || !x.site || !x.vod_id) continue
+    if (tomb.has(tombKey(x.site, x.vod_id))) continue
     if (known.has(`${x.site}|${x.vod_id}`)) {
       normalized.push(x)
       continue

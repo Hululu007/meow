@@ -27,7 +27,13 @@ import {
   type Backup,
   type WebdavConfig,
 } from './prefs'
-import { listHistory, restoreHistoryFrom, type HistoryItem } from './history'
+import {
+  clearHistoryTombstones,
+  historyTombstones,
+  listHistory,
+  restoreHistoryFrom,
+  type HistoryItem,
+} from './history'
 import { listFavorites } from './favorites'
 import { exportSearchHistory, importSearchHistory, listSearchHistory } from './searchHistory'
 
@@ -209,17 +215,42 @@ async function fetchRemoteHistory(
  * 两台设备同时同步时，各自直接 PUT 自己那份会把对方刚写的新条目覆盖掉
  * （后写者赢）。先 GET 远端并进本地（notify:false，避免再触发一轮上传），
  * 再 PUT 合并结果，冲突窗口从"整份历史"缩到"GET→PUT 之间"。
+ *
+ * <p>墓碑（本机删除）在这里生效：远端那份先按墓碑过滤，再合并/写回；
+ * PUT 成功后墓碑才清除。不这么做的话，「清空历史」会在下一次上传时
+ * 被远端的 GET 合并原样复活（2026-12-01 论坛反馈）。
  */
 export async function pushHistory(apiBase: string): Promise<{ count: number }> {
   const cfg = requireCfg()
   await ensureDir(apiBase, cfg)
-  const remote = await fetchRemoteHistory(apiBase, cfg)
+  const remote = dropTombstoned(await fetchRemoteHistory(apiBase, cfg))
   if (remote.length) restoreHistoryFrom(remote, { notify: false })
   const items = listHistory()
   const payload = JSON.stringify({ version: 2, exportedAt: Date.now(), items })
   const r = await davCall(apiBase, cfg, 'PUT', '/history.json', payload)
   if (!r.ok) throw new Error(`上传历史失败：${reason(r)}`)
+  // 远端已经是过滤后的状态，这次删除算落地了
+  clearHistoryTombstones()
   return { count: items.length }
+}
+
+/**
+ * 按本机墓碑过滤远端历史。
+ *
+ * <p>只用于合并/上传前的"读"，**不**在这里清墓碑：拉取成功不代表远端
+ * 已经删掉了（拉取不写远端），清早了下一轮又会复活。
+ */
+function dropTombstoned(items: HistoryItem[]): HistoryItem[] {
+  const t = historyTombstones()
+  if (t.all) return []
+  if (!t.keys.length) return items
+  const set = new Set(t.keys)
+  return items.filter((x) => !set.has(`${x.site}|${x.vod_id}`))
+}
+
+/** 还有未落地的「清空全部」墓碑（启动时用来决定先推还是先拉） */
+function hasHistoryClearPending(): boolean {
+  return historyTombstones().all
 }
 
 /** 拉取历史并与本地合并（只补新增/较新，不删本地） */
@@ -228,7 +259,7 @@ export async function pullHistory(
 ): Promise<{ added: number; total: number }> {
   const cfg = requireCfg()
   const local = listHistory()
-  const remote = await fetchRemoteHistory(apiBase, cfg)
+  const remote = dropTombstoned(await fetchRemoteHistory(apiBase, cfg))
   if (!remote.length) return { added: 0, total: local.length }
 
   const merged = mergeHistory(local, remote)
@@ -657,7 +688,14 @@ export async function autoPullOnStart(apiBase: string): Promise<void> {
   if (!cfg.enabled || !cfg.url || pulledThisSession || pulling) return
   pulling = true
   try {
-    if (cfg.syncHistory) await pullHistory(apiBase)
+    if (cfg.syncHistory) {
+      /*
+       * 有未落地的「清空全部」墓碑：先推（把远端清空），不要先拉。
+       * 反过来的话，清空后重启会立刻从远端把整份历史merge回来。
+       */
+      if (hasHistoryClearPending()) await pushHistory(apiBase)
+      else await pullHistory(apiBase)
+    }
     if (cfg.syncSearchHistory) await pullSearchHistory(apiBase)
     pulledThisSession = true
     clearPullError()

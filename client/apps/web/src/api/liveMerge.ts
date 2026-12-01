@@ -41,6 +41,27 @@ export interface MergedGroup {
 }
 
 /**
+ * 直播源列表指纹：判断缓存里的分组还是不是「当前这组源」解析出来的。
+ *
+ * <p>为什么需要：分组会持久化到 localStorage（`meow.live.disk.v1`，6h TTL），
+ * 而源表可以在设置页随时增删改名。缓存不认源的版本，就会出现
+ * 「删了源、菜单里还在」「删掉重加，菜单里两份」——而且每次进页都会把
+ * 旧分组写回缓存，TTL 永远不会自然过期。
+ *
+ * <p>判据：按配置顺序拼 `url|name`。**顺序也算**——合并时分类归属由
+ * 首次出现的源决定；改名也算——单源模式的分组用 `site_name` 归属。
+ * 空数组返回空串（= 没有任何源）。
+ */
+export function liveSourceKey(
+  list: Array<{ name?: string; url?: string }> | null | undefined,
+): string {
+  if (!Array.isArray(list) || !list.length) return ''
+  return list
+    .map((p) => `${String(p?.url || '').trim()}|${String(p?.name || '').trim()}`)
+    .join('\n')
+}
+
+/**
  * 台名归一化：跨源同名识别。
  *
  * <p>规则来自两个源的真实写法对比：

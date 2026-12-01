@@ -392,7 +392,17 @@ async function drop(it: HistoryItem, ev: Event) {
 }
 
 async function clearAll() {
-  if (!(await confirmDialog('清空全部观看历史？', { danger: true }))) return
+  /*
+   * 文案要写明范围：清空现在会同时删服务端进度（跨端共享），
+   * 不再只是"这台设备的历史"。不写清楚，另一台设备的历史一起没了
+   * 会显得像丢数据。
+   */
+  if (
+    !(await confirmDialog('清空全部观看历史？所有端（同一后端 / WebDAV）都会一起清除。', {
+      danger: true,
+    }))
+  )
+    return
   clearHistory()
   items.value = []
 }

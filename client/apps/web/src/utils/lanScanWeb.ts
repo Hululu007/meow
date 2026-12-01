@@ -31,13 +31,23 @@ export interface ScanResult {
   httpsBlocked: boolean
 }
 
-/** 探测端口：30010 = Docker 默认，9979 = PC 插件直连默认 */
-const PORTS = [30010, 9979]
+/**
+ * 探测端口。
+ *
+ * <p>`30010` = Docker 默认（web 入口）；`30011` = apiserver，也是 **fnOS fpk**
+ * 的 JVM 端口（fpk 的网页入口在飞牛网关 `/app/meow/`，只有 API 在 30011）；
+ * `9979` = PC 插件直连默认。
+ *
+ * <p>★ 2026-12-01 论坛反馈补 30011：原来只探 30010/9979，PC/Web 端扫描
+ * 永远列不出 fpk 部署，用户只能手填。`/api/health` 默认 CORS 放行，
+ * 探它只读一个 JSON，代价可忽略。
+ */
+const PORTS = [30010, 30011, 9979]
 /** 无命中时的兜底网段（与 TV LanScan 的兜底口径一致，只取最常见两条控制耗时） */
 const FALLBACK_SUBNETS = ['192.168.1', '192.168.0']
 /** 单个探测的超时：LAN 上正常的 health 响应 <100ms，超出即视为无服务 */
 const PROBE_TIMEOUT_MS = 1200
-/** 并发上限：一次发 32 个 fetch，/24 两端口 ≈ 8~20 秒 */
+/** 并发上限：一次发 32 个 fetch，/24 三端口 ≈ 12~24 秒 */
 const CONCURRENCY = 32
 
 function isLanIp(host: string): boolean {

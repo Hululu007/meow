@@ -14,6 +14,15 @@ export interface LiveSessionCache {
   stats: { tried: number; failed: number }
 }
 let cache: LiveSessionCache | null = null
+/**
+ * 缓存对应的直播源指纹（`liveSourceKey(playlists)`）。
+ *
+ * <p>缓存里的分组只对「解析它们的那组源」有效。源增删/改名后指纹变了，
+ * 缓存必须整份作废——否则旧分组会一直留在菜单里（见 invalidateLiveCache）。
+ */
+let cacheSrcKey = ''
+/** 有台在播时源表变空：等播放结束再清菜单（避免卸载 stage 黑一下） */
+let pendingGroupsClear = false
 
 /** m3u 解析结果缓存（按 url）：切换/重进播放列表时不再重复拉 100KB。
  *  形状与 fetchLivePlaylist 的 groups 一致（组装成 LiveGroup 在 openPlaylist 里做） */
@@ -61,7 +70,7 @@ import {
 } from '@/api/nativeBridge'
 import { getPrefs, savePrefs } from '@/stores/prefs'
 import { isLiveBad, noteLiveFail, noteLiveOk, sortLiveByHealth } from '@/stores/liveHealth'
-import { describeSources, mergeSources, sourceCountOf, type ParsedSource } from '@/api/liveMerge'
+import { describeSources, liveSourceKey, mergeSources, sourceCountOf, type ParsedSource } from '@/api/liveMerge'
 
 const groups = ref<LiveGroup[]>([])
 /** config.lives 的直连播放列表；点开才解析，避免打开页面就拉十几条 m3u */
@@ -146,6 +155,16 @@ watch(
   current,
   (c) => {
     ;(window as unknown as { __meowTvKeyOwner?: boolean }).__meowTvKeyOwner = !!c
+    /*
+     * 源表在播放期间被删空：当时保留 groups 是为了不让 stage 卸载（黑一下）。
+     * 播放结束（换台失败/返回/退出全屏后 current 归 null）再清菜单，
+     * 避免「源都删了，台还在列表里」。
+     */
+    if (!c && pendingGroupsClear) {
+      pendingGroupsClear = false
+      groups.value = []
+      activeKey.value = ''
+    }
   },
   { immediate: true },
 )
@@ -547,12 +566,43 @@ function keyOf(g: LiveGroup): string {
 
 function snapshotCache() {
   if (!groups.value.length || !stats.value) return
+  cacheSrcKey = liveSourceKey(playlists.value)
   cache = {
     groups: groups.value.slice(),
     playlists: playlists.value.slice(),
     stats: stats.value,
   }
   saveDiskCache()
+}
+
+/**
+ * 让直播页的会话缓存与磁盘缓存整份作废（源表变化 / 收到改源事件时）。
+ *
+ * <p>为什么不能只清一半：分组、播放列表、stats、磁盘快照是一套东西；
+ * 只清 `groups` 而保留 `playlists`，下次进页又会按旧列表去解析、把删掉的源
+ * 重新拉回来。
+ *
+ * <p>`groups.value` 在有台在播时**不清**：模板的 v-if 链会因此卸载 stage，
+ * 表现为"看着看着黑一下"。这种情况只让缓存在后台作废，等下一次
+ * `refreshMerged`/`openPlaylist` 用新源重建；播放结束后由调用方补清。
+ */
+function invalidateLiveCache(opts: { keepGroups?: boolean } = {}) {
+  cache = null
+  cacheSrcKey = ''
+  parsedCache.clear()
+  if (diskSaveTimer) {
+    window.clearTimeout(diskSaveTimer)
+    diskSaveTimer = undefined
+  }
+  try {
+    localStorage.removeItem(DISK_KEY)
+  } catch {
+    /* 隐私模式/配额：磁盘缓存本来就没写进去 */
+  }
+  if (!opts.keepGroups) {
+    groups.value = []
+    activeKey.value = ''
+  }
 }
 
 // ---------------------------------------------------------------- 持久化缓存
@@ -578,6 +628,11 @@ interface DiskCache {
   groups: LiveGroup[]
   playlists: Array<{ name: string; url: string }>
   stats: { tried: number; failed: number }
+  /**
+   * 生成这份分组时的源列表指纹。老版本缓存没有这个字段（undefined）——
+   * 读到就当作「不可信」，有新鲜源列表时整份作废重建。
+   */
+  srcKey?: string
 }
 
 /**
@@ -605,6 +660,7 @@ function doSaveDiskCache() {
         groups: groups.value,
         playlists: playlists.value,
         stats: stats.value || { tried: 0, failed: 0 },
+        srcKey: liveSourceKey(playlists.value),
       } satisfies DiskCache),
     )
   } catch {
@@ -623,6 +679,8 @@ function readDiskCache(): boolean {
     groups.value = gs
     playlists.value = (d.playlists || []) as Array<{ name: string; url: string }>
     stats.value = (d.stats as { tried: number; failed: number }) || { tried: 0, failed: 0 }
+    // 老缓存没有 srcKey：留空串，load() 拿到新源表后会判定"指纹不一致"并重建
+    cacheSrcKey = typeof d.srcKey === 'string' ? d.srcKey : ''
     activeKey.value = keyOf(gs[0])
     return true
   } catch {
@@ -882,6 +940,7 @@ async function load(force = false) {
     groups.value = cache!.groups
     playlists.value = cache!.playlists
     stats.value = cache!.stats
+    cacheSrcKey = liveSourceKey(playlists.value)
     activeKey.value = groups.value.length ? keyOf(groups.value[0]) : ''
     autoPlayFirst()
   } else if (!force && readDiskCache()) {
@@ -909,9 +968,19 @@ async function load(force = false) {
   let aggHasGroups = false
   try {
     const r = await fetchLive()
+    /*
+     * `playlists` 只有"后端真的答了"才更新。
+     *
+     * fetchLive 失败时返回 `{groups:[],tried:0,failed:0}`（没有 playlists 字段），
+     * 旧代码 `r.playlists || []` 会把源列表直接清空 —— 一次网络抖动就让直播页
+     * 掉进「还没有可用的直播源」，而且下一次成功前都无法恢复。
+     */
+    const nextPlaylists = Array.isArray(r.playlists)
+      ? (r.playlists as Array<{ name: string; url: string }>)
+      : null
     const next = {
       groups: (r.groups || []) as LiveGroup[],
-      playlists: r.playlists || [],
+      playlists: nextPlaylists || playlists.value.slice(),
       stats: { tried: r.tried || 0, failed: r.failed || 0 },
     }
     aggHasGroups = next.groups.length > 0
@@ -926,6 +995,25 @@ async function load(force = false) {
      */
     playlists.value = next.playlists
     stats.value = next.stats
+    /*
+     * ★ 源表指纹校验（2026-12-01 论坛反馈「删了重加，菜单重复」）。
+     *
+     * 缓存里的分组只对生成它的那组源有效。设置页删/加/改名后，旧分组
+     * 会在单源模式/聚合失败时原样留着（openPlaylist 只按名字清），
+     * 再叠加每次进页回写缓存，就变成"怎么删都在"。
+     *
+     * 指纹不一致：整份缓存作废，让下面的 refreshMerged/openPlaylist 用新源重建。
+     * 有台在播时只作废存储、不清 groups（清了会卸载 stage 黑一下），
+     * 源被删空的情况等播放结束后由 watch(current) 清菜单。
+     */
+    if (nextPlaylists) {
+      const freshKey = liveSourceKey(playlists.value)
+      if (cacheSrcKey !== freshKey) {
+        invalidateLiveCache({ keepGroups: !!current.value })
+        cacheSrcKey = freshKey
+        if (!freshKey) pendingGroupsClear = !!current.value
+      }
+    }
     if (next.groups.length) {
       groups.value = next.groups
       if (!hasCache || force) {
@@ -1052,8 +1140,17 @@ async function openPlaylist(p: { name: string; url: string }, force = false) {
       parsed = r.groups
       parsedCache.set(p.url, { groups: parsed, at: Date.now() })
     }
-    // 同一列表重复打开时先清掉旧的，避免分组重复堆叠
-    groups.value = groups.value.filter((g) => !(g.site === 'playlist' && g.site_name === p.name))
+    /*
+     * 先清掉**全部**播放列表来源的分组，再放这次解析的。
+     *
+     * ★ 原来只清 `site_name === p.name` 的（2026-12-01 论坛反馈）：
+     *   合并模式的分组叫「多源合并」，从多源切到单源（删到只剩一条、
+     *   或关掉「多源合并」）时名字永远对不上 → 旧整套分组留着，新的再 push
+     *   一份，菜单/频道成对重复；改了名重加也一样。单源打开 == 只保留
+     *   这一个源的分组，其它 `site==='playlist'` 的按定义都是过期的。
+     *   非播放列表来源（spider 的 site）不受影响。
+     */
+    groups.value = groups.value.filter((g) => g.site !== 'playlist')
     let firstKey = ''
     for (const g of parsed) {
       const next: LiveGroup = {
@@ -2674,6 +2771,19 @@ function handleTvMenuHere(): boolean {
   return true
 }
 
+/**
+ * 设置页增删/改名直播源后的失效处理。
+ *
+ * <p>直播页的分组是持久缓存的（6h TTL + 每次进页回写），而源表在另一条
+ * 路由里改。不监听就会出现「源删了菜单还在」「删掉重加菜单两份」，且
+ * 缓存时间戳被不断刷新、永远等不到自然过期（2026-12-01 论坛反馈）。
+ */
+function onLivesChanged() {
+  invalidateLiveCache()
+  pendingGroupsClear = false
+  void load(true)
+}
+
 onMounted(() => {
   void load()
   // iOS：直播页关掉原生边缘返回手势（横滑/全屏手势会抢），离开时恢复
@@ -2684,6 +2794,7 @@ onMounted(() => {
   wake()
   bufWatchdogTimer = window.setInterval(checkBufferWatchdog, 2000)
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('meow:lives-changed', onLivesChanged)
   document.addEventListener('fullscreenchange', onFsChange)
   // 横竖屏跟随（手机旋转时底栏出现/消失，横屏 TV 不受影响）
   window.addEventListener('resize', onWindowResize)
@@ -2717,6 +2828,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('meow:lives-changed', onLivesChanged)
   // 恢复原生边缘返回手势（直播页里是关掉的）
   setIosNavGesture(true)
   if (volHudTimer) clearTimeout(volHudTimer)

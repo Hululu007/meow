@@ -616,12 +616,33 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
 ]
 
 let connPoll: number | undefined
+/**
+ * 扫描兜底超时。
+ *
+ * <p>原生 `LanScan` 的线程正常 5–12 秒结束；但系统冻结进程、线程异常退出
+ * 这类情况下 `scanRunning()` 可能一直不翻转，界面就永远停在「扫描中…」。
+ * 15 秒后强制收尾，给「再试一次 / 手填」的出路。
+ */
+let connScanWatchdog: number | undefined
+const CONN_SCAN_TIMEOUT_MS = 15_000
 
 function openConnDialog() {
   const b = bridge()
   connDialog.open = true
   connDialog.msg = ''
   connDialog.found = []
+  /*
+   * ★ 必须先复位（2026-12-01 论坛反馈「扫描无反应」）。
+   *
+   * <p>上一次扫描没结束就关掉弹层时，`closeConnDialog` 只停了轮询，
+   * `scanning` 会一直停在 true。再次打开时 `startConnScan` 首行
+   * `if (scanning) return` 直接把这次调用吃掉 —— 界面永久「扫描中…」、
+   * 按钮 disabled、零结果，只能重启应用。
+   *
+   * <p>复位不会打断原生扫描：`startScan()` 对「已经在扫」返回 true，
+   * 下面的轮询会重新接上那次扫描。
+   */
+  connDialog.scanning = false
   // 弹层一打开就把焦点挪进来。TV 的焦点是几何选焦（tv-nav.js），
   // 它靠 [data-tv-scope] 收窄范围，但当前焦点若还停在背景元素上，
   // 第一次按方向键的起点就是错的（实测：焦点停在背景的「保存」）。
@@ -682,12 +703,22 @@ async function startConnScan() {
       connDialog.scanning = false
     }
   }, 600)
+  if (connScanWatchdog) window.clearTimeout(connScanWatchdog)
+  connScanWatchdog = window.setTimeout(() => {
+    stopConnPoll()
+    connDialog.scanning = false
+    connDialog.msg = '扫描超时。可以点「重新扫描」，或直接手填地址'
+  }, CONN_SCAN_TIMEOUT_MS)
 }
 
 function stopConnPoll() {
   if (connPoll) {
     window.clearInterval(connPoll)
     connPoll = undefined
+  }
+  if (connScanWatchdog) {
+    window.clearTimeout(connScanWatchdog)
+    connScanWatchdog = undefined
   }
 }
 
@@ -721,7 +752,12 @@ const webScan = reactive({
 function openWebScanDialog() {
   webScan.open = true
   webScan.found = []
-  webScan.msg = ''
+  /*
+   * ★ 关掉再打开时扫描可能还在跑（fetch 循环不随弹框关闭取消）：
+   *   `startWebScan` 会因 `scanning` 直接 return，把 msg 清空的话
+   *   弹框就成了"空白且没反应"。这里把进度补回去。
+   */
+  webScan.msg = webScan.scanning ? '正在扫描局域网（约 10–20 秒）…' : ''
   webScan.api = apiUrl.value || ''
   void startWebScan()
 }
@@ -850,8 +886,16 @@ function saveConnAndReload() {
   }
 }
 
+/**
+ * 关掉连接弹层。
+ *
+ * <p>★ 必须复位 `connDialog.scanning`（2026-12-01 论坛反馈）：只停轮询不复位
+ * 的话，再次打开时 `startConnScan` 会被 `if (scanning) return` 吃掉，
+ * 界面永久停在「扫描中…」。关掉弹层等于不再关心这次扫描，复位是安全的。
+ */
 function closeConnDialog() {
   stopConnPoll()
+  connDialog.scanning = false
   connDialog.open = false
 }
 
@@ -3012,6 +3056,21 @@ async function doImportConfig() {
 
 // ---------------------------------------------------------------- 直播源操作
 
+/**
+ * 直播源表变了的通知。
+ *
+ * <p>直播页的分组是持久缓存的（`meow.live.disk.v1`），不通知它就会出现
+ * 「设置里删了源、直播页菜单里还在」「删掉重加、菜单两份」（2026-12-01
+ * 论坛反馈）。直播页监听后整份作废缓存并按新源重建。
+ */
+function notifyLivesChanged() {
+  try {
+    window.dispatchEvent(new CustomEvent('meow:lives-changed'))
+  } catch {
+    /* 非浏览器环境（测试）忽略 */
+  }
+}
+
 /** 读表失败的原因（空 = 正常）。别把它和"没有配置"混为一谈 */
 const liveErr = ref('')
 
@@ -3073,6 +3132,7 @@ async function doAddLive() {
      * 消失（用户以为是"被覆盖了"）。所以统一以 GET 的结果为准。
      */
     await refreshLives()
+    notifyLivesChanged()
     liveName.value = ''
     liveUrlInput.value = ''
     liveMsg.value = r.duplicate
@@ -3097,6 +3157,7 @@ async function doRemoveLive(url: string) {
     liveSources.value = r.lives || []
     // builtin 也要重读：删的正好是内置源时「内置」标签和「恢复」按钮都要跟着变
     await refreshLives()
+    notifyLivesChanged()
     liveMsg.value = '已删除'
   } catch (e: any) {
     liveMsg.value = e?.message || String(e)
@@ -3153,6 +3214,7 @@ async function saveEditLive(oldUrl: string) {
     if (changed) await removeLiveSource(oldUrl)
     cancelEditLive()
     await refreshLives()
+    notifyLivesChanged()
     liveMsg.value = changed ? '已换地址' : '已改名'
   } catch (e: any) {
     liveMsg.value = e?.message || String(e)
@@ -3206,6 +3268,7 @@ async function doResetBuiltin() {
       return
     }
     await refreshLives()
+    notifyLivesChanged()
     liveMsg.value = '已恢复内置源'
   } catch (e: any) {
     liveMsg.value = e?.message || String(e)
@@ -3276,6 +3339,7 @@ async function addCountryLive(c: { code: string; label: string; ch?: number }) {
     }
     liveSources.value = r.lives || liveSources.value
     await refreshLives()
+    notifyLivesChanged()
     liveMsg.value = `已添加 iptv-org ${c.label}${r.channels ? `，解析出 ${r.channels} 个频道` : ''}`
   } catch (e: any) {
     liveMsg.value = e?.message || String(e)

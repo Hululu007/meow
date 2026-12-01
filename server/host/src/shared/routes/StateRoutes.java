@@ -108,6 +108,8 @@ public final class StateRoutes {
      * GET  /api/state/progress?site=&amp;vodId=   单条（无此记录时 item 为 null）
      * GET  /api/state/progress                    全量，最多 500 条按 ep_at 倒序
      * POST /api/state/progress                    并集写，返回 merged
+     * DELETE /api/state/progress?site=&amp;vodId=  删一条（幂等）
+     * DELETE /api/state/progress?all=true         清空（历史页「清空全部」）
      */
     public static void handleStateProgress(HttpExchange ex) throws Exception {
         String method = ex.getRequestMethod();
@@ -140,6 +142,59 @@ public final class StateRoutes {
             return;
         }
 
+        /*
+         * DELETE：删一条 / 清空。
+         *
+         * <p>为什么必须补这个接口：进度是**跨端共享**的（`state-progress.json`），
+         * 前端「清空历史」以前只清 localStorage，下一次启动 `main.ts` 从
+         * `/api/state/progress` 拉回来并集合并 → 用户眼里就是「反复清空还会
+         * 复原」（2026-12-01 论坛反馈）。
+         *
+         * <p>参数只走 query，不收 body：DELETE 带 body 在部分反代/老客户端上
+         * 会被丢掉；`all=true` 是显式开关，避免漏参数的 DELETE 误清全部数据。
+         */
+        if ("DELETE".equalsIgnoreCase(method)) {
+            Map<String, String> q = Api.query(ex);
+            boolean all = "true".equalsIgnoreCase(Api.trimToEmpty(q.get("all")))
+                    || "1".equals(Api.trimToEmpty(q.get("all")));
+            String site = Api.trimToEmpty(q.get("site"));
+            String vodId = stateQueryId(q);
+            if (!all && (site.isEmpty() || vodId.isEmpty())) {
+                Api.sendJson(ex, 400,
+                        "{\"code\":-1,\"msg\":\"site and vodId, or all=true, required\"}");
+                return;
+            }
+            int removed = 0;
+            int count = 0;
+            boolean wrote = true;
+            synchronized (STATE_LOCK) {
+                JSONArray items = stateItems(STATE_PROGRESS_FILE);
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.optJSONObject(i);
+                    if (it == null) continue;
+                    boolean hit = all || (site.equals(stateStr(it, "site"))
+                            && vodId.equals(stateStr(it, "vod_id")));
+                    if (hit) {
+                        removed++;
+                        continue;
+                    }
+                    next.put(it);
+                }
+                count = next.length();
+                // 没删到东西就别写盘：delete 幂等，重复删不该改 mtime / 触发下游同步
+                if (removed > 0) wrote = stateWrite(STATE_PROGRESS_FILE, next);
+            }
+            if (!wrote) {
+                Api.sendJson(ex, 500,
+                        "{\"code\":-1,\"msg\":\"cannot write " + STATE_PROGRESS_FILE + "\"}");
+                return;
+            }
+            Api.sendJson(ex, 200, new JSONObject().put("ok", true)
+                    .put("removed", removed).put("count", count).toString());
+            return;
+        }
+
         String raw = Api.read(ex.getRequestBody());
         JSONObject in;
         try {
@@ -148,7 +203,7 @@ public final class StateRoutes {
             Api.sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad json body\"}");
             return;
         }
-        // 只接受 POST；PUT/DELETE 等不能默默落进"写进度"分支。
+        // DELETE 已在上面处理；这里的写分支只接受 POST，PUT 等不能默默落进"写进度"
         if (!"POST".equalsIgnoreCase(method)) {
             Api.sendJson(ex, 405, "{\"code\":-1,\"msg\":\"method not allowed\"}");
             return;

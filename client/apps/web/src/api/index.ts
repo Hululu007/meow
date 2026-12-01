@@ -1466,6 +1466,48 @@ export async function fetchStateProgress(): Promise<HistoryItem[]> {
 }
 
 /**
+ * 删一条服务端进度（历史页「移除」/ 播完清进度）。
+ *
+ * <p>只删本地会让下一次启动的并集合并把它拉回来（2026-12-01 论坛反馈），
+ * 所以历史页的删除必须同时打到后端。真源 `state-progress.json` 是跨端共享的，
+ * 删掉就是所有端都看不到这条。
+ *
+ * <p>老后端没有 DELETE（405）：返回 false，由调用方决定是否记墓碑。
+ */
+export async function deleteStateProgress(site: string, vodId: string): Promise<boolean> {
+  if (!(await hasStateCapability())) return false
+  try {
+    const q =
+      `?site=${encodeURIComponent(site)}&vodId=${encodeURIComponent(vodId)}`
+    const r = await request<{ ok?: boolean; removed?: number }>(
+      `/api/state/progress${q}`,
+      { method: 'DELETE', timeout: 15_000 },
+    )
+    return r?.ok === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 清空服务端进度（历史页「清空全部」）。
+ *
+ * <p>`all=true` 是显式开关：后端拒绝"一个参数都没带的 DELETE"，避免误清。
+ */
+export async function clearStateProgress(): Promise<boolean> {
+  if (!(await hasStateCapability())) return false
+  try {
+    const r = await request<{ ok?: boolean; removed?: number }>(
+      '/api/state/progress?all=true',
+      { method: 'DELETE', timeout: 15_000 },
+    )
+    return r?.ok === true
+  } catch {
+    return false
+  }
+}
+
+/**
  * 推一条进度。返回后端是否真的采用（`merged`）。
  *
  * `merged:false` 不算失败：后端按 `ep_at` 判新旧，另一台设备更新过就会拒收，
