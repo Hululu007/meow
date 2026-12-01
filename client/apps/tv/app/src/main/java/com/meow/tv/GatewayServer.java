@@ -700,7 +700,9 @@ public final class GatewayServer {
                  * 结论：abort 概率跟"标记的总对象量"挂钩，不跟 GC 次数挂钩，
                  * 所以配重只是把代价挪个位置。要开就 `setprop debug.meow.ballast N`。
                  */
-                holdBallast(propInt("debug.meow.ballast", 32));
+                // 默认 0：与下面的实测结论一致（配重不减 abort、只会让单轮更慢）；
+                // 需要压 GC 频次时用 `setprop debug.meow.ballast N` 临时开。
+                holdBallast(propInt("debug.meow.ballast", 0));
             }
             int preGc = propInt("debug.meow.pregc", 0);   // 默认关：实测它的 24MB 配重反而制造一串 GC
             if (preGc > 0 && !android.os.Process.is64Bit()) {

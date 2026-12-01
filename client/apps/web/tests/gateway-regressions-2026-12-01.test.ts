@@ -27,6 +27,11 @@ const recovery = read('client', 'apps', 'web', 'src', 'composables', 'useBackend
 const dex2 = read('server', 'host', 'src', 'shared', 'core', 'Dex2Jvm.java')
 const uri = read('server', 'host', 'src', 'android', 'net', 'Uri.java')
 const apiIndex = read('client', 'apps', 'web', 'src', 'api', 'index.ts')
+const health = read('server', 'host', 'src', 'shared', 'routes', 'HealthRoutes.java')
+const poster = read('server', 'host', 'src', 'shared', 'core', 'PosterStore.java')
+const logsTs = read('client', 'apps', 'web', 'src', 'api', 'logs.ts')
+const searchView = read('client', 'apps', 'web', 'src', 'views', 'SearchView.vue')
+const aiTools = read('client', 'apps', 'web', 'src', 'ai', 'tools.ts')
 
 describe('搜索慢源闸门：申请与归还必须是同一个', () => {
   it('acquire(siteGate) 必须配 siteGate.release()，不能释放主闸门', () => {
@@ -94,6 +99,42 @@ describe('TV 后端地址以原生 prefs 为准，注入不留竞争窗口', () 
     expect(bridge).toContain('同步落盘')
     expect((bridge.match(/\.commit\(\);/g) || []).length).toBeGreaterThanOrEqual(4)
     expect(bridge).not.toMatch(/K_MODE,\s*MainActivity\.MODE_PAUSED\)\s*\.apply\(\)/)
+  })
+})
+
+describe('慢空源退避与 32 位内存收敛', () => {
+  it('连续慢空 → 临时跳过（Gulu 10 秒空结果不再每轮拖住）', () => {
+    expect(health).toContain('SLOW_EMPTY_STREAK')
+    expect(health).toContain('isSlowEmptySkipped')
+    expect(health).toContain('slowEmptyStreak')
+    expect(api).toContain('isSlowEmptySkipped(s)')
+    expect(api).toContain('slowEmptySkipped')
+  })
+
+  it('32 位 Android 收紧搜索缓存与海报内存，配重默认关', () => {
+    expect(api).toContain('is32BitAndroid() ? 1000 : 3000')
+    expect(poster).toContain('is32BitAndroid() ? 16L * 1024 * 1024 : 64L * 1024 * 1024')
+    expect(gws).toContain('propInt("debug.meow.ballast", 0)')
+  })
+})
+
+describe('日志与 AI 面板可观测性', () => {
+  it('客户端事件持久化，刷新后现场还在', () => {
+    expect(logsTs).toContain("EVENTS_KEY = 'meow.client.events.v1'")
+    expect(logsTs).toContain('localStorage.setItem(EVENTS_KEY')
+    expect(logsTs).toContain('loadPersistedEvents')
+  })
+
+  it('网关启停/崩溃与搜索停滞都进客户端日志', () => {
+    expect(recovery).toContain("logEvent('error', 'gateway'")
+    expect(recovery).toContain('上次本机网关崩溃记录')
+    expect(searchView).toContain('超过 30 秒无任何源返回')
+    expect(searchView).toContain('搜索轮询连续失败 5 次')
+  })
+
+  it('meow_state 带原生网关状态与崩溃记录', () => {
+    expect(aiTools).toContain('native?: {')
+    expect(aiTools).toContain('tv?.crashLog?.()')
   })
 })
 

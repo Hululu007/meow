@@ -6924,6 +6924,7 @@ public class ApiServer {
              * 旧逻辑一个都拦不住，每轮各烧 3~6 秒。
              */
             int failedSkipped = 0;
+            int slowEmptySkipped = 0;
             for (String s : targets) {
                 if (isSiteSkipped(s)) {
                     skipped++;
@@ -6939,6 +6940,15 @@ public class ApiServer {
                 }
                 if (routes.HealthRoutes.isTimeoutSkipped(s)) {
                     timeoutSkipped++;
+                    continue;
+                }
+                /*
+                 * 慢且空（结构性慢源 Gulu 这类）：连续 3 次跑满预算还是空，
+                 * 临时不提交。否则每轮都要为它等 10 秒，而它什么也不给。
+                 * 有内容或快速返回会清零，TTL 到期自动再试一次。
+                 */
+                if (routes.HealthRoutes.isSlowEmptySkipped(s)) {
+                    slowEmptySkipped++;
                     continue;
                 }
                 alive.add(s);
@@ -6957,6 +6967,12 @@ public class ApiServer {
                 core.LogBuffer.info("search",
                         "跳过 " + timeoutSkipped + " 个连续超时源（下轮有成功即恢复）");
                 System.err.println("[search] skip " + timeoutSkipped + " timeout sites");
+            }
+            if (slowEmptySkipped > 0) {
+                core.LogBuffer.info("search",
+                        "跳过 " + slowEmptySkipped + " 个慢空源（连续 3 次跑满预算无结果，"
+                                + "5 分钟起退避；有内容即恢复）");
+                System.err.println("[search] skip " + slowEmptySkipped + " slow-empty sites");
             }
             if (!alive.isEmpty()) {
                 /*
@@ -10825,8 +10841,12 @@ public class ApiServer {
          * 270 个源 × 10 个热词 = 2700 条，每条原始 JSON 平均 2~5KB
          * → 最坏约 13MB。容器堆 512MB，这个占比可接受；
          * 再多就 LRU 淘汰最久未用的。
+         *
+         * 32 位 Android 压到 1000：那类设备 ART 的 abort 与 live set 大小相关，
+         * 搜索缓存是纯内存常驻对象；1000 条仍覆盖 10 个热词 × 100 源，
+         * 命中率略降但每次 GC 要标记的对象少一半以上。
          */
-        private static final int MAX = 3000;
+        private static final int MAX = is32BitAndroid() ? 1000 : 3000;
 
         private final java.util.LinkedHashMap<String, Object[]> map =
                 new java.util.LinkedHashMap<>(256, 0.75f, true);
@@ -17780,6 +17800,7 @@ public class ApiServer {
                         .put("costEmaMs", h.costEmaMs)
                         .put("slowStreak", h.slowStreak)
                         .put("softTimeout", h.softTimeout)
+                        .put("slowEmptyStreak", h.slowEmptyStreak)
                         .put("timeoutStreak", h.timeoutStreak)
                         .put("lastTimeoutAt", h.lastTimeoutAt)
                         .put("lastOkAt", h.lastOkAt)
@@ -17787,6 +17808,7 @@ public class ApiServer {
                         // 与后端搜索时的真实跳过判据同源，前端不再自己猜
                         .put("skippedTimeout", routes.HealthRoutes.isTimeoutSkipped(e.getKey()))
                         .put("skippedFailed", routes.HealthRoutes.isFailedSkipped(e.getKey()))
+                        .put("skippedSlowEmpty", routes.HealthRoutes.isSlowEmptySkipped(e.getKey()))
                         .put("lastError", h.lastError));
             }
             arr.put(o);
@@ -17912,6 +17934,7 @@ public class ApiServer {
                         .put("unsupported", h.unsupported)
                         .put("lastCount", h.lastCount)
                         .put("lastCostMs", h.lastCostMs)
+                        .put("slowEmptyStreak", h.slowEmptyStreak)
                         .put("timeoutStreak", h.timeoutStreak)
                         .put("lastTimeoutAt", h.lastTimeoutAt)
                         .put("lastOkAt", h.lastOkAt)
@@ -17919,6 +17942,7 @@ public class ApiServer {
                         // 与后端搜索时的真实跳过判据同源，前端不再自己猜
                         .put("skippedTimeout", routes.HealthRoutes.isTimeoutSkipped(e.getKey()))
                         .put("skippedFailed", routes.HealthRoutes.isFailedSkipped(e.getKey()))
+                        .put("skippedSlowEmpty", routes.HealthRoutes.isSlowEmptySkipped(e.getKey()))
                         .put("lastError", h.lastError));
             }
             arr.put(o);
