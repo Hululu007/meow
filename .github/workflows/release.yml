@@ -211,12 +211,21 @@ jobs:
             echo "::notice::${id} 在 ${PREV:-上一版} 里没有资产，本次强制构建"
             PCS="${PCS:+$PCS,}$id"
           done
-          ONLY="apiserver${PCS:+,$PCS}"
+          # ★ release 全量：全部插件都构建（_plugins.yml 有产物缓存，命中很快），
+          #   否则未改动的插件会从上一版继承旧名（meow_* / apiserver-*），
+          #   导致同一个 Release 里新旧命名混排（2026-12-01 实测）。
+          if [[ "$GITHUB_REF_NAME" == release-v* ]]; then
+            ONLY=""
+          else
+            ONLY="apiserver${PCS:+,$PCS}"
+          fi
 
           # ── 运行时模块（tv-node / tv-python）─────────────────────────
           # 构建条件：有源码改动，或继承源里根本没有该模块（如 tv-python 首秀）。
           # 两者都无 → 继承旧版，不构建（模块版本号才不会被白涨）。
           TVPLUGINS=false
+          # release 全量强制重建两个模块，保证资产名统一为 Meow_02_*
+          [[ "$GITHUB_REF_NAME" == release-v* ]] && TVPLUGINS=true
           for id in tv-node tv-python; do
             case ",$CHANGED," in
               *",$id,"*) TVPLUGINS=true; echo "::notice::${id} 有源码改动，本次构建模块" ;;
