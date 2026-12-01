@@ -148,6 +148,18 @@ export interface MeowState {
     searchActive: number
     searchQueue: number
     lastSearchMs: number
+    /** 已进入 worker 的任务（含在闸门排队） */
+    searchInflight?: number
+    /** 真正在跑 spider 的任务 */
+    searchRunning?: number
+    /** 卡在搜索闸门上的任务数（>0 且长时间不降 = 池子被堵） */
+    searchGateWait?: number
+    /** 慢源闸门剩余许可（0 = 慢源全忙/泄漏） */
+    searchSlowGatePermits?: number
+    /** 单源超时累计次数 */
+    searchTimeouts?: number
+    searchRounds?: number
+    searchSlowEmptySkipped?: number
   }
   /** 脚本运行时（jsRuntime/pyRuntime）—— 最近三个月最高频的故障域 */
   runtime?: { url: string; ok: boolean; py: string; breaker: string; fails: number }
@@ -251,6 +263,24 @@ export async function meowState(): Promise<ToolResult<MeowState>> {
             searchActive: Number(health.searchActive ?? 0),
             searchQueue: Number(health.searchQueue ?? 0),
             lastSearchMs: Number(health.lastSearchMs ?? 0),
+            searchInflight:
+              health.searchInflight != null ? Number(health.searchInflight) : undefined,
+            searchRunning:
+              health.searchRunning != null ? Number(health.searchRunning) : undefined,
+            searchGateWait:
+              health.searchGateWait != null ? Number(health.searchGateWait) : undefined,
+            searchSlowGatePermits:
+              health.searchSlowGatePermits != null
+                ? Number(health.searchSlowGatePermits)
+                : undefined,
+            searchTimeouts:
+              health.searchTimeouts != null ? Number(health.searchTimeouts) : undefined,
+            searchRounds:
+              health.searchRounds != null ? Number(health.searchRounds) : undefined,
+            searchSlowEmptySkipped:
+              health.searchSlowEmptySkipped != null
+                ? Number(health.searchSlowEmptySkipped)
+                : undefined,
           }
         : undefined
     const runtimeInfo = runtime

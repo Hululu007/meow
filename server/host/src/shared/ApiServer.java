@@ -1739,7 +1739,8 @@ public class ApiServer {
          * 站点名去加载类，回 404 或"该源在当前构建不可用"（AGENTS §4.3）。
          */
         if (path.equals("/api/trace") || path.equals("/api/trace/ingest")
-                || path.equals("/api/metrics") || path.equals("/api/diagnostics/bundle")) {
+                || path.equals("/api/metrics") || path.equals("/api/diagnostics/bundle")
+                || path.equals("/api/diagnostics/client")) {
             routes.TraceRoutes.handle(ex);
             return;
         }
@@ -2641,6 +2642,19 @@ public class ApiServer {
                 o.put("searchPoolMax", sp.getMaximumPoolSize());
                 o.put("fanoutActive", SITE_TIMEOUT_POOL.getActiveCount());
                 o.put("lastSearchMs", LAST_SEARCH_MS);
+                /*
+                 * 搜索池真实水位（2026-12-01）：active 只说明线程在忙，
+                 * 看不出"任务都堵在闸门上"或"慢闸门许可耗尽"。
+                 */
+                int inflight = SEARCH_INFLIGHT.get();
+                int running = SEARCH_RUNNING.get();
+                o.put("searchInflight", inflight);
+                o.put("searchRunning", running);
+                o.put("searchGateWait", Math.max(0, inflight - running));
+                o.put("searchSlowGatePermits", SEARCH_SLOW_GATE.availablePermits());
+                o.put("searchTimeouts", SEARCH_TIMEOUTS.get());
+                o.put("searchRounds", SEARCH_ROUNDS.get());
+                o.put("searchSlowEmptySkipped", SEARCH_SLOW_EMPTY_SKIPPED.get());
             } catch (Throwable ignored) {
                 // 池子拿不到就少这几个字段，不让 health 失败
             }
@@ -3100,6 +3114,29 @@ public class ApiServer {
     static {
         SEARCH_POOL.allowCoreThreadTimeOut(true);
     }
+
+    /*
+     * 搜索池可观测性（2026-12-01）。
+     *
+     * <p>「搜索卡死但没有任何异常」只能靠线程水位看出来：旧 health 只有
+     * searchActive/queue，看不到"提交后在闸门上等"和"慢闸门许可耗尽"。
+     * 这几个原子计数只在 worker 进入/拿到许可/超时时加减，开销可忽略。
+     */
+    /** 已进入 worker、还没结束的任务（含在闸门上等待的）。 */
+    private static final java.util.concurrent.atomic.AtomicInteger SEARCH_INFLIGHT =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 已拿到闸门、真正在跑 spider 的任务。 */
+    private static final java.util.concurrent.atomic.AtomicInteger SEARCH_RUNNING =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 单源等待超过预算、被放弃的累计次数（进程生命周期）。 */
+    private static final java.util.concurrent.atomic.AtomicLong SEARCH_TIMEOUTS =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** 完成的聚合搜索轮数。 */
+    private static final java.util.concurrent.atomic.AtomicLong SEARCH_ROUNDS =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** 被慢空退避跳过的源次数（累计）。 */
+    private static final java.util.concurrent.atomic.AtomicLong SEARCH_SLOW_EMPTY_SKIPPED =
+            new java.util.concurrent.atomic.AtomicLong();
 
     /** 把共享池的并发对齐到本轮 effThreads（core = max = want）。 */
     private static java.util.concurrent.ExecutorService sharedSearchPool(int effThreads) {
@@ -6832,6 +6869,7 @@ public class ApiServer {
         JSONObject req = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
         String wd = req.optString("wd", "");
         if (wd.isEmpty()) return "{\"groups\":[]}";
+        SEARCH_ROUNDS.incrementAndGet();
         int skippedDegraded = 0;
         /*
          * 噪音词表：用户自行维护（设置 → 搜索与源），命中即从聚合结果里剔除。
@@ -6969,6 +7007,7 @@ public class ApiServer {
                 System.err.println("[search] skip " + timeoutSkipped + " timeout sites");
             }
             if (slowEmptySkipped > 0) {
+                SEARCH_SLOW_EMPTY_SKIPPED.addAndGet(slowEmptySkipped);
                 core.LogBuffer.info("search",
                         "跳过 " + slowEmptySkipped + " 个慢空源（连续 3 次跑满预算无结果，"
                                 + "5 分钟起退避；有内容即恢复）");
@@ -7331,6 +7370,8 @@ public class ApiServer {
             try {
                 f = done.submit(() -> {
                     boolean acquired = false;
+                    boolean running = false;
+                    SEARCH_INFLIGHT.incrementAndGet();
                     try {
                         try {
                             /*
@@ -7346,6 +7387,8 @@ public class ApiServer {
                                     Math.max(2_000L, siteBudget),
                                     java.util.concurrent.TimeUnit.MILLISECONDS);
                             if (!acquired) return "";
+                            SEARCH_RUNNING.incrementAndGet();
+                            running = true;
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                             return "";
@@ -7423,6 +7466,7 @@ public class ApiServer {
                             } catch (java.util.concurrent.TimeoutException te) {
                                 // 放弃等待并尽量取消；取消不掉由 effThreads+8 的缓冲位兜住。
                                 // 记一次超时：连续 2 次下一轮就不再提交这个源。
+                                SEARCH_TIMEOUTS.incrementAndGet();
                                 inner.cancel(true);
                                 if (task != null && !task.traceId.isEmpty()) {
                                     core.TraceStore.addSpanTo(task.traceId, "search.site", s,
@@ -7460,7 +7504,9 @@ public class ApiServer {
                          * 整轮 0 条、以后每轮都 0 条，只能重启后端。
                          * 慢源分流（2026-11-29 1.3.4）引入，是本次「一直在搜索」的根因。
                          */
+                        if (running) SEARCH_RUNNING.decrementAndGet();
                         if (acquired) siteGate.release();
+                        SEARCH_INFLIGHT.decrementAndGet();
                     }
                 });
             } catch (java.util.concurrent.RejectedExecutionException rex) {

@@ -45,9 +45,59 @@ public final class GatewayServer {
     private GatewayServer() {
     }
 
+    /**
+     * 主线程安全的"网关在跑吗"。
+     *
+     * <p><b>踩过（2026-12-01 极米投影仪）</b>：隔离模式下这里原来直接做
+     * socket 连接，而调用方有 {@code MainActivity.onResume} 和 {@code gwKeeper}
+     * （都在主线程）。Android 的 {@code BlockGuard} 会在主线程抛
+     * {@code NetworkOnMainThreadException}，被 {@link #httpListening()} 的
+     * {@code catch (Throwable)} 吞掉 → **永远返回 false**。后果有两处：
+     * <ul>
+     *   <li>每次回前台都以为网关没起 → 重排启动 → {@code applyBootstrappedApiBase()}
+     *       reload WebView（白闪、播放被打断）</li>
+     *   <li>看护每 5 秒判定"已死"，按退避反复 startService（跨进程日志里
+     *       每 5~20 秒一条 {@code service start requested}），并误报
+     *       「本机源反复崩溃」</li>
+     * </ul>
+     * 现在主线程只读缓存，真实探测放到后台线程做（TTL 1.5s）。
+     * 需要**当下准确值**的后台线程用 {@link #isRunningNow()}。
+     */
     public static boolean isRunning() {
+        if (isolateMode() && !serviceProcess) return httpListeningCached();
+        return started;
+    }
+
+    /** 准确探活：会真的连一次端口，**只允许在后台线程调用**。 */
+    static boolean isRunningNow() {
         if (isolateMode() && !serviceProcess) return httpListening();
         return started;
+    }
+
+    private static volatile boolean cachedListening = false;
+    private static volatile long cachedListeningAt = 0L;
+    private static final java.util.concurrent.atomic.AtomicBoolean PROBE_IN_FLIGHT =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private static final long PROBE_TTL_MS = 1_500L;
+
+    /**
+     * 读最近一次探活结果；过期就顺手丢一个后台探测，**自己不等结果**。
+     *
+     * <p>不在这里 sleep/join：主线程卡 300ms 和抛异常一样糟。调用方是
+     * 5 秒一轮的看护和回前台的补启动，晚一轮拿到真实值完全可接受。
+     */
+    static boolean httpListeningCached() {
+        long now = System.currentTimeMillis();
+        if (now - cachedListeningAt > PROBE_TTL_MS && PROBE_IN_FLIGHT.compareAndSet(false, true)) {
+            new Thread(() -> {
+                try {
+                    httpListening();
+                } finally {
+                    PROBE_IN_FLIGHT.set(false);
+                }
+            }, "meow-gw-probe").start();
+        }
+        return cachedListening;
     }
 
     /** 供类加载钩子在按需准备 jar 时取上下文。 */
@@ -414,15 +464,26 @@ public final class GatewayServer {
         serviceProcess = true;
     }
 
-    /** 设备侧探活：端口能连上就算网关就绪（跨进程唯一可靠判据）。 */
+    /**
+     * 设备侧探活：端口能连上就算网关就绪（跨进程唯一可靠判据）。
+     *
+     * <p><b>只能在后台线程调</b>：主线程会抛 NetworkOnMainThreadException（见
+     * {@link #isRunning()} 的注释），被下面 catch 吞成 false。主线程用
+     * {@link #httpListeningCached()}。
+     */
     static boolean httpListening() {
         java.net.Socket s = new java.net.Socket();
+        boolean up = false;
         try {
             s.connect(new java.net.InetSocketAddress("127.0.0.1", PORT), 300);
+            up = true;
             return true;
         } catch (Throwable t) {
             return false;
         } finally {
+            // 每次真实探测都刷新缓存：后台线程探到的结果主线程马上能读到
+            cachedListening = up;
+            cachedListeningAt = System.currentTimeMillis();
             try {
                 s.close();
             } catch (Throwable ignored) {
@@ -666,6 +727,8 @@ public final class GatewayServer {
             // 重新启用看门狗：上一次 stop() 为「暂停」把它关了，重启后必须恢复，
             // 否则运行中监听线程真死了就没人重绑
             setApiWatchdog(true);
+            ProcessLog.append(appCtx, "info", "gateway",
+                    "listening on " + baseUrl() + " sites=" + LocalSites.size());
             android.util.Log.i(TAG, "gateway up on " + baseUrl()
                     + " sites=" + LocalSites.size());
             /*
@@ -1283,6 +1346,7 @@ public final class GatewayServer {
 
     public static synchronized void stop() {
         started = false;
+        if (appCtx != null) ProcessLog.append(appCtx, "info", "gateway", "stop requested");
         /*
          * 先关看门狗：ApiServer 每 5 秒自探活，发现端口连不上会重绑 ——
          * 不关就等于用户点「停用」后 5 秒又被拉起来（2026-11-30 实测推演）。

@@ -165,6 +165,49 @@ export async function clearServerLogs(): Promise<boolean> {
  * 读的全局快照，直接读能拿到**已被页面写过**的最新值；import 进来只会
  * 拿到本模块自己创建的另一个实例，永远是空的。
  */
+/**
+ * 读原生跨进程事件（main / :spider / :node / :py 共写 process.log）。
+ *
+ * <p>2 秒缓存：日志页 3 秒轮询一次、AI 可能连续调用，避免反复读文件。
+ * 行格式 `毫秒|级别|tag|正文`。
+ */
+let procCacheAt = 0
+let procCache: LogItem[] = []
+function readProcessLogs(): LogItem[] {
+  const now = Date.now()
+  if (now - procCacheAt < 2000) return procCache
+  procCacheAt = now
+  procCache = []
+  try {
+    const tv = (window as unknown as { meowTv?: { processLogs?: (n: number) => string } }).meowTv
+    const raw = tv && typeof tv.processLogs === 'function' ? tv.processLogs(200) : ''
+    if (!raw) return procCache
+    const out: LogItem[] = []
+    for (const line of raw.split('\n')) {
+      const p = line.indexOf('|')
+      const q = p < 0 ? -1 : line.indexOf('|', p + 1)
+      const r = q < 0 ? -1 : line.indexOf('|', q + 1)
+      if (p <= 0 || q <= 0 || r <= 0) continue
+      const at = Number(line.slice(0, p)) || 0
+      const level = line.slice(p + 1, q) as LogLevel
+      const tag = line.slice(q + 1, r)
+      const text = line.slice(r + 1)
+      out.push({
+        key: `cli-proc-${at}-${out.length}`,
+        origin: 'client',
+        at,
+        level,
+        tag: 'process/' + tag,
+        text,
+      })
+    }
+    procCache = out
+  } catch {
+    /* 老壳没有 processLogs */
+  }
+  return procCache
+}
+
 export function readClientLogs(): LogItem[] {
   const w = window as unknown as {
     __meowDiag?: {
@@ -181,9 +224,9 @@ export function readClientLogs(): LogItem[] {
       }>
     }
   }
+  const out: LogItem[] = readProcessLogs()
   const d = w.__meowDiag
-  if (!d) return []
-  const out: LogItem[] = []
+  if (!d) return out
   try {
     d.errors().forEach((e, i) => {
       out.push({

@@ -210,7 +210,13 @@ function uploadTrace(t: TraceRecord): void {
       method: 'POST',
       headers,
       body,
-      keepalive: true,
+      /*
+       * ★ 不带 keepalive（2026-12-01 极米投影仪实测）：该机 WebView 是
+       *   Chromium 66，`fetch(..., {keepalive:true})` **必然** "Failed to fetch"
+       *   （1ms、status=null），同参数去掉 keepalive 立刻 200。旧实现因此让
+       *   客户端链路在投影仪上一条都没上报过 —— AI 面板/诊断中心看到的永远是
+       *   空链路，还以为是"没埋点"。
+       */
     }).catch(() => {
       /* 上报失败不影响业务 */
     })
@@ -290,7 +296,11 @@ export function reportClientLog(
         ? { 'Content-Type': 'application/json', 'X-Meow-Token': token }
         : { 'Content-Type': 'application/json' },
       body: JSON.stringify({ level, tag, text: msg }),
-      keepalive: true,
+      /*
+       * ★ 不能用 keepalive：旧 WebView（实测 Chromium 66 / 极米投影仪）
+       *   对 keepalive 请求直接抛 "Failed to fetch"，客户端日志因此从未进过
+       *   `/api/logs`。日志通道不是离页关键路径，普通 fetch 足够。
+       */
     }).catch(() => {
       /* 宿主没这条端点（旧版）/ 网络断了：静默 */
     })
@@ -1489,6 +1499,49 @@ export async function pushStateProgress(
       keepalive: opts.keepalive,
     })
     return !!r.merged
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 离页进度兜底：sendBeacon 版本。
+ *
+ * <p><b>为什么需要它（2026-12-01 极米投影仪实测）</b>：该机 WebView 是
+ * Chromium 66，`fetch(..., {keepalive:true})` 必然 "Failed to fetch"
+ * （1ms、status=null）；同参数去掉 keepalive 立刻 200。keepalive 在旧 WebView
+ * 上**完全不可用**，所以离页时先走 sendBeacon（Chrome 39+，专为离页设计），
+ * 它不可用或入队失败再退回 keepalive fetch（新内核 + 带鉴权令牌时才是对的）。
+ *
+ * <p>body 用 text/plain：这是 CORS 简单请求，不触发预检；宿主只按 JSON
+ * 解析正文，不校验 Content-Type（见 ApiServer 的 handleStateProgress）。
+ *
+ * @return true = 浏览器已接收（不保证送达）；false = 需要走 fetch 兜底
+ */
+export function pushStateProgressBeacon(item: HistoryItem): boolean {
+  try {
+    const pos = Number(item?.pos)
+    const epAt = Number(item.ep_at)
+    if (!Number.isFinite(pos) || pos < 0) return false
+    if (!Number.isFinite(epAt) || epAt <= 0) return false
+    const nav = navigator as Navigator & {
+      sendBeacon?: (url: string, data?: BodyInit | null) => boolean
+    }
+    if (typeof nav.sendBeacon !== 'function') return false
+    const body = JSON.stringify({
+      site: item.site,
+      vod_id: item.vod_id,
+      pos,
+      dur: item.dur ?? 0,
+      flag: item.flag,
+      ep: item.ep,
+      ep_url: item.ep_url,
+      ep_at: epAt,
+    })
+    return nav.sendBeacon(
+      `${base()}/api/state/progress`,
+      new Blob([body], { type: 'text/plain;charset=UTF-8' }),
+    )
   } catch {
     return false
   }

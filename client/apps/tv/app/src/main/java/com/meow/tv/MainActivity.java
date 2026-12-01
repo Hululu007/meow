@@ -964,8 +964,11 @@ public class MainActivity extends Activity {
         final android.content.Context ctx = getApplicationContext();
         // ★ 不在 onCreate 里立刻起：等首屏那波类加载/解析过去（见 GW_BOOT_DELAY_MS）
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            if (GatewayServer.isRunning()) return;
             new Thread(() -> {
+                // ★ 真实探活只能在后台线程：主线程连 socket 会抛
+                //   NetworkOnMainThreadException，被吞成 false → 每次回前台
+                //   都重排启动并 reload 页面（白闪、打断播放）。
+                if (GatewayServer.isRunningNow()) return;
                 // 前端 4B 的启动线程可能刚拿到启动权：不要并发起第二个
                 if (!beginLocalStart()) return;
                 try {
@@ -1014,8 +1017,15 @@ public class MainActivity extends Activity {
         TvBridge.awaitGatewayReady();
         // 还没到稳定窗口：标记继续留着，进程若在这段时间死掉，下次启动就知道
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            if (!GatewayServer.isRunning()) return;
-            sp.edit().putBoolean(K_GW_FAIL, false).remove(K_GW_BOOT).apply();
+            /*
+             * 稳定窗口到期时的确认必须走后台线程：主线程连 socket 会抛
+             * NetworkOnMainThreadException → 恒 false → K_GW_BOOT 永远清不掉，
+             * 下次冷启动被当成"上次崩过"（32 位非隔离会因此熔断自动启动）。
+             */
+            new Thread(() -> {
+                if (!GatewayServer.isRunningNow()) return;
+                sp.edit().putBoolean(K_GW_FAIL, false).remove(K_GW_BOOT).apply();
+            }, "meow-gw-stable").start();
         }, GW_STABLE_MS);
         return true;
     }
@@ -1150,7 +1160,13 @@ public class MainActivity extends Activity {
                  */
                 boolean want = !MODE_PAUSED.equals(prefs.getString(K_MODE, ""))
                         && (gwWanted || isLocalGateway(prefs.getString(K_API, "")));
-                if (want && GatewayServer.isolateMode() && !GatewayServer.httpListening()) {
+                /*
+                 * 这里**必须**用主线程安全的 isRunning()（读缓存 + 后台探测）。
+                 * 直接调 httpListening() 会在主线程抛 NetworkOnMainThreadException
+                 * → 恒 false → 每 5~20 秒反复 startService、还误报"反复崩溃"。
+                 */
+                boolean up = GatewayServer.isRunning();
+                if (want && GatewayServer.isolateMode() && !up) {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now >= gwNextTryAt) {
                         long delay = gwRetry < GW_RETRY_BACKOFF.length
@@ -1158,6 +1174,8 @@ public class MainActivity extends Activity {
                         if (gwRetry < GW_RETRY_BACKOFF.length) gwRetry++;
                         gwNextTryAt = now + delay;
                         startService(new Intent(MainActivity.this, GatewayService.class));
+                        ProcessLog.append(MainActivity.this, "warn", "gateway",
+                                "keeper restart #" + gwRetry + " next in " + delay + "ms");
                         android.util.Log.i("MeowTv", "gateway keeper: restart #" + gwRetry
                                 + " next in " + delay + "ms");
                         if (gwRetry >= GW_RETRY_BACKOFF.length && !gwGaveUpNotified) {
@@ -1167,7 +1185,11 @@ public class MainActivity extends Activity {
                                     android.widget.Toast.LENGTH_LONG).show();
                         }
                     }
-                } else if (GatewayServer.httpListening()) {
+                } else if (up) {
+                    if (gwRetry > 0) {
+                        ProcessLog.append(MainActivity.this, "info", "gateway",
+                                "keeper recovered after " + gwRetry + " retries");
+                    }
                     gwRetry = 0;
                     gwNextTryAt = 0L;
                     gwGaveUpNotified = false;

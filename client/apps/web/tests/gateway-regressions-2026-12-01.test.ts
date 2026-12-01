@@ -161,3 +161,116 @@ describe('本机网关 paused 后仍可手动启用', () => {
     expect(recovery).toContain('12 秒内未就绪')
   })
 })
+
+// ---------------------------------------------------------------- 2026-12-01 可观测性批次
+
+const processLog = read(
+  'client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'ProcessLog.java',
+)
+const traceStore = read('server', 'host', 'src', 'shared', 'core', 'TraceStore.java')
+const traceRoutes = read('server', 'host', 'src', 'shared', 'routes', 'TraceRoutes.java')
+const diagView = read('client', 'apps', 'web', 'src', 'views', 'DiagnosticsView.vue')
+const logsView = read('client', 'apps', 'web', 'src', 'views', 'LogsView.vue')
+const diagTs = read('client', 'apps', 'web', 'src', 'diagnostics.ts')
+const mainTs = read('client', 'apps', 'web', 'src', 'main.ts')
+
+describe('网关探活不能在主线程做网络 IO', () => {
+  it('主线程入口读缓存，真实探测只留给后台线程', () => {
+    expect(gws).toContain('httpListeningCached()')
+    expect(gws).toContain('isRunningNow()')
+    // 这是主线程抛 NetworkOnMainThreadException 的根因，注释必须留着警示
+    expect(gws).toContain('NetworkOnMainThreadException')
+    expect(gws).toContain('return httpListeningCached();')
+  })
+
+  it('onResume/看护/稳定窗口都不再直接连端口', () => {
+    // 看护：读缓存
+    expect(main).toContain('boolean up = GatewayServer.isRunning();')
+    // 补启动与稳定窗口：真实探活在 worker 里
+    expect(main).toContain('if (GatewayServer.isRunningNow()) return;')
+    expect(main).toContain('"meow-gw-stable"')
+  })
+
+  it('桥线程/服务线程用准确探活', () => {
+    expect(bridge).toContain('return GatewayServer.isRunningNow();')
+    expect(bridge.match(/GatewayServer\.isRunningNow\(\)/g)?.length).toBeGreaterThanOrEqual(3)
+  })
+})
+
+describe('旧 WebView 不支持 keepalive fetch：诊断通道改直连', () => {
+  it('客户端日志与链路上报不再带 keepalive', () => {
+    const clientlog = apiIndex.slice(apiIndex.indexOf('/api/_clientlog'))
+    expect(clientlog.slice(0, 900)).not.toContain('keepalive: true')
+    const ingest = apiIndex.slice(apiIndex.indexOf('/api/trace/ingest'))
+    expect(ingest.slice(0, 900)).not.toContain('keepalive: true')
+    expect(apiIndex).toContain('Chromium 66')
+  })
+
+  it('离页进度先走 sendBeacon，失败才退回 keepalive', () => {
+    expect(apiIndex).toContain('export function pushStateProgressBeacon')
+    expect(apiIndex).toContain('nav.sendBeacon(')
+    expect(mainTs).toContain('if (pushStateProgressBeacon(item)) return')
+    expect(mainTs).toContain('pushStateProgress(item, { keepalive: true })')
+  })
+})
+
+describe('搜索线程池指标暴露到 /api/health', () => {
+  it('inflight/running/闸门等待/许可/超时/轮次全部可读', () => {
+    for (const k of [
+      'searchInflight', 'searchRunning', 'searchGateWait',
+      'searchSlowGatePermits', 'searchTimeouts', 'searchRounds', 'searchSlowEmptySkipped',
+    ]) {
+      expect(api).toContain(k)
+    }
+    expect(api).toContain('SEARCH_TIMEOUTS')
+  })
+})
+
+describe('跨进程日志聚合', () => {
+  it('主进程/spider/node 写同一个 process.log，桥里可读尾巴', () => {
+    expect(processLog).toContain('process.log')
+    expect(processLog).toContain('public static synchronized void append')
+    expect(svc).toContain('ProcessLog.append(this, "info", "gateway", "service start requested")')
+    expect(bridge).toContain('public String processLogs(int limit)')
+    expect(logsTs).toContain('readProcessLogs')
+  })
+
+  it('看护重启/恢复也进跨进程日志（不再只有 logcat）', () => {
+    expect(main).toContain('keeper restart #')
+    expect(main).toContain('keeper recovered after')
+  })
+})
+
+describe('挂起 trace 的超时看门狗', () => {
+  it('超过 120 秒未结束自动判死并补 span', () => {
+    expect(traceStore).toContain('HUNG_MS = 120_000L')
+    expect(traceStore).toContain('sweepHung')
+    expect(traceStore).toContain('TRACE_TIMEOUT')
+    expect(traceStore).toContain('startSweeper()')
+    expect(traceStore).toContain('scheduleWithFixedDelay')
+  })
+})
+
+describe('诊断包包含客户端现场', () => {
+  it('前端先 POST /api/diagnostics/client，后端随 zip 写 client.json', () => {
+    expect(diagView).toContain('/api/diagnostics/client')
+    expect(traceRoutes).toContain('handleClientBundle')
+    expect(traceRoutes).toContain('put(zip, "client.json", client)')
+    expect(traceRoutes).toContain('10 * 60_000L')
+  })
+
+  it('错误/失败请求持久化，刷新不丢现场', () => {
+    expect(diagTs).toContain("meow.diag.errors.v1")
+    expect(diagTs).toContain("meow.diag.netfail.v1")
+    expect(diagTs).toContain('persistDiagSoon')
+  })
+})
+
+describe('日志页实时网关状态块', () => {
+  it('轮询 connState 展示模式/地址/运行中/恢复次数', () => {
+    expect(logsView).toContain('本机网关')
+    expect(logsView).toContain('gatewayRunning')
+    expect(logsView).toContain('refreshGateway')
+    expect(logsView).toContain("connState")
+  })
+})

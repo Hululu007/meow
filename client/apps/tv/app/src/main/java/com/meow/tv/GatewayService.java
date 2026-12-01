@@ -48,6 +48,7 @@ public class GatewayService extends Service {
                 .getString(MainActivity.K_MODE, "");
         if (MainActivity.MODE_PAUSED.equals(mode) && !force) {
             android.util.Log.i("MeowTv", "GatewayService skip: paused by user");
+            ProcessLog.append(this, "info", "gateway", "service skip: paused by user");
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -55,17 +56,24 @@ public class GatewayService extends Service {
             // 显式启用：把 paused 改回 local（commit 同步落盘，其他进程下一次读取能看到）
             getSharedPreferences(MainActivity.PREF, MODE_PRIVATE).edit()
                     .putString(MainActivity.K_MODE, "local").commit();
+            ProcessLog.append(this, "info", "gateway", "force start (paused -> local)");
         }
         if (ACTION_RESTART.equals(intent == null ? null : intent.getAction())) {
+            ProcessLog.append(this, "info", "gateway", "restart requested");
             new Thread(() -> {
-                android.util.Log.i("MeowTv", "GatewayService restart="
-                        + GatewayServer.restartInProcess(getApplicationContext()));
+                boolean ok = GatewayServer.restartInProcess(getApplicationContext());
+                ProcessLog.append(getApplicationContext(), ok ? "info" : "error", "gateway",
+                        "restart " + (ok ? "ok" : "FAILED"));
+                android.util.Log.i("MeowTv", "GatewayService restart=" + ok);
             }, "meow-gateway-restart").start();
             return START_STICKY;
         }
         // ApiServer.boot + 44 个站点注册是重活，别占主线程（服务进程也有主线程）
+        ProcessLog.append(this, "info", "gateway", "service start requested");
         new Thread(() -> {
             boolean up = GatewayServer.startInProcess(getApplicationContext());
+            ProcessLog.append(getApplicationContext(), up ? "info" : "error", "gateway",
+                    "startInProcess=" + (up ? "up" : "FAILED"));
             android.util.Log.i("MeowTv", "GatewayService gateway=" + (up ? "up" : "FAILED"));
         }, "meow-gateway-svc").start();
         // 被系统回收后自动重建：网关是"随时可重启"的纯服务，粘性重建最省心

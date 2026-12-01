@@ -161,6 +161,26 @@ export async function meowDoctor(): Promise<ToolResult<{ checks: DoctorCheck[] }
       !max || (active < max && queue === 0),
       max ? `${active}/${max}${queue ? `，排队 ${queue}` : ''}` : '旧后端没有池指标',
     )
+    /*
+     * 搜索池真实水位（2026-12-01）：active/queue 看不出"卡在闸门"。
+     * gateWait > 0 且长时间不降、或慢闸门许可为 0，都是搜索被堵死的直接证据。
+     */
+    if (health.searchInflight != null || health.searchGateWait != null) {
+      const inflight = Number(health.searchInflight || 0)
+      const running = Number(health.searchRunning || 0)
+      const gateWait = Number(health.searchGateWait || 0)
+      const permits = Number(health.searchSlowGatePermits ?? -1)
+      const timeouts = Number(health.searchTimeouts || 0)
+      const okPool = gateWait <= 0 && (permits < 0 || permits > 0)
+      push(
+        'searchPool',
+        '搜索池',
+        okPool,
+        `运行 ${running} / 在途 ${inflight} / 闸门等待 ${gateWait}`
+          + (permits >= 0 ? ` / 慢闸门许可 ${permits}` : '')
+          + ` / 累计超时 ${timeouts}`,
+      )
+    }
     const avail = Number(health.memAvailMB ?? -1)
     push(
       'memory',

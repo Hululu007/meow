@@ -936,7 +936,8 @@ public class TvBridge {
 
     @JavascriptInterface
     public boolean localGatewayRunning() {
-        return GatewayServer.isRunning();
+        // 桥线程不是主线程：用准确探活，别拿 1.5s 缓存糊弄恢复调度器
+        return GatewayServer.isRunningNow();
     }
 
     /**
@@ -964,6 +965,18 @@ public class TvBridge {
         } catch (Throwable t) {
             return "crashLog 读取失败：" + t.getClass().getSimpleName();
         }
+    }
+
+    /**
+     * 跨进程事件日志尾巴（main / :spider / :node / :py 共写一个文件）。
+     *
+     * <p>格式：每行 `毫秒|级别|tag|正文`。前端把它并进客户端日志，
+     * 这样网关重启、node 退出在日志页/AI 面板都能看到，不再只存在 logcat。
+     */
+    @JavascriptInterface
+    public String processLogs(int limit) {
+        int n = Math.max(20, Math.min(limit <= 0 ? 200 : limit, 1000));
+        return ProcessLog.tail(activity, n);
     }
 
     /** 清掉崩溃记录（用户看过之后）。 */
@@ -2118,7 +2131,7 @@ public class TvBridge {
             if (MainActivity.MODE_PAUSED.equals(sp.getString(MainActivity.K_MODE, ""))) {
                 return "{\"ok\":false,\"paused\":true,\"starting\":false,\"gateway\":\"\",\"message\":\"本机网关已停用\"}";
             }
-            if (GatewayServer.isRunning()) {
+            if (GatewayServer.isRunningNow()) {
                 return "{\"ok\":true,\"starting\":false,\"gateway\":\"" + GatewayServer.baseUrl()
                         + "\",\"message\":\"已就绪\"}";
             }
@@ -2188,7 +2201,7 @@ public class TvBridge {
             if (MainActivity.MODE_PAUSED.equals(sp.getString(MainActivity.K_MODE, ""))) {
                 return "{\"ok\":false,\"paused\":true,\"starting\":false,\"gateway\":\"\",\"message\":\"本机网关已停用\"}";
             }
-            if (GatewayServer.isRunning()) {
+            if (GatewayServer.isRunningNow()) {
                 return "{\"ok\":true,\"starting\":false,\"gateway\":\"" + GatewayServer.baseUrl()
                         + "\",\"message\":\"已就绪\"}";
             }
