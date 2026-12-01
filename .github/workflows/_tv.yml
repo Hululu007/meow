@@ -179,8 +179,8 @@ jobs:
           set -euo pipefail
           V="${{ steps.v.outputs.version }}"
           mkdir -p out
-          # 唯一名：Meow_02_tv_<ver>.apk（前缀决定 Release 排序）
-          cp client/apps/tv/app/build/outputs/apk/release/app-release.apk "out/Meow_02_tv_$V.apk"
+          # 唯一名：MeowTV_02_tv_<ver>.apk（前缀决定 Release 排序）
+          cp client/apps/tv/app/build/outputs/apk/release/app-release.apk "out/MeowTV_02_tv_$V.apk"
           ls -lh out/
 
       - uses: actions/upload-artifact@v4

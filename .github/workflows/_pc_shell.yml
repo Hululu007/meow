@@ -290,11 +290,11 @@ jobs:
           if (-not $setup) { throw "找不到含 $V 的安装包（bundle/nsis）" }
           # 改 ASCII + 平台前缀名：GitHub 会把非 ASCII 附件名转义成 "-"/"_"，
           # 实测 Release 里显示成 "-_0.9.15_x64-setup.exe"，用户认不出是什么。
-          # Meow_04_ 前缀同时决定 Release 资产排序（01 fnos → 02 tv → 03 ios → 04 win → 05 macos）。
-          Copy-Item $setup.FullName (Join-Path $out "Meow_04_win_setup_$V.exe")
+          # MeowTV_04_ 前缀同时决定 Release 资产排序（01 fnos → 02 tv → 03 ios → 04 win → 05 macos）。
+          Copy-Item $setup.FullName (Join-Path $out "MeowTV_04_win_setup_$V.exe")
 
           $bare = Join-Path $rel 'meow-player.exe'
-          if (Test-Path $bare) { Copy-Item $bare (Join-Path $out "Meow_04_win_bare_$V.exe") }
+          if (Test-Path $bare) { Copy-Item $bare (Join-Path $out "MeowTV_04_win_bare_$V.exe") }
           Get-ChildItem $out | ForEach-Object { Write-Host $_.Name }
 
       - uses: actions/upload-artifact@v4

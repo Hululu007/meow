@@ -197,10 +197,10 @@ jobs:
           path: server/tools/dex2jar
           key: ${{ steps.d2j.outputs.cache-primary-key }}
 
-      # ★ 统一产物名：Meow_04_win_<id>_<ver>.zip（2026-12-01 唯一名切换）
+      # ★ 统一产物名：MeowTV_04_win_<id>_<ver>.zip（2026-12-01 唯一名切换）
       #   必须在缓存命中时也跑：旧缓存里是 <id>-<ver>.zip 原名。
       #   04- 前缀同时决定 Release 资产排序（01 fnos → 02 tv → 03 ios → 04 win → 05 macos）。
-      - name: 统一产物名（Meow_04_win_*）
+      - name: 统一产物名（MeowTV_04_win_*）
         shell: bash
         run: |
           set -euo pipefail
@@ -210,11 +210,11 @@ jobs:
           for f in "$OUT"/*.zip; do
             b=$(basename "$f")
             case "$b" in Meow_*) continue ;; esac
-            # <id>-<ver>.zip → Meow_04_win_<id 下划线>_<ver>.zip
+            # <id>-<ver>.zip → MeowTV_04_win_<id 下划线>_<ver>.zip
             ver="${b##*-}"; ver="${ver%.zip}"
             id="${b%-*}"
             id2=$(printf '%s' "$id" | tr '-' '_')
-            mv "$f" "$OUT/Meow_04_win_${id2}_${ver}.zip"
+            mv "$f" "$OUT/MeowTV_04_win_${id2}_${ver}.zip"
           done
           ls -la "$OUT" | head -20
 
@@ -235,7 +235,7 @@ jobs:
           ONLY='${{ inputs.plugins_only }}'
           ok=1
           if [ -z "$ONLY" ]; then
-            for pat in 'Meow_04_win_apiserver_*.zip' 'Meow_04_win_drpy_*.zip' 'Meow_04_win_ffmpeg_*.zip' 'Meow_04_win_node_*.zip'; do
+            for pat in 'MeowTV_04_win_apiserver_*.zip' 'MeowTV_04_win_drpy_*.zip' 'MeowTV_04_win_ffmpeg_*.zip' 'MeowTV_04_win_node_*.zip'; do
               if ! compgen -G "$OUT/$pat" >/dev/null 2>&1; then
                 echo "::warning::产物不全：缺 $pat"; ok=0
               fi

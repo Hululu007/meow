@@ -181,9 +181,9 @@ jobs:
             else
               continue
             fi
-            # 唯一名：Meow_05_macos_<arch>_<id 下划线>_<ver>.zip
+            # 唯一名：MeowTV_05_macos_<arch>_<id 下划线>_<ver>.zip
             id2=$(printf '%s' "$id" | tr '-' '_')
-            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/Meow_05_macos_${{ matrix.asset }}_${id2}_${ver}.zip" "$id")
+            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/MeowTV_05_macos_${{ matrix.asset }}_${id2}_${ver}.zip" "$id")
           done
           ls -lh out-plugins
 

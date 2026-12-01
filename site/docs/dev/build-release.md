@@ -181,7 +181,7 @@ CI 建 draft Release → 人工 Publish → release:published
 - **FnDepot 只保留最近 5 版**（`keep` 输入，2026-11-18 由 3 上调）：客户端只取"大于当前的
   最大值"，中间版本无功能作用；留的余量是回退兜底。**2026-11-27 起 meow 包体不再进
   FnDepot**：`download_url` 写主仓 Release 绝对直链
-  （1.3.9 起 `.../release-v<版本>/Meow_01_fnos_<架构>_<版本>.fpk`；旧版仍是 `meow_<版本>_<架构>.fpk`），
+  （1.3.9 起 `.../release-v<版本>/MeowTV_01_fnos_<架构>_<版本>.fpk`；旧版仍是 `meow_<版本>_<架构>.fpk`），
   仓库只存索引与图标，体积恒定 KB 级。官方 V2 协议允许绝对 URL；代价是 gitee 镜像只能
   镜像索引，包体仍走 GitHub。`toolsplus` 不受此限（包体小，仍在仓库里）。
 

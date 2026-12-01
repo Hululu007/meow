@@ -234,8 +234,8 @@ jobs:
             echo "ok $abi $(du -h "$apk" | cut -f1) $(sha256sum "$apk" | cut -c1-12)"
           done
 
-      - name: 统一产物名（Meow_02_tv_*）
-        # 唯一名：Meow_02_tv_node_<abi 下划线>_<ver>.apk / Meow_02_tv_python_...
+      - name: 统一产物名（MeowTV_02_tv_*）
+        # 唯一名：MeowTV_02_tv_node_<abi 下划线>_<ver>.apk / MeowTV_02_tv_python_...
         # 不改构建脚本，只在收集时改名。
         shell: bash
         run: |
@@ -245,7 +245,7 @@ jobs:
           for f in release/runtime-node-*/tv-node-*.apk release/runtime-python-*/tv-python-*.apk; do
             b=$(basename "$f")
             base=$(printf '%s' "$b" | sed 's/\.apk$//' | tr '-' '_')
-            cp "$f" "out/Meow_02_${base}.apk"
+            cp "$f" "out/MeowTV_02_${base}.apk"
           done
           ls -lh out
 

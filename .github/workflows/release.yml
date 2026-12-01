@@ -207,7 +207,7 @@ jobs:
             case ",$PCS," in *",$id,"*) continue ;; esac
             p="$(asset_prefix "$id")"
             p2=$(printf '%s' "$p" | tr '-' '_')
-            if [ -n "$ASSETS" ] && printf '%s\n' "$ASSETS" | grep -qE "^(Meow_04_win_${p2}_|04-win-${p}-|${p}-)"; then continue; fi
+            if [ -n "$ASSETS" ] && printf '%s\n' "$ASSETS" | grep -qE "^(MeowTV_04_win_${p2}_|04-win-${p}-|${p}-)"; then continue; fi
             echo "::notice::${id} 在 ${PREV:-上一版} 里没有资产，本次强制构建"
             PCS="${PCS:+$PCS,}$id"
           done
@@ -224,14 +224,14 @@ jobs:
           # 构建条件：有源码改动，或继承源里根本没有该模块（如 tv-python 首秀）。
           # 两者都无 → 继承旧版，不构建（模块版本号才不会被白涨）。
           TVPLUGINS=false
-          # release 全量强制重建两个模块，保证资产名统一为 Meow_02_*
+          # release 全量强制重建两个模块，保证资产名统一为 MeowTV_02_*
           [[ "$GITHUB_REF_NAME" == release-v* ]] && TVPLUGINS=true
           for id in tv-node tv-python; do
             case ",$CHANGED," in
               *",$id,"*) TVPLUGINS=true; echo "::notice::${id} 有源码改动，本次构建模块" ;;
             esac
             id2=$(printf '%s' "$id" | tr '-' '_')
-            if [ -n "$ASSETS" ] && printf '%s\n' "$ASSETS" | grep -qE "^(Meow_02_${id2}_|02-${id}-|${id}-)"; then
+            if [ -n "$ASSETS" ] && printf '%s\n' "$ASSETS" | grep -qE "^(MeowTV_02_${id2}_|02-${id}-|${id}-)"; then
               :
             else
               TVPLUGINS=true; echo "::notice::${id} 在 ${PREV:-上一版} 里没有资产，本次强制构建"
@@ -390,7 +390,7 @@ jobs:
   # 全量发版要像 TV/PC 一样有 IPA，不再靠 feat/ios-jvm 的 push 单独出包。
   # 只跑全量（release-v*）与手动 dispatch；tv-v*/pc-v* 等单链不带，
   # 因为 macOS runner 计时按 2× 算，不该为不带 iOS 的发版付这笔。
-  # 产物名 Meow_03_ios_*.ipa（另留固定名 Meow-unsigned.ipa）由 publish 的 `*.ipa` 收进主 Release。
+  # 产物名 MeowTV_03_ios_*.ipa（另留固定名 Meow-unsigned.ipa）由 publish 的 `*.ipa` 收进主 Release。
   ios:
     name: iOS IPA
     needs: plan
@@ -479,9 +479,9 @@ jobs:
           # ★ 含 .ipa（2026-11-24）：iOS job 上传 ios-ipa-<run>，同样进主 Release。
           find dist -type f \( -name '*.apk' -o -name '*.exe' -o -name '*.zip' -o -name '*.fpk' -o -name '*.ipa' -o -name '*.dmg' \) -exec cp {} upload/ \; || true
           # 固定名副本（侧载工具按 URL 直接装）：latest/download 必须精确文件名，
-          # 版本化名字（Meow_03_ios_<v>.ipa）每版都变 → 额外留一份 Meow-unsigned.ipa。
+          # 版本化名字（MeowTV_03_ios_<v>.ipa）每版都变 → 额外留一份 Meow-unsigned.ipa。
           # 跳过 nojvm 变体（排障用，不该覆盖标准包）。
-          for f in upload/Meow_03_ios_*.ipa; do
+          for f in upload/MeowTV_03_ios_*.ipa; do
             [ -e "$f" ] || continue
             case "$f" in *-nojvm-*) continue ;; esac
             cp "$f" upload/Meow-unsigned.ipa
@@ -514,37 +514,37 @@ jobs:
           if [ -z "${PREV:-}" ]; then echo "::warning::找不到上一版正式 Release，跳过继承"; exit 0; fi
           echo "继承源：$PREV"
           prefix_of() {
-            # 新名（1.3.9+ Meow_0X_...）与旧名（<=1.3.8）映射成同一个继承前缀，
+            # 新名（1.3.9+ MeowTV_0X_...）与旧名（<=1.3.8）映射成同一个继承前缀，
             # 避免升级那一版把插件重复继承一遍。
             case "$1" in
               # 新名：去末尾 _<版本>.<ext>
-              Meow_0[1-5]_*.zip|Meow_02_tv_*.apk)
+              MeowTV_0[1-5]_*.zip|MeowTV_02_tv_*.apk)
                 echo "$(printf '%s' "$1" | sed -E 's/_[0-9]+(\.[0-9]+){1,3}\.(zip|apk)$//')" ;;
               # 旧名 mac 插件（含 1.3.8 的别名）
               *-darwin-arm64.zip)
                 b=$(printf '%s' "$1" | sed -E 's/[-_][0-9][0-9.]*-darwin-arm64\.zip$//; s/^05-macos-//; s/^arm64-//')
-                echo "Meow_05_macos_arm64_$(printf '%s' "$b" | tr '-' '_')" ;;
+                echo "MeowTV_05_macos_arm64_$(printf '%s' "$b" | tr '-' '_')" ;;
               *-darwin-x64.zip)
                 b=$(printf '%s' "$1" | sed -E 's/[-_][0-9][0-9.]*-darwin-x64\.zip$//; s/^05-macos-//; s/^x64-//')
-                echo "Meow_05_macos_x64_$(printf '%s' "$b" | tr '-' '_')" ;;
+                echo "MeowTV_05_macos_x64_$(printf '%s' "$b" | tr '-' '_')" ;;
               # 旧名 PC 插件（原名前缀 或 1.3.8 的 04-win- 别名）
               0[1-5]-win-*.zip)
                 b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.zip$//; s/^04-win-//')
-                echo "Meow_04_win_$(printf '%s' "$b" | tr '-' '_')" ;;
+                echo "MeowTV_04_win_$(printf '%s' "$b" | tr '-' '_')" ;;
               0[1-5]-macos-*.zip)
                 b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.zip$//')
                 arch=$(printf '%s' "$b" | sed -E 's/^05-macos-(arm64|x64)-.*$/\1/')
                 id=$(printf '%s' "$b" | sed -E 's/^05-macos-(arm64|x64)-//')
-                echo "Meow_05_macos_${arch}_$(printf '%s' "$id" | tr '-' '_')" ;;
+                echo "MeowTV_05_macos_${arch}_$(printf '%s' "$id" | tr '-' '_')" ;;
               apiserver-*|drpy-*|danmu-api-*|node-*|ffmpeg-*|pyrt-*)
                 b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.zip$//')
-                echo "Meow_04_win_$(printf '%s' "$b" | tr '-' '_')" ;;
+                echo "MeowTV_04_win_$(printf '%s' "$b" | tr '-' '_')" ;;
               [0-9][0-9]-tv-*.apk)
                 b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.apk$//; s/^02-tv-//')
-                echo "Meow_02_tv_$(printf '%s' "$b" | tr '-' '_')" ;;
+                echo "MeowTV_02_tv_$(printf '%s' "$b" | tr '-' '_')" ;;
               tv-node-*|tv-python-*)
                 b=$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*\.apk$//')
-                echo "Meow_02_$(printf '%s' "$b" | tr '-' '_')" ;;
+                echo "MeowTV_02_$(printf '%s' "$b" | tr '-' '_')" ;;
               *) echo "" ;;
             esac
           }
@@ -709,33 +709,33 @@ jobs:
             ### fnOS 套件
             | 文件 | 说明 |
             |---|---|
-            | `Meow_01_fnos_x86_<版本>.fpk` / `Meow_01_fnos_arm_<版本>.fpk` | 按 NAS 架构选；也可走 FnDepot 源 |
+            | `MeowTV_01_fnos_x86_<版本>.fpk` / `MeowTV_01_fnos_arm_<版本>.fpk` | 按 NAS 架构选；也可走 FnDepot 源 |
 
             ### TV
             | 文件 | 说明 |
             |---|---|
-            | `Meow_02_tv_<版本>.apk` | TV 空壳，Android 8.0+ |
-            | `Meow_02_tv_node_<abi>_<版本>.apk` / `Meow_02_tv_python_<abi>_<版本>.apk` | 运行时模块（ABI 用下划线，如 arm64_v8a） |
+            | `MeowTV_02_tv_<版本>.apk` | TV 空壳，Android 8.0+ |
+            | `MeowTV_02_tv_node_<abi>_<版本>.apk` / `MeowTV_02_tv_python_<abi>_<版本>.apk` | 运行时模块（ABI 用下划线，如 arm64_v8a） |
 
             ### iOS
             | 文件 | 说明 |
             |---|---|
-            | `Meow_03_ios_<版本>.ipa` | 未签名 IPA，需自签侧载 / LiveContainer |
+            | `MeowTV_03_ios_<版本>.ipa` | 未签名 IPA，需自签侧载 / LiveContainer |
             | `Meow-unsigned.ipa` | 固定名，始终最新（兼容旧链接与侧载教程） |
 
             ### Windows PC
             | 文件 | 说明 |
             |---|---|
-            | `Meow_04_win_setup_<版本>.exe` | 安装包（NSIS），普通用户选这个 |
-            | `Meow_04_win_bare_<版本>.exe` | 免安装裸壳，排障用 |
-            | `Meow_04_win_apiserver_<版本>.zip` | 后端插件（内置 JRE） |
-            | `Meow_04_win_<id>_<版本>.zip`（drpy / danmu_api / node / ffmpeg / pyrt） | 其余插件 |
+            | `MeowTV_04_win_setup_<版本>.exe` | 安装包（NSIS），普通用户选这个 |
+            | `MeowTV_04_win_bare_<版本>.exe` | 免安装裸壳，排障用 |
+            | `MeowTV_04_win_apiserver_<版本>.zip` | 后端插件（内置 JRE） |
+            | `MeowTV_04_win_<id>_<版本>.zip`（drpy / danmu_api / node / ffmpeg / pyrt） | 其余插件 |
 
             ### macOS PC
             | 文件 | 说明 |
             |---|---|
-            | `Meow_05_macos_arm64_<版本>.dmg` / `Meow_05_macos_x64_<版本>.dmg` | Apple 芯片 / Intel |
-            | `Meow_05_macos_<arch>_<id>_<版本>.zip` | macOS 插件（按架构） |
+            | `MeowTV_05_macos_arm64_<版本>.dmg` / `MeowTV_05_macos_x64_<版本>.dmg` | Apple 芯片 / Intel |
+            | `MeowTV_05_macos_<arch>_<id>_<版本>.zip` | macOS 插件（按架构） |
 
             ### 清单与校验
             | 文件 | 说明 |

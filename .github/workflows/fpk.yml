@@ -37,8 +37,8 @@
 # 产物
 # ═══════════════════════════════════════════════════════════════════════
 #
-#   Meow_01_fnos_x86_<version>.fpk   platform=x86  （meowd: x86_64 musl static-pie）
-#   Meow_01_fnos_arm_<version>.fpk   platform=arm  （meowd: aarch64 musl static）
+#   MeowTV_01_fnos_x86_<version>.fpk   platform=x86  （meowd: x86_64 musl static-pie）
+#   MeowTV_01_fnos_arm_<version>.fpk   platform=arm  （meowd: aarch64 musl static）
 #
 # 命名里带架构：官方 manifest 的 `all` 只允许「包内不含架构相关二进制」，
 # 我们的 bin/meowd 是 ELF，必须按架构分包（见 docs 的 manifest 原文）。
@@ -187,7 +187,7 @@ jobs:
           TAG="${GITHUB_REF#refs/tags/}"
           VER="${{ steps.v.outputs.version }}"
           if [ "fpk-v$VER" != "$TAG" ]; then
-            echo "::error::tag=$TAG 与版本号 fpk-v$VER 不一致（产物会叫 Meow_01_fnos_*_${VER}.fpk）"
+            echo "::error::tag=$TAG 与版本号 fpk-v$VER 不一致（产物会叫 MeowTV_01_fnos_*_${VER}.fpk）"
             exit 1
           fi
           echo "OK: $TAG"
@@ -403,9 +403,9 @@ jobs:
           export CARGO_TARGET_CACHE="$HOME/.cache/meow/cargo-target-${{ matrix.platform }}"
           bash client/apps/fnos/build-fpk.sh
 
-      - name: 统一 fpk 产物名（Meow_01_fnos_*）
+      - name: 统一 fpk 产物名（MeowTV_01_fnos_*）
         # build-fpk.sh 内部仍输出 meow_<ver>_<platform>.fpk（本地/历史兼容），
-        # CI 侧统一改成 Meow_01_fnos_<platform>_<ver>.fpk 再进 artifact/Release。
+        # CI 侧统一改成 MeowTV_01_fnos_<platform>_<ver>.fpk 再进 artifact/Release。
         shell: bash
         env:
           OUT: ${{ runner.temp }}/out-${{ matrix.platform }}
@@ -414,7 +414,7 @@ jobs:
         run: |
           set -euo pipefail
           SRC="$OUT/meow_${VERSION}_${PLATFORM}.fpk"
-          DST="$OUT/Meow_01_fnos_${PLATFORM}_${VERSION}.fpk"
+          DST="$OUT/MeowTV_01_fnos_${PLATFORM}_${VERSION}.fpk"
           [ -f "$SRC" ] || { echo "::error::构建产物缺失：$SRC"; ls -la "$OUT"; exit 1; }
           mv "$SRC" "$DST"
           if [ -f "$SRC.sha256" ]; then mv "$SRC.sha256" "$DST.sha256"; fi
@@ -431,7 +431,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          FPK="$OUT/Meow_01_fnos_${PLATFORM}_${VERSION}.fpk"
+          FPK="$OUT/MeowTV_01_fnos_${PLATFORM}_${VERSION}.fpk"
           test -f "$FPK"
           U="$OUT/verify"
           rm -rf "$U"; mkdir -p "$U/app"
@@ -535,7 +535,7 @@ jobs:
         run: |
           set -euo pipefail
           for arch in x86 arm; do
-            FPK="$ART/$arch/Meow_01_fnos_${arch}_${VER}.fpk"
+            FPK="$ART/$arch/MeowTV_01_fnos_${arch}_${VER}.fpk"
             SHAF="$FPK.sha256"
             [ -s "$FPK" ] || { echo "::error::缺少 $FPK"; exit 1; }
             [ -s "$SHAF" ] || { echo "::error::缺少 $SHAF"; exit 1; }
@@ -649,7 +649,7 @@ jobs:
           [ -n "$ASSETS" ] || fail "读不到 Release $TAG 的资产列表"
           for arch in x86 arm; do
             # 新名（1.3.9+）优先，旧名（<=1.3.8）兜底
-            N="$(printf '%s\n' "$ASSETS" | grep -E "^Meow_01_fnos_${arch}_[0-9]+\.[0-9]+\.[0-9]+\.fpk$" | head -1 || true)"
+            N="$(printf '%s\n' "$ASSETS" | grep -E "^MeowTV_01_fnos_${arch}_[0-9]+\.[0-9]+\.[0-9]+\.fpk$" | head -1 || true)"
             [ -n "$N" ] || N="$(printf '%s\n' "$ASSETS" | grep -E "^meow_[0-9]+\.[0-9]+\.[0-9]+_${arch}\.fpk$" | head -1 || true)"
             [ -n "$N" ] || fail "Release $TAG 里没有 $arch 的 fpk（新名/旧名都没找到）"
             echo "${arch}_name=$N" >> "$GITHUB_OUTPUT"

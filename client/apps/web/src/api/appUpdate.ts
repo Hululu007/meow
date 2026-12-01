@@ -1330,7 +1330,7 @@ export async function checkIosAppUpdate(sourceUrl = IOS_UPDATE_SOURCE): Promise<
     // 下载保存名从 downloadURL 取（兼容旧源 Meow-unsigned-* 与新源 03-ios-*）
     fileName: (() => {
       const n = String(latest.downloadURL || '').split('?')[0].split('/').filter(Boolean).pop() || ''
-      return /\.[A-Za-z0-9]{2,8}$/.test(n) ? n : `Meow_03_ios_${latest.version}.ipa`
+      return /\.[A-Za-z0-9]{2,8}$/.test(n) ? n : `MeowTV_03_ios_${latest.version}.ipa`
     })(),
   }
 }
@@ -1431,7 +1431,7 @@ export function fileNameFor(update: AppUpdate): string {
   } catch {
     /* 落到默认名 */
   }
-  return update.packageId === APP_TV_ID ? 'Meow_02_tv.apk' : 'Meow_04_win_setup.exe'
+  return update.packageId === APP_TV_ID ? 'MeowTV_02_tv.apk' : 'MeowTV_04_win_setup.exe'
 }
 
 /** 读一次下载进度（不轮询，由调用方定时调） */

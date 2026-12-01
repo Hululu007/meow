@@ -10,8 +10,8 @@ Windows 桌面应用，Tauri 2 外壳 + 内嵌 Vue 前端 + 按需下载的 side
 
 | 文件 | 说明 |
 |---|---|
-| `Meow_04_win_setup_<版本>.exe` | NSIS 安装版，带开始菜单与卸载项 |
-| `Meow_04_win_bare_<版本>.exe` | 免安装版，单个 exe 直接运行 |
+| `MeowTV_04_win_setup_<版本>.exe` | NSIS 安装版，带开始菜单与卸载项 |
+| `MeowTV_04_win_bare_<版本>.exe` | 免安装版，单个 exe 直接运行 |
 
 要求 Windows 10 1809 及以上。安装包约 6 MB，**不含后端**。
 

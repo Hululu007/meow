@@ -12,12 +12,12 @@ iOS 有独立客户端（未签名 IPA，自签安装），见 [iPhone / iPad](/
 
 ## 装好它
 
-从 [Releases](https://github.com/upchr/meow/releases) 下载 `Meow_02_tv_<版本>.apk`，任选一种装法：
+从 [Releases](https://github.com/upchr/meow/releases) 下载 `MeowTV_02_tv_<版本>.apk`，任选一种装法：
 
 | 方式 | 步骤 |
 |---|---|
 | U 盘 | 拷到 U 盘，用电视的文件管理器安装 |
-| adb | `adb install -r Meow_02_tv_<版本>.apk` |
+| adb | `adb install -r MeowTV_02_tv_<版本>.apk` |
 | 手机 / 平板 | 直接安装同一个 APK（文件管理器点开，或 `adb install`） |
 
 最低 Android 8.0（API 26），投影仪常见的 Android 9 / armeabi-v7a 能装
