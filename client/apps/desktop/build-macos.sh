@@ -55,7 +55,7 @@ else
     fi
 fi
 
-echo "[3/4] tauri build（$TARGET, dmg=$DMG_MODE）"
+echo "[3/4] tauri build (target=$TARGET, dmg=$DMG_MODE)"
 if [ "$DMG_MODE" = "hdiutil" ]; then
     BUNDLES="app"
 else
