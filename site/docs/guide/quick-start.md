@@ -7,17 +7,18 @@
 | 你的情况 | 走这条 | 预计耗时 |
 |---|---|---|
 | 有 NAS / 服务器 / 常开的电脑 | [Docker 四容器](#一、docker-最省事) | 5 分钟 |
-| 只有 Windows 电脑 | [PC 桌面端](#二、pc-桌面端) | 3 分钟 |
-| 只有 Mac（含 Apple Silicon） | [Docker 四容器](#一、docker-最省事) | 5 分钟 |
-| 想在电视或安卓手机上装客户端 | [TV 客户端](#三、tv-客户端) | 5 分钟 |
+| 只有 Windows 电脑 | [Windows 桌面端](#二、windows-桌面端) | 3 分钟 |
+| 只有 Mac（含 Apple Silicon / Intel） | [macOS 桌面端](#三、macos-桌面端) | 3 分钟 |
+| 想在电视或安卓手机上装客户端 | [TV 客户端](#四、tv-客户端) | 5 分钟 |
 | 用 iPhone / iPad | [iOS 客户端（IPA 自签）](/guide/ios) | 5 分钟 |
-| 用飞牛 fnOS | [fnOS 套件](#四、飞牛-fnos) | 3 分钟 |
+| 用飞牛 fnOS | [fnOS 套件](#五、飞牛-fnos) | 3 分钟 |
 
 已经有一台在跑后端（比如 NAS 上那套）：浏览器直接开它的 `30010`；PC / TV 装客户端后在「连接 → 后端地址」填它，要点见 [局域网访问与令牌](/guide/web-docker#局域网访问与令牌)。
 
-::: tip Mac 仍走浏览器，iPhone / iPad 已有客户端
-Mac 没有桌面应用（`.dmg`），用 Docker + 浏览器；iPhone / iPad 有未签名 IPA，自签即装，
-步骤见 [iPhone / iPad](/guide/ios)。两者功能与 Windows 桌面端一致（同一份前端、同一套源包）。
+::: tip Mac 也有桌面端了
+macOS 现在有 `.dmg`（Apple 芯片 / Intel 两份，未签名，右键打开）；功能与 Windows 桌面端一致
+（同一份前端、同一套源包、同一套按架构分发的插件）。iPhone / iPad 仍是未签名 IPA，
+步骤见 [iPhone / iPad](/guide/ios)。
 :::
 
 ## 一、Docker（最省事）
@@ -53,7 +54,7 @@ docker compose up -d
 
 完整参数、反代、多架构与排障见 [Web / Docker](/guide/web-docker)。
 
-## 二、PC 桌面端
+## 二、Windows 桌面端
 
 1. 从 [Releases](https://github.com/upchr/meow/releases) 下载 `meow-setup-<版本>.exe`（安装版）
    或 `meow-bare-<版本>.exe`（免安装）。
@@ -67,7 +68,20 @@ docker compose up -d
 插件源留空即用内置官方源；自建或换镜像才需要填地址。
 详细步骤与插件升级、回滚见 [PC 桌面端](/guide/pc)。
 
-## 三、TV 客户端
+## 三、macOS 桌面端
+
+1. 从 [Releases](https://github.com/upchr/meow/releases) 按芯片选：
+   Apple 芯片（M1/M2/M3/M4）下 `Meow-<版本>-macos-arm64.dmg`，Intel 下 `Meow-<版本>-macos-x64.dmg`。
+2. 打开 dmg，把「猫窝」拖进 Applications。**未签名**，首次请右键 →「打开」；
+   若提示「已损坏」，执行 `xattr -dr com.apple.quarantine /Applications/猫窝.app` 后再开。
+3. 首次打开显示「后端未连接」是设计（纯壳）。进入 设置 →「本机插件」→ 插件源留空，
+   列表里只显示**本机架构**可装的插件（影视后端 / drpy / Node 等），点「下载」。
+4. 装完自动启动，首页恢复。
+
+> 1.3.8 的 mac 壳尚未按架构读插件清单（插件区会为空）；
+> 从 **1.3.9** 起设置页可直接下载本架构插件。旧版请从 Release 手动导入 `*-darwin-<arch>.zip`。
+
+## 四、TV 客户端
 
 1. 下载 `meow-TV-<版本>.apk`，用 U 盘或 `adb install` 装到电视 / 盒子 / 安卓手机（同一个 APK，手机触屏可用）。
 2. 打开应用，进入 设置 →「本机执行」→「配置地址」。
@@ -76,7 +90,7 @@ docker compose up -d
 
 遥控器操作（电视）、触屏操作（手机）、扫码把后端地址推给电视见 [TV / 投影仪 / 手机](/guide/tv)。
 
-## 四、飞牛 fnOS
+## 五、飞牛 fnOS
 
 1. 从 Releases 下载 `meow_<版本>_x86.fpk` / `_arm.fpk`，应用中心 → 手动安装上传；或通过 FnDepot 第三方商店安装（两条路见 [飞牛 fnOS](/guide/fnos)）。
 2. 装完从应用中心入口打开。

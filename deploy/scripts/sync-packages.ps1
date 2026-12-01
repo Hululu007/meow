@@ -470,8 +470,12 @@ function Find-Asset([string]$pattern) {
 if ($scope -contains 'meow-pc') {
     # NSIS 安装包：meow-setup-0.9.30.exe（CI 产物名，ASCII）
     # 也兼容中文名（早期本地构建是 `猫窝_0.9.30_x64-setup.exe`）
-    $a = Find-Asset '*setup*.exe'
-    if (-not $a) { $a = Find-Asset '*.exe' | Where-Object { $_.name -notlike '*bare*' } }
+    # ★ 优先版本化原名：publish 会额外生成 `04-win-setup.exe` 固定别名，
+    #   用宽匹配 '*setup*' 会同时命中两者（体积相同、排序不稳定），
+    #   清单 url 可能指到固定名。固定名指「最新」，旧版本清单会被带偏。
+    $a = Find-Asset 'meow-setup-*.exe'
+    if (-not $a) { $a = Find-Asset '*-setup*.exe' | Where-Object { $_.name -notmatch '^\d\d-' } }
+    if (-not $a) { $a = Find-Asset '*.exe' | Where-Object { $_.name -notlike '*bare*' -and $_.name -notmatch '^\d\d-' } }
     if ($a) {
         $packages['meow-pc'] = New-Entry $a $appVersion @('windows-x64') '猫窝 Windows'
         Write-Host "  meow-pc  <- $($a.name)  $([math]::Round($a.size/1MB,2))MB" -ForegroundColor Green

@@ -361,8 +361,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/build-plugins
 | TV | `猫窝-TV-0.9.17.apk` | `meow-TV-0.9.17.apk` |
 | PC 安装包 | `猫窝_0.9.17_x64-setup.exe` | `meow-setup-0.9.17.exe` |
 | PC 裸 exe | `猫窝-裸exe-0.9.17.exe` | `meow-bare-0.9.17.exe` |
+| macOS dmg | —（CI / VM 专属） | `Meow-<版本>-macos-arm64.dmg` / `-macos-x64.dmg` |
 | iOS（未签名） | —（CI 专属） | `Meow-unsigned-<版本>.ipa` |
-| 插件 | `apiserver-0.9.17.zip` 等 | 同左 |
+| 插件 | `apiserver-0.9.17.zip` 等 | 同左；mac 版为 `<id>-<版本>-darwin-<arch>.zip` |
+
+**Release 资产排序别名（2026-12-01）**：GitHub 资产列表按文件名排序，没有排序字段。
+publish 会给推荐下载再复制一份数字前缀别名，顺序固定：
+
+```
+01-fnos-*  →  02-tv-*  →  03-ios.ipa  →  04-win-*  →  05-macos-*
+```
+
+版本化原名**保留**（清单 url / FnDepot / AltStore / 侧载教程仍用原名），
+别名只是展示层副本；继承逻辑会先剥掉数字前缀再判断，不会重复继承。
 
 **为什么不一样**：GitHub 把非 ASCII 附件名转义成 `-`/`_`（实测显示成
 `-_0.9.17_x64-setup.exe`，用户认不出），所以 CI 侧统一 ASCII；

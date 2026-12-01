@@ -476,47 +476,6 @@ jobs:
             cp "$f" upload/Meow-unsigned.ipa
             break
           done
-          # 固定名副本（2026-12-01）：GitHub Release 的资产列表按**文件名**
-          # 不区分大小写排序，没有排序字段。要让「用户先看到哪个」可控，只能
-          # 用数字前缀把推荐下载顶到最前，顺序固定为：
-          #   01 fnOS → 02 TV → 03 iOS → 04 Windows → 05 macOS
-          # 版本化原名保留（清单 url / 归档 / 外部引用继续可用），排在后面。
-          # Windows 安装包（避开 bare）
-          f=$(ls upload/meow-setup-*.exe 2>/dev/null | head -1 || true)
-          [ -n "$f" ] && cp "$f" upload/04-win-setup.exe
-          # TV 壳（避开 tv-node / tv-python）
-          f=$(ls upload/meow-TV-*.apk 2>/dev/null | head -1 || true)
-          [ -n "$f" ] && cp "$f" upload/02-tv.apk
-          # iOS（保留 Meow-unsigned.ipa 兼容侧载教程）
-          f=$(ls upload/Meow-unsigned-*.ipa 2>/dev/null | grep -v 'nojvm' | head -1 || true)
-          [ -n "$f" ] && cp "$f" upload/03-ios.ipa
-          # fnOS 套件
-          for a in x86 arm; do
-            f=$(ls upload/meow_*_$a.fpk 2>/dev/null | head -1 || true)
-            [ -n "$f" ] && cp "$f" "upload/01-fnos-$a.fpk"
-          done
-          # macOS dmg
-          for a in arm64 x64; do
-            f=$(ls upload/Meow-*-macos-$a.dmg 2>/dev/null | head -1 || true)
-            [ -n "$f" ] || continue
-            cp "$f" "upload/05-macos-$a.dmg"
-          done
-          # 插件也归入各自平台的数字区（原名保留，清单 url 不受影响）：
-          #   02-tv-*（TV 运行时模块） / 04-win-*（Windows 插件） / 05-macos-*（mac 插件）
-          for f in upload/apiserver-*.zip upload/drpy-*.zip upload/danmu-api-*.zip \
-                   upload/node-*.zip upload/ffmpeg-*.zip upload/pyrt-*.zip; do
-            [ -e "$f" ] || continue
-            b=$(basename "$f")
-            case "$b" in
-              *-darwin-*) cp "$f" "upload/05-macos-$b" ;;
-              *)          cp "$f" "upload/04-win-$b" ;;
-            esac
-          done
-          for f in upload/tv-node-*.apk upload/tv-python-*.apk; do
-            [ -e "$f" ] || continue
-            cp "$f" "upload/02-$(basename "$f")"
-          done
-          ls -la upload
           # 公开壳发布守卫：绝不允许源包混进 Release
           # （.ipa 里也不该有：iOS 载荷只有 host.jar + danmu-api 运行时，仍在 IP 外）
           if find upload -type f \( -name 'spider*.jar' -o -name 'config.sites.json' -o -name 'node-payload-danmu.zip' \) | grep -q .; then
@@ -584,6 +543,54 @@ jobs:
             echo "继承 $name"
             gh release download "$PREV" -p "$name" -D upload/ --clobber
           done < <(gh release view "$PREV" --json assets -q '.assets[].name')
+          ls -la upload
+
+      - name: 生成数字前缀别名（资产排序）
+        # ★ 必须在「继承上一版资产」之后：继承来的插件原名要一起生成别名，
+        #   否则 04-win-* / 05-macos-* 会漏掉本次没重建的插件。
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 固定名副本（2026-12-01）：GitHub Release 的资产列表按**文件名**
+          # 不区分大小写排序，没有排序字段。要让「用户先看到哪个」可控，只能
+          # 用数字前缀把推荐下载顶到最前，顺序固定为：
+          #   01 fnOS → 02 TV → 03 iOS → 04 Windows → 05 macOS
+          # 版本化原名保留（清单 url / 归档 / 外部引用继续可用），排在后面。
+          # Windows 安装包（避开 bare）
+          f=$(ls upload/meow-setup-*.exe 2>/dev/null | head -1 || true)
+          [ -n "$f" ] && cp "$f" upload/04-win-setup.exe
+          # TV 壳（避开 tv-node / tv-python）
+          f=$(ls upload/meow-TV-*.apk 2>/dev/null | head -1 || true)
+          [ -n "$f" ] && cp "$f" upload/02-tv.apk
+          # iOS（保留 Meow-unsigned.ipa 兼容侧载教程）
+          f=$(ls upload/Meow-unsigned-*.ipa 2>/dev/null | grep -v 'nojvm' | head -1 || true)
+          [ -n "$f" ] && cp "$f" upload/03-ios.ipa
+          # fnOS 套件
+          for a in x86 arm; do
+            f=$(ls upload/meow_*_$a.fpk 2>/dev/null | head -1 || true)
+            [ -n "$f" ] && cp "$f" "upload/01-fnos-$a.fpk"
+          done
+          # macOS dmg
+          for a in arm64 x64; do
+            f=$(ls upload/Meow-*-macos-$a.dmg 2>/dev/null | head -1 || true)
+            [ -n "$f" ] || continue
+            cp "$f" "upload/05-macos-$a.dmg"
+          done
+          # 插件也归入各自平台的数字区（原名保留，清单 url 不受影响）：
+          #   02-tv-*（TV 运行时模块） / 04-win-*（Windows 插件） / 05-macos-*（mac 插件）
+          for f in upload/apiserver-*.zip upload/drpy-*.zip upload/danmu-api-*.zip \
+                   upload/node-*.zip upload/ffmpeg-*.zip upload/pyrt-*.zip; do
+            [ -e "$f" ] || continue
+            b=$(basename "$f")
+            case "$b" in
+              *-darwin-*) cp "$f" "upload/05-macos-$b" ;;
+              *)          cp "$f" "upload/04-win-$b" ;;
+            esac
+          done
+          for f in upload/tv-node-*.apk upload/tv-python-*.apk; do
+            [ -e "$f" ] || continue
+            cp "$f" "upload/02-$(basename "$f")"
+          done
           ls -la upload
 
       - name: 生成 SHA256
