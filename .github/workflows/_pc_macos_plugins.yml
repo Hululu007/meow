@@ -90,21 +90,19 @@ jobs:
           cd research/upstream/danmu_api
           npm install --omit=dev
 
-      - name: 准备 node（按架构）
+      - name: 准备 node（按架构，官方 tarball）
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.asset }}" = "x64" ]; then
-            V=$(node -v); V=${V#v}
-            curl -L --fail --retry 3 -o /tmp/node.tar.gz "https://nodejs.org/dist/v$V/node-v$V-darwin-x64.tar.gz"
-            mkdir -p /tmp/node-x64 && tar xzf /tmp/node.tar.gz -C /tmp/node-x64 --strip-components=1
-            echo "NODE_BIN=/tmp/node-x64/bin/node" >> "$GITHUB_ENV"
-          else
-            # ★ 用 process.execPath 解析出真实二进制：runner 的 `node` 可能是
-            #   包管理器/工具链放的 shim（实测踩过：拷进包里的只有 67KB，
-            #   执行失败，版本号变成 0）。
-            echo "NODE_BIN=$(node -p 'process.execPath')" >> "$GITHUB_ENV"
-          fi
+          V=$(node -v); V=${V#v}
+          if [ "${{ matrix.asset }}" = "x64" ]; then NA=x64; else NA=arm64; fi
+          # ★ 两腿都从 nodejs.org 下官方包，不用 runner 自带的 node：
+          #   macOS runner 的 `node` 是 Homebrew 的 67KB launcher（真正 V8 在
+          #   libnode dylib 里），复制进插件目录后到了用户机就跑不起来
+          #   （2026-12-01 实测：node-0-darwin-arm64.zip / 67KB）。
+          curl -L --fail --retry 3 -o /tmp/node.tar.gz "https://nodejs.org/dist/v$V/node-v$V-darwin-$NA.tar.gz"
+          mkdir -p /tmp/node-$NA && tar xzf /tmp/node.tar.gz -C /tmp/node-$NA --strip-components=1
+          echo "NODE_BIN=/tmp/node-$NA/bin/node" >> "$GITHUB_ENV"
 
       # ★ 指纹只取真正影响插件的输入。改壳（client/、site/）不该让插件缓存失效。
       - name: 计算插件输入指纹
