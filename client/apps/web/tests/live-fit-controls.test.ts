@@ -31,8 +31,9 @@ const prefs = read('client', 'apps', 'web', 'src', 'stores', 'prefs.ts')
 const danmaku = read('client', 'apps', 'web', 'src', 'components', 'player', 'danmaku.ts')
 
 describe('直播页：底栏显隐与「分类-台」联动', () => {
-  it('大屏 TV 不渲染底栏', () => {
-    expect(live).toContain('v-if="!showGuide && !isBigScreenLandscape()"')
+  it('TV 壳横屏不渲染底栏（身份 + 方向，不再用 isBigScreenLandscape）', () => {
+    expect(live).toContain('v-if="!showGuide && !tvLandscape"')
+    expect(live).toContain('const tvLandscape = computed(() => isTvEnv() && landscape.value)')
     expect(live).toContain("from '@/compat/deviceForm'")
   })
 
@@ -40,8 +41,8 @@ describe('直播页：底栏显隐与「分类-台」联动', () => {
     const at = live.indexOf('function onStageClick()')
     expect(at).toBeGreaterThan(-1)
     const body = live.slice(at, at + 1400)
-    // 大屏 TV 没有底栏可切，直接不处理
-    expect(body).toContain('if (isBigScreenLandscape()) return')
+    // TV 横屏没有底栏可切，直接不处理
+    expect(body).toContain('if (tvLandscape.value) return')
     expect(body).toContain('hideCtrl()')
     expect(body).toContain('wake()')
     // 关键：不再 togglePlay（直播点一下就停 = 2026-11-28 用户报过的坑）
@@ -72,13 +73,19 @@ describe('直播页：音量 HUD 位置 + 返回按钮与控制栏同步', () =>
     expect(body).not.toContain('left-1/2 top-1/2 -translate-x-1/2')
   })
 
-  it('左上角返回与控制栏（底栏）同步显隐', () => {
-    const at = live.indexOf('const showExitFsButton = computed(')
+  it('左上角返回与控制栏同步显隐，点击是离开直播页', () => {
+    const at = live.indexOf('const showLiveBackBtn = computed(')
     expect(at).toBeGreaterThan(-1)
     const body = live.slice(at, at + 700)
-    // 用户口径：唤出底栏就带出返回，收起一起收走（原来是 !showCtrl，反着来）
+    // 判据复用点播：TV 壳 + 大屏横屏 + 没见过指针 → 不给（遥控器有 BACK）
+    expect(body).toContain('showPlayerBackButton(isTvEnv(), pointerSeen.value, isBigScreenLandscape())')
+    // 用户口径：唤出底栏就带出返回，收起一起收走
     expect(body).toContain('showCtrl.value &&')
-    expect(body).not.toContain('!showCtrl.value')
+    // 点击必须是离开直播页，不是「退出全屏」（2026-12-01 用户报返回无效）
+    const t = live.indexOf('v-if="showLiveBackBtn"')
+    expect(t).toBeGreaterThan(-1)
+    expect(live.slice(t, t + 900)).toContain('@click.stop="leaveLive"')
+    expect(live).not.toContain('showExitFsButton')
   })
 })
 

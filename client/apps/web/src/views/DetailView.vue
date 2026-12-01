@@ -464,13 +464,6 @@ const searchTitle = computed(() =>
  * 只有"详情都拿不到"（整页空白）那条路径才用 replace。
  */
 /**
- * 快捷集数条（2026-11-30，对齐大厂详情页的横向集数条）。
- *
- * <p>剧集区是网格（8 列 / 手机 4 列），24~40 集时还行，但用户最常做的是
- * 「接着上次那集点下一集」——网格里要自己找。这里在剧集标题下给一条横滑的
- * 最近 12 集，当前集高亮；完整网格仍在下面，两个入口并存。
- */
-/**
  * 豆瓣演职员头卡（2026-11-30）。
  *
  * <p>CatVod 契约的 `vod_actor` 只有名字串，没有头像 —— 只有豆瓣上游
@@ -501,22 +494,6 @@ async function loadCredits() {
     /* 拉不到就保持文本形态，不影响详情页 */
   }
 }
-
-const quickEps = computed(() => {
-  const eps = lines.value[activeLine.value]?.episodes || []
-  if (!eps.length) return []
-  const lw = lastWatched.value
-  const at = lw ? eps.findIndex((e) => e.name === lw.ep.name || e.url === lw.ep.url) : -1
-  const center = at >= 0 ? at : 0
-  const span = Math.min(12, eps.length)
-  const start = Math.max(0, Math.min(center - 5, eps.length - span))
-  return eps.slice(start, start + span).map((e, i) => ({
-    ep: e,
-    idx: start + i,
-    current: start + i === at,
-  }))
-})
-
 function searchOtherSources() {
   const t = searchTitle.value
   if (!t) return
@@ -708,6 +685,47 @@ const epSlice = computed(() => {
   const all = lines.value[activeLine.value]?.episodes || []
   return all.slice(epRange.value.start, epRange.value.end)
 })
+
+/**
+ * 集名长度 → 网格列宽（所有端共用，2026-12-01 用户口径）。
+ *
+ * <p>要求：「长内容集数怎么显示合适，所有端都要处理，尤其横屏端」。
+ * 设计成**按最长那条集名自适应列宽**，而不是给一个固定值：
+ *   · 先按 em 估算最长集名（CJK≈1em、ASCII≈0.55em）；
+ *   · 列宽 = 最长名 px + padding + 余量，夹在 [64, 360]（22.5rem）；
+ *   · 用 `minmax(min(100%, Npx), 1fr)`：竖屏再长也只占满一行，不会横向溢出；
+ *     横屏（TV/PC）按宽度自动排 2~6 列，长名也有足够格子完整显示。
+ *   · 超过 22.5rem 的极端集名（简介式命名）仍可在格子里横滚，聚焦自动居中。
+ * 短名（≤4.5em，如「第01集」）不走这套，保持原来的密集网格（3/4/6/8 列）。
+ * 阈值取 4.5 而不是 8：横屏 8 列时单格只有 ~60px，「第107集」/「01 [1080P]」
+ * 这种 5em 左右的名字在密集网格里仍会被挤到横滚（2026-12-01 实测）。
+ */
+const epLabelMetrics = computed(() => {
+  let maxEm = 0
+  for (const e of epSlice.value) {
+    const s = String(e.name || '')
+    let em = 0
+    for (const ch of s) em += ch.charCodeAt(0) > 0x2e80 ? 1 : 0.55
+    if (em > maxEm) maxEm = em
+  }
+  // 13px 字号；+24 = 左右 padding（16）与两字余量
+  const px = Math.min(360, Math.max(64, Math.round(maxEm * 13) + 24))
+  return { long: maxEm > 4.5, px }
+})
+const epLongNames = computed(() => epLabelMetrics.value.long)
+const epGridStyle = computed(() =>
+  epLongNames.value
+    ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${epLabelMetrics.value.px}px), 1fr))` }
+    : undefined,
+)
+
+/** 聚焦长集名时把文字横滚到中间（TV 上首尾都能看到） */
+function revealEpLabel(ev: FocusEvent) {
+  const btn = ev.currentTarget as HTMLElement | null
+  const label = btn?.querySelector<HTMLElement>('.ep-label')
+  if (!label) return
+  label.scrollLeft = Math.max(0, (label.scrollWidth - label.clientWidth) / 2)
+}
 
 /** 换线路后回到第一段（否则会停在"第 3 段"但新线路只有 20 集，列表空着） */
 function selectLine(i: number) {
@@ -1132,29 +1150,6 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <!--
-            快捷集数条（2026-11-30）：横滑 + 当前集高亮。
-            标题行保留（缓存整季/分段），这条只负责"接着上一集往下点"。
-          -->
-          <div
-            v-if="quickEps.length > 1"
-            class="no-scrollbar -mx-1 mt-3 flex gap-1.5 overflow-x-auto px-1 pb-1 [mask-image:linear-gradient(to_right,#000_92%,transparent)]"
-          >
-            <button
-              v-for="q in quickEps"
-              :key="q.ep.name + q.ep.url"
-              class="shrink-0 rounded-full px-3 py-1.5 text-xs transition max-sm:py-2"
-              :class="
-                q.current
-                  ? 'bg-accent font-medium text-on-accent'
-                  : 'bg-card text-ink-2 hover:bg-card-hover hover:text-ink'
-              "
-              :title="q.ep.name"
-              @click="play(q.ep)"
-            >
-              {{ q.ep.name }}
-            </button>
-          </div>
           <!-- 成功了要给"去哪看"的出口：缓存是后台任务，光说"已加入"用户不知道下一步 -->
           <div
             v-if="cacheMsg"
@@ -1199,15 +1194,21 @@ onBeforeUnmount(() => {
               可滚祖先，焦点移到视口外的集数时自然跟着滚。
           -->
           <div ref="epScrollEl" class="mt-3 -mx-2 max-h-[52vh] overflow-y-auto px-2 pb-2 pt-1">
-            <div class="grid grid-cols-3 gap-2 max-sm:grid-cols-4 max-sm:gap-1.5 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-6 xl:grid-cols-8">
+            <div
+              class="grid gap-2 max-sm:gap-1.5"
+              :class="epLongNames ? '' : 'grid-cols-3 max-sm:grid-cols-4 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-6 xl:grid-cols-8'"
+              :style="epGridStyle"
+            >
               <button
                 v-for="(ep, epIdx) in epSlice"
                 :key="ep.name + ep.url"
-                class="relative truncate rounded-md bg-card px-2 py-2 text-center text-[13px] text-ink-2 transition hover:bg-accent/20 hover:text-accent max-sm:px-1 max-sm:py-2 max-sm:text-[12px]"
+                class="relative rounded-md bg-card px-2 py-2 text-center text-[13px] text-ink-2 transition hover:bg-accent/20 hover:text-accent max-sm:px-1 max-sm:py-2 max-sm:text-[12px]"
                 :title="isNewEp(epRange.start + epIdx) ? `${ep.name} · 自上次看新增` : ep.name"
                 @click="play(ep)"
+                @focus="revealEpLabel"
               >
-                {{ ep.name }}
+                <!-- 长集名不截断：格子按最宽自适应；仍放不下时可横滚，聚焦自动居中 -->
+                <span class="ep-label no-scrollbar block overflow-x-auto whitespace-nowrap">{{ ep.name }}</span>
                 <!-- 新集数红点：格子小（一行 8 个），点比角标省地方 -->
                 <span
                   v-if="isNewEp(epRange.start + epIdx)"

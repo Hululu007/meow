@@ -1369,10 +1369,16 @@ onBeforeUnmount(() => {
             用户正在读的那行会跳走。
           ★ 首项标 data-tv-first：打开后焦点直接落在列表里，遥控器方向键可达。
         -->
+        <!--
+          ★ 列表必须自己限高 + 可滚：命令有十几条，TV 横屏面板只有 ~74vh，
+            对话一多消息区不变、候选列表却按内容撑高，顶部几条被面板
+            overflow-hidden 裁掉，遥控器还能把焦点移到看不见的项上
+            （2026-12-01 用户报「无法完整显示候选列表」）。
+        -->
         <div
           v-if="cmdOpen"
           ref="cmdListEl"
-          class="ai-cmd-list absolute inset-x-0 bottom-full mb-1 overflow-hidden rounded-lg border border-line bg-elevated shadow-xl"
+          class="ai-cmd-list absolute inset-x-0 bottom-full mb-1 max-h-[min(52vh,24rem)] overflow-y-auto overscroll-contain rounded-lg border border-line bg-elevated shadow-xl"
           role="listbox"
           aria-label="可用命令"
         >

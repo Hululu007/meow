@@ -30,7 +30,7 @@ let firstPlayDone = false
 </script>
 
 <script setup lang="ts">
-import { isBigScreenLandscape } from '@/compat/deviceForm'
+import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
 /**
  * 直播页。
  *
@@ -175,6 +175,24 @@ const landscape = ref(
 function syncLandscape() {
   landscape.value = window.innerWidth > window.innerHeight
 }
+/**
+ * TV 壳 + 横屏 = 遥控器电视/投影仪：**不渲染底栏**（2026-12-01 用户口径）。
+ *
+ * <p>原来用 `isBigScreenLandscape()`：它把「短边 ≥480 + 无指针」也算进去，
+ * 而 MuMu TV 的 CSS 视口只有 1138×640（短边 640 够，但有的投影仪短边 <480，
+ * 且 `any-pointer: fine` 在这类 WebView 上不可信）→ 判据为假 → 底栏照样渲染，
+ * 关闭「分类-台」后 wake() 一唤就冒出来。用户要的是**身份 + 方向**：
+ * TV 壳横屏就藏，PC/Web 横屏不受影响。
+ */
+const tvLandscape = computed(() => isTvEnv() && landscape.value)
+/**
+ * 真的产生过指针输入（鼠标/触摸/触控笔）。
+ * 与点播播放器同一个用途：TV 壳接了鼠标时要给页内返回键（R6 红线）。
+ */
+const pointerSeen = ref(false)
+function notePointer() {
+  pointerSeen.value = true
+}
 /** 触屏设备判定（与点播播放器 VideoPlayer 同款） */
 const isTouch = ref(
   typeof window !== 'undefined' &&
@@ -293,52 +311,26 @@ function dismissPortraitHint() {
 /** 旋转 / 窗口变化：底栏形态跟随，竖屏提示也重算 */
 function onWindowResize() {
   syncLandscape()
-  syncCompactViewport()
   checkOrientation()
 }
 
 /**
- * 紧凑视口判定（与点播播放器 VideoPlayer 同款）。
+ * 顶栏左上角「返回」（2026-12-01 用户口径：对齐点播播放器的位置与行为）。
  *
- * 电视的 CSS 视口至少 540 高（960×540），手机横过来也只有 360 左右 —— 用
- * **最小边 < 480** 就能把"真电视"和"手机（含 TV 壳跑在手机上）"分开。
+ * <p>旧实现是「退出全屏」按钮（`toggleFullscreen`）：TV 上根本没进全屏，
+ * 点它反而去请求全屏；位置用 0.75rem 也和点播顶栏的 pl-4/sm:pl-5 不一致。
+ * 现在与点播完全同款：
+ *   · 判据用 `showPlayerBackButton`（TV 壳 + 大屏横屏 + 没见过指针 → 不给，
+ *     遥控器有 BACK，几何选焦会最先命中按钮导致误退）；
+ *   · 点击 = `leaveLive()`（优先 history.back，260ms 没动 replace 首页）；
+ *   · 显隐与控制栏同步，面板打开时让位给面板自己的返回。
  */
-const compactViewport = ref(false)
-function syncCompactViewport() {
-  compactViewport.value = Math.min(window.innerWidth, window.innerHeight) < 480
-}
-
-/**
- * 全屏时左上角的「退出全屏」按钮（手机上唯一的出口）。
- *
- * <p>判据直接复用点播播放器那套（VideoPlayer 的 showBackButton；浮层返回键已按用户要求删除），
- * 用户口径：**大屏 TV 不显示，竖屏设备切换成横屏的正常显示**。
- *
- *   真电视（TV 壳 + 非紧凑视口）→ 不给：遥控器有返回键，而且左上角按钮在
- *     几何选焦里会被最先命中，按 OK 就误触退出（点播那边踩过）。
- *   手机（含 TV 壳跑在紧凑视口上）→ 给：全屏后按横屏形态底栏不渲染，
- *     屏幕上没有第二个出口。
- *
- * ★ 判据里**不能**用 landscape（视口方向）：手机点全屏后会转成横屏，
- *   用方向判会把刚转过来的按钮又藏掉 —— 正是用户说的"竖屏设备切换横屏后
- *   要正常显示"那个场景。所以用 isTouch + compactViewport。
- *
- * ★ 与底栏（控制栏）同步显隐：唤出底栏就带出返回，收起底栏一起收走。
- */
-const showExitFsButton = computed(
+const showLiveBackBtn = computed(
   () =>
-    (fullscreen.value || pseudoFs.value) &&
-    /*
-     * 与控制栏同步显示（2026-11-30 用户口径「显隐逻辑对齐底栏」）。
-     * 原来写的是 `!showCtrl`：点画面唤出控制栏，返回反而消失，用户想退出
-     * 还得再点一次画面把它藏起来 —— 反直觉。控制栏里没有返回按钮
-     * （只有播放/暂停/台名/换台），所以不会叠。
-     */
+    showPlayerBackButton(isTvEnv(), pointerSeen.value, isBigScreenLandscape()) &&
     showCtrl.value &&
     // 面板打开时让位：面板自带返回键，两个圆形箭头在同一位置会叠在一起
-    !showGuide.value &&
-    isTouch.value &&
-    (!isTvEnv() || compactViewport.value),
+    !showGuide.value,
 )
 
 /**
@@ -348,10 +340,12 @@ const showExitFsButton = computed(
  * 面板已挪到右侧，宽屏上按钮在左、面板在右，互不遮挡；只有窄屏（手机竖屏）
  * 面板占 86% 宽时才需要 top-14 给按钮让位。面板关掉后按钮一起收走。
  *
- * <p>真电视仍然不给：遥控器有返回键，而且左上角按钮会被几何选焦最先命中。
+ * <p>电视仍然不给：遥控器有返回键，而且左上角按钮会被几何选焦最先命中。
+ * 判据用 `tvLandscape`（TV 壳 + 横屏），不要用 `isBigScreenLandscape()` ——
+ * 后者在部分投影仪上误判为假，给了遥控器场景一个抢焦点的按钮。
  */
 const showLiveBack = computed(
-  () => !!current.value && showGuide.value && !isBigScreenLandscape(),
+  () => !!current.value && showGuide.value && !tvLandscape.value,
 )
 /** 换台提示（"央视一套 → 央视二套"），必须出现在画面中央 */
 const zapHint = ref('')
@@ -1666,12 +1660,15 @@ function suppressNextClick() {
 }
 
 function onStagePointerDown(e: PointerEvent) {
+  // R6：真的产生过指针输入（电视接了鼠标/触摸）→ 页内返回键要显示
+  notePointer()
   if (!isTouch.value || e.pointerType === 'mouse') return
   pressStart = { x: e.clientX, y: e.clientY }
   swipe.reset(e.clientX)
 }
 
 function onStagePointerMove(e: PointerEvent) {
+  if (e.pointerType === 'mouse' || e.pointerType === 'touch' || e.pointerType === 'pen') notePointer()
   if (!isTouch.value || e.pointerType === 'mouse') return
   const dx = e.clientX - pressStart.x
   const dyRaw = e.clientY - pressStart.y
@@ -2024,14 +2021,14 @@ function onStageClick() {
    *   收回去"。所以竖屏也不再用 togglePlay —— 原来手机全屏后点一下画面
    *   直播就停了，用户莫名其妙。
    *
-   * ★ 大屏 TV 例外：底栏不渲染（见模板 `!isBigScreenLandscape()`），
+   * ★ TV 横屏例外：底栏不渲染（见模板 `!tvLandscape`），
    *   点画面没有可显隐的东西，直接不处理；遥控器走 OK 键呼出「分类-台」。
    *
    * ★ 也不在这里呼出「分类-台」（2026-11-28 口径不变）：那个面板只由
    *   底栏的频道按钮 / 遥控器 OK 打开。
    */
   clickTimer = window.setTimeout(() => {
-    if (isBigScreenLandscape()) return
+    if (tvLandscape.value) return
     if (showCtrl.value) hideCtrl()
     else wake()
   }, 220)
@@ -2685,7 +2682,6 @@ onMounted(() => {
   //   原来只有 wake() 被调用过才计时，冷启动进直播页 showCtrl 一直是 true，
   //   底栏和左上角返回键都常驻在画面上。
   wake()
-  syncCompactViewport()
   bufWatchdogTimer = window.setInterval(checkBufferWatchdog, 2000)
   window.addEventListener('keydown', onKeydown)
   document.addEventListener('fullscreenchange', onFsChange)
@@ -2807,12 +2803,11 @@ onBeforeUnmount(() => {
       空态 / 错误态 / 聚合中的返回入口。
       ★ 没有台在播时屏幕上原本没有任何可点的出口（顶栏被 isLive 隐藏），
         手机没有物理返回键就卡在这一屏。有台在播时不显示（全屏画面里另有
-        悬浮退出按钮，见 showExitFsButton）。
+        悬浮返回按钮，见 showLiveBackBtn）。
     -->
     <button
       v-if="!current && !showGuide"
-      class="absolute z-30 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/90 backdrop-blur transition hover:bg-white/20 active:scale-95"
-      style="left: calc(0.75rem + env(safe-area-inset-left)); top: calc(0.75rem + env(safe-area-inset-top))"
+      class="absolute z-30 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/90 backdrop-blur transition hover:bg-white/20 active:scale-95 left-[calc(1rem+env(safe-area-inset-left))] top-[calc(0.75rem+env(safe-area-inset-top))] sm:left-[calc(1.25rem+env(safe-area-inset-left))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
       title="返回"
       aria-label="返回"
       @click="leaveLive"
@@ -3055,19 +3050,19 @@ onBeforeUnmount(() => {
           </div>
 
           <!--
-            全屏时的「退出全屏」（手机上唯一的出口）。
-            横屏形态底栏不渲染，一旦进了全屏屏幕上就没有按钮可点；
-            大屏电视不给（遥控器有返回键，且几何选焦会最先命中它）。
+            左上角「返回」：位置与点播播放器顶栏返回完全一致（pl-4/sm:pl-5、
+            pt-3/sm:pt-4 + 安全区），点击 = leaveLive（离开直播页）。
+            2026-12-01 用户报「直播页返回无效」：原来这里是「退出全屏」，
+            TV 页面本来就满屏，点它等于去请求全屏。判据/位置/动作统一抄点播。
           -->
           <button
-            v-if="showExitFsButton"
-            class="absolute z-40 grid h-10 w-10 place-items-center rounded-full bg-black/45 text-white shadow-lg backdrop-blur-sm transition active:scale-95 active:opacity-70"
-            style="left: calc(0.75rem + env(safe-area-inset-left)); top: calc(0.75rem + env(safe-area-inset-top))"
-            aria-label="退出全屏"
-            title="退出全屏"
-            @click.stop="toggleFullscreen"
+            v-if="showLiveBackBtn"
+            class="absolute z-40 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20 active:scale-95 left-[calc(1rem+env(safe-area-inset-left))] top-[calc(0.75rem+env(safe-area-inset-top))] sm:left-[calc(1.25rem+env(safe-area-inset-left))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
+            aria-label="返回"
+            title="返回"
+            @click.stop="leaveLive"
           >
-            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <path d="m15 18-6-6 6-6" />
             </svg>
           </button>
@@ -3155,7 +3150,7 @@ onBeforeUnmount(() => {
               （TV 焦点落点）。直播没有进度条/音量/倍速，其余按直播语义排。
           -->
           <div
-            v-if="!showGuide && !isBigScreenLandscape()"
+            v-if="!showGuide && !tvLandscape"
             class="meow-ctrl-bar absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/85 via-black/50 to-transparent px-3 pb-[calc(0.625rem+var(--tabbar-clear))] pt-12 sm:px-5 sm:pb-4 sm:pt-14"
             :class="showCtrl ? 'opacity-100' : 'pointer-events-none invisible opacity-0'"
             data-ctrl-root
@@ -3351,8 +3346,7 @@ onBeforeUnmount(() => {
         <div
           v-if="showLiveBack"
           role="button"
-          class="absolute z-30 grid h-9 w-9 cursor-pointer place-items-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20 active:scale-95"
-          style="left: calc(0.75rem + env(safe-area-inset-left)); top: calc(0.75rem + env(safe-area-inset-top))"
+          class="absolute z-30 grid h-9 w-9 cursor-pointer place-items-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20 active:scale-95 left-[calc(1rem+env(safe-area-inset-left))] top-[calc(0.75rem+env(safe-area-inset-top))] sm:left-[calc(1.25rem+env(safe-area-inset-left))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
           aria-label="返回"
           title="返回"
           @click.stop="leaveLive"
