@@ -248,7 +248,7 @@ jobs:
   web:
     name: Web dist
     needs: plan
-    if: ${{ needs.plan.outputs.tv == 'true' || needs.plan.outputs.pc == 'true' || needs.plan.outputs.docker == 'true' }}
+    if: ${{ needs.plan.outputs.tv == 'true' || needs.plan.outputs.pc == 'true' || needs.plan.outputs.pcmacos == 'true' || needs.plan.outputs.docker == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
