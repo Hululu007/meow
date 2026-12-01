@@ -215,6 +215,19 @@ jobs:
           echo "before=$(stat -c %Y "$F")" >> "$GITHUB_OUTPUT"
           echo "dist mtime=$(stat -c %Y "$F")"
 
+      # ★ Tauri 打包工具缓存（2026-12-01 加）
+      #   tauri-bundler 每次打包都从 GitHub 下 nsis-3.13.zip / nsis_tauri_utils.dll，
+      #   下载被墙或代理注入时直接 `hash mismatch of downloaded file`（实测：
+      #   1.3.8 同一 URL 成功、1.3.9 失败 —— 纯网络 flaky，与代码无关）。
+      #   缓存命中后不再下载；key 带 nsis 版本，升级 tauri 自动失效。
+      - name: 恢复 Tauri 打包工具缓存
+        id: tauricache
+        if: ${{ !inputs.warm_only }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LOCALAPPDATA }}\tauri
+          key: tauri-tools-${{ runner.os }}-nsis-3.13
+
       - name: 构建 PC 包
         if: ${{ !inputs.warm_only }}
         shell: pwsh
@@ -224,9 +237,20 @@ jobs:
           MEOW_SKIP_WEB_BUILD: '1'
         run: |
           Push-Location client/apps/desktop
-          ./build-gnu.ps1 --bundles nsis
-          if ($LASTEXITCODE -ne 0) { throw 'PC 构建失败' }
+          # NSIS 下载偶发被污染 → hash mismatch：失败后清掉工具缓存重试（最多 3 次）。
+          # 不清缓存的话坏 zip 会被 tauri 判定"已存在"，重试也过不了。
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            ./build-gnu.ps1 --bundles nsis
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Write-Host "PC 构建失败（第 $i 次），清理 Tauri 工具缓存后重试…"
+            if (Test-Path "$env:LOCALAPPDATA\tauri") {
+              Remove-Item "$env:LOCALAPPDATA\tauri" -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Start-Sleep -Seconds 15
+          }
           Pop-Location
+          if (-not $ok) { throw 'PC 构建失败（3 次都失败，多半是 NSIS 下载持续被污染）' }
 
       # warm 模式：只编译、不打 NSIS 包（缓存要的是 target/ 里的产物）
       # ★ Rust 缓存已命中时 target/ 已经还原，再编译一遍纯浪费：
