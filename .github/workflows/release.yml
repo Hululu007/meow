@@ -12,6 +12,7 @@ on:
       - 'plugins-v[0-9]*'
       - 'tv-plugins-v[0-9]*'
       - 'docker-v[0-9]*'
+      - 'pc-macos-v[0-9]*'
   release:
     types: [published]
   workflow_dispatch:
@@ -33,6 +34,11 @@ on:
         required: false
         type: boolean
         default: true
+      pc_macos:
+        description: 'macOS dmg（arm64，macos-14）'
+        required: false
+        type: boolean
+        default: false
       ios:
         description: 'iOS IPA'
         required: false
@@ -71,6 +77,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tv: ${{ steps.scope.outputs.tv }}
       pc: ${{ steps.scope.outputs.pc }}
+      pcmacos: ${{ steps.scope.outputs.pcmacos }}
       ios: ${{ steps.scope.outputs.ios }}
       plugins: ${{ steps.scope.outputs.plugins }}
       # release 全量走 buildset（apiserver + 有改动的插件）；单链沿用 scope 的值
@@ -125,13 +132,14 @@ jobs:
           set -euo pipefail
           set_out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            set_out tv '${{ inputs.tv }}'; set_out pc '${{ inputs.pc }}'
+            set_out tv '${{ inputs.tv }}'; set_out pc '${{ inputs.pc }}'; set_out pcmacos '${{ inputs.pc_macos }}'
             set_out ios '${{ inputs.ios }}'; set_out plugins '${{ inputs.plugins }}'
             set_out release false
             set_out plugins_only ''
             set_out docker '${{ inputs.docker }}'; set_out tvplugins '${{ inputs.tv_plugins }}'
             # 全不勾 = 什么都没产出，直接判错，别让人等一个空 run
             if [ '${{ inputs.tv }}' != "true" ] && [ '${{ inputs.pc }}' != "true" ] \
+               && [ '${{ inputs.pc_macos }}' != "true" ] \
                && [ '${{ inputs.ios }}' != "true" ] && [ '${{ inputs.plugins }}' != "true" ] \
                && [ '${{ inputs.docker }}' != "true" ] && [ '${{ inputs.tv_plugins }}' != "true" ]; then
               echo "::error::至少勾选一条链（tv / pc / ios / plugins / docker / tv_plugins）"
@@ -141,9 +149,10 @@ jobs:
           fi
           TAG="${GITHUB_REF#refs/tags/}"
           case "$TAG" in
-            release-v[0-9]*)    set_out tv true;  set_out pc true;  set_out ios true;  set_out plugins true;  set_out docker true;  set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
-            tv-v[0-9]*)         set_out tv true;  set_out pc false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
-            pc-v[0-9]*)         set_out tv false; set_out pc true;  set_out ios false; set_out plugins true;  set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
+            release-v[0-9]*)    set_out tv true;  set_out pc true;  set_out pcmacos true;  set_out ios true;  set_out plugins true;  set_out docker true;  set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
+            tv-v[0-9]*)         set_out tv true;  set_out pc false; set_out pcmacos false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
+            pc-v[0-9]*)         set_out tv false; set_out pc true;  set_out pcmacos false; set_out ios false; set_out plugins true;  set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
+            pc-macos-v[0-9]*)   set_out tv false; set_out pc false; set_out pcmacos true;  set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
             plugins-v[0-9]*)    set_out tv false; set_out pc false; set_out ios false; set_out plugins true;  set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
             tv-plugins-v[0-9]*) set_out tv false; set_out pc false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins true;  set_out release true;  set_out plugins_only '' ;;
             # ★ 只重建 Docker 三镜像（2026-11-12 补回）：不建 GitHub Release、不改 packages.json。
@@ -304,6 +313,14 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
 
+  pc_macos:
+    name: macOS dmg
+    needs: [plan, web]
+    if: ${{ needs.plan.outputs.pcmacos == 'true' }}
+    uses: ./.github/workflows/_pc_macos.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+
   docker:
     name: Docker 三镜像
     # ★ 必须等 plugins（2026-11-17 补）：apiserver 镜像要复用插件 job 上传的
@@ -399,11 +416,12 @@ jobs:
     #   不另出 fpk-v* Release —— 用户下载/归档只认一个 Release，
     #   和 TV/PC 的包同级。副作用：fpk 失败 = 这轮不建 Release（和 web/tv/pc 同语义）。
     # ★ ios 同样进 needs（2026-11-24）：全量发版必须带未签名 IPA，失败同样不建 Release。
-    needs: [plan, web, tv, pc, ios, plugins, docker, tv_plugins, fpk]
+    needs: [plan, web, tv, pc, pc_macos, ios, plugins, docker, tv_plugins, fpk]
     if: ${{ !cancelled() && github.event_name == 'push' && needs.plan.outputs.release == 'true'
             && needs.web.result != 'failure' && needs.web.result != 'cancelled'
             && needs.tv.result != 'failure' && needs.tv.result != 'cancelled'
             && needs.pc.result != 'failure' && needs.pc.result != 'cancelled'
+            && needs.pc_macos.result != 'failure' && needs.pc_macos.result != 'cancelled'
             && needs.ios.result != 'failure' && needs.ios.result != 'cancelled'
             && needs.plugins.result != 'failure' && needs.plugins.result != 'cancelled'
             && needs.docker.result != 'failure' && needs.docker.result != 'cancelled'
@@ -430,7 +448,7 @@ jobs:
           #   fnOS 包跟 TV/PC 的包同级放主 Release（2026-11-13 用户口径）。
           #   单链 tv-v*/pc-v* 等没有 fpk artifact，find 不会命中，行为不变。
           # ★ 含 .ipa（2026-11-24）：iOS job 上传 ios-ipa-<run>，同样进主 Release。
-          find dist -type f \( -name '*.apk' -o -name '*.exe' -o -name '*.zip' -o -name '*.fpk' -o -name '*.ipa' \) -exec cp {} upload/ \; || true
+          find dist -type f \( -name '*.apk' -o -name '*.exe' -o -name '*.zip' -o -name '*.fpk' -o -name '*.ipa' -o -name '*.dmg' \) -exec cp {} upload/ \; || true
           # 固定名副本（2026-11-25 用户口径）：侧载工具按 URL 直接装，
           # latest/download 必须精确文件名、版本化名字每版都变 → 额外留一份 Meow-unsigned.ipa。
           # 跳过 nojvm 变体（排障用，不该覆盖标准包）。

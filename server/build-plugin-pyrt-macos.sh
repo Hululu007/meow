@@ -1,0 +1,94 @@
+#!/bin/sh
+# 构建 pyrt 插件（macOS）。对等 server/build-plugin-pyrt.ps1。
+#
+# 产物：build/plugins/pyrt/
+#   ├── pyrt.py / requirements.txt / README.md
+#   ├── scripts/base          ← `from base.spider import Spider` 的契约
+#   ├── vendor/               ← pip --target 的依赖（含 C 扩展）
+#   └── python/               ← 内嵌 CPython 3.12（python-build-standalone）
+#
+# 为什么内嵌解释器：vendor 里的 C 扩展绑定 cp312；用户机器的 python3 版本
+# 不一致就是 ImportError，而日志要等 20 秒健康检查失败后才出现。
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SRC="$ROOT/pyrt"
+OUT="$ROOT/build/plugins/pyrt"
+CACHE="$ROOT/build/.tmp/pyrt-dl"
+ARCH="${ARCH:-x86_64}"
+
+[ -f "$SRC/pyrt.py" ] || { echo "缺 $SRC/pyrt.py" >&2; exit 1; }
+[ -d "$SRC/scripts/base" ] || { echo "缺 scripts/base" >&2; exit 1; }
+
+mkdir -p "$CACHE" "$OUT"
+
+# 1) 内嵌 CPython（python-build-standalone，install_only 包）
+PY="$OUT/python/bin/python3"
+if [ ! -x "$PY" ]; then
+    URL="${PBS_URL:-}"
+    if [ -z "$URL" ]; then
+        URL=$(curl -sL --max-time 25 https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest \
+            | grep -o "https://[^\"]*cpython-3\.12[^\"]*-${ARCH}-apple-darwin-install_only\.tar\.gz" | head -1 || true)
+    fi
+    [ -n "$URL" ] || { echo "找不到 CPython 3.12 (${ARCH}) 下载地址，可设 PBS_URL 指定" >&2; exit 1; }
+    TGZ="$CACHE/pbs.tar.gz"
+    [ -f "$TGZ" ] || curl -L --fail --retry 3 -o "$TGZ" "$URL"
+    rm -rf "$OUT/python"
+    tar xzf "$TGZ" -C "$OUT"
+    # install_only 包解出 python/ 目录
+    [ -x "$PY" ] || { echo "解包后没有 python/bin/python3" >&2; exit 1; }
+fi
+echo "  python: $("$PY" -V 2>&1)"
+
+# 2) 依赖（vendor/，与解释器同架构）
+rm -rf "$OUT/vendor"
+"$PY" -m pip install --no-cache-dir --disable-pip-version-check \
+    --target "$OUT/vendor" -r "$SRC/requirements.txt" 2>&1 | tail -3
+
+# 3) 加载器与契约
+for f in pyrt.py requirements.txt README.md; do
+    [ -f "$SRC/$f" ] && cp -f "$SRC/$f" "$OUT/$f"
+done
+rm -rf "$OUT/scripts"
+mkdir -p "$OUT/scripts"
+cp -R "$SRC/scripts/base" "$OUT/scripts/base"
+
+# 4) manifest（mac 版：解释器在 python/bin/python3）
+cat > "$OUT/manifest.json" <<'JSON'
+{
+  "_comment": "pyrt（macOS 构建）：解释器随插件走（python-build-standalone 3.12），exec 指向 python/bin/python3；execFallback 保留系统 python3 以便排查。",
+  "id": "pyrt",
+  "name": "Python 运行时",
+  "capability": "runtime",
+  "required": false,
+  "fatal": false,
+  "version": "0.1.5",
+  "exec": "python/bin/python3",
+  "execFallback": ["python3"],
+  "args": ["pyrt.py"],
+  "cwd": ".",
+  "port": 19331,
+  "portFallback": [19332, 19333, 19334, 19335],
+  "health": "/health",
+  "healthExpect": "\"ok\":true",
+  "healthTimeoutMs": 20000,
+  "healthIntervalMs": 500,
+  "autostart": true,
+  "env": {
+    "PYRT_PORT": "{port}",
+    "PYRT_SCRIPTS": "{appData}/py-scripts"
+  },
+  "inject": {
+    "target": "{appData}/data/policy.json",
+    "key": "pyRuntimeAddr",
+    "value": "http://127.0.0.1:{port}",
+    "force": true
+  }
+}
+JSON
+
+# 5) 自检：三个最常被源脚本 import 的包
+PYTHONPATH="$OUT/vendor" "$PY" -c "import requests, bs4, Crypto; print('  vendor ok')"
+
+SIZE=$(du -sm "$OUT" | cut -f1)
+echo "完成: $OUT (${SIZE}MB)"

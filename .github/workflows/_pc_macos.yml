@@ -1,0 +1,173 @@
+# 可复用工作流：构建 macOS 桌面端 dmg（Tauri）。
+#
+# 被 release.yml 调用（workflow_call）；也可手动 dispatch 只出 artifact。
+#
+# ## 首版只出 arm64（macos-14 原生）
+#
+# GitHub 已下线 macos-13（最后的 Intel runner）。x86_64 的 dmg 目前由本地
+# Intel VM（Reims-Go）产出——链路已在 `feat/ios-sim-build-1f8e` 验证。
+# 后续要 CI 出 x64，在 macos-14 上 `rustup target add x86_64-apple-darwin`
+# 交叉编即可；唯一的坑是 jre（jlink 产的是 runner 架构），需要 x86_64 jmods。
+#
+# ## 插件
+#
+# mac 插件由各自脚本产出：
+#   - apiserver：build-plugin-macos.sh（JDK 17 → fat jar + jlink）
+#   - node：直接拷 setup-node 的 node（danmu 的 execFallback 找 ../node/node）
+#   - ffmpeg：build-plugin-ffmpeg-macos.sh（下载 evermeet 构建，失败不阻断）
+#   - danmu / pyrt：需要上游源码与 pip 依赖，首版不在 CI 里做（本地构建后随包/插件源分发）
+
+name: _pc_macos
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    outputs:
+      artifact:
+        description: 产出的 artifact 名
+        value: pc-macos
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（留空读 client/package.json）'
+        required: false
+        type: string
+
+jobs:
+  macos:
+    name: macOS dmg（arm64）
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 解析版本
+        id: v
+        shell: bash
+        run: |
+          set -euo pipefail
+          v='${{ inputs.version }}'
+          if [ -z "$v" ]; then
+            v=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' client/package.json | head -1)
+          fi
+          [ -n "$v" ] || { echo "读不到版本号" >&2; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "版本：$v"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: 安装前端依赖
+        working-directory: client
+        run: pnpm install --frozen-lockfile
+
+      # 前端 dist 由 release.yml 的 web job 统一构建（同 run 的 artifact）；
+      # 手动 dispatch 没有 artifact 时本地兜底。
+      - name: 取前端 dist
+        id: webdist
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: client/apps/web/dist
+
+      - name: 兜底构建前端（手动 dispatch）
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.webdist.outcome != 'success' }}
+        working-directory: client
+        run: pnpm --filter @meow/web build
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装 Rust（arm64 原生）
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      # 与 _pc_shell.yml 同样的归一化：剔除本包 version 行，避免每版缓存失效
+      - name: 计算 Rust 依赖指纹
+        id: dep
+        shell: bash
+        run: |
+          set -euo pipefail
+          L=client/apps/desktop/src-tauri/Cargo.lock
+          NEW=$(mktemp)
+          awk '
+            /^\[\[package\]\]/ { name = "" }
+            name == "" && /^name = / {
+              n = $0; sub(/^name = "/, "", n); sub(/"$/, "", n); name = n
+            }
+            name == "meow-player" && /^version = / { next }
+            { print }
+          ' "$L" > "$NEW"
+          echo "hash=$(shasum -a 256 "$NEW" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复 Rust 缓存
+        id: maccache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            client/apps/desktop/src-tauri/target
+          key: pc-macos-cargo-${{ runner.os }}-${{ steps.dep.outputs.hash }}
+          restore-keys: |
+            pc-macos-cargo-${{ runner.os }}-
+
+      - name: 构建插件
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash server/build-plugin-macos.sh
+          mkdir -p server/build/plugins/node
+          cp "$(command -v node)" server/build/plugins/node/node
+          chmod +x server/build/plugins/node/node
+          # ffmpeg 是可选单元：失败只警告，不阻断发版
+          bash server/build-plugin-ffmpeg-macos.sh || echo "::warning::ffmpeg 插件跳过"
+
+      - name: 构建 dmg
+        shell: bash
+        env:
+          MEOW_SKIP_WEB_BUILD: '1'
+          SKIP_PLUGINS: '1'
+        run: |
+          set -euo pipefail
+          bash client/apps/desktop/build-macos.sh --arch arm64
+
+      - name: 保存 Rust 缓存（仅 main）
+        if: ${{ github.ref == 'refs/heads/main' && steps.maccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            client/apps/desktop/src-tauri/target
+          key: ${{ steps.maccache.outputs.cache-primary-key }}
+
+      - name: 收集产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          V='${{ steps.v.outputs.version }}'
+          mkdir -p "${{ runner.temp }}/macos-out"
+          SRC="client/apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/Meow-${V}-macos-arm64.dmg"
+          [ -f "$SRC" ] || { echo "::error::找不到 $SRC"; ls -R client/apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle 2>/dev/null || true; exit 1; }
+          cp "$SRC" "${{ runner.temp }}/macos-out/"
+          ls -lh "${{ runner.temp }}/macos-out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-macos
+          path: ${{ runner.temp }}/macos-out/*
+          if-no-files-found: error

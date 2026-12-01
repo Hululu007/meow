@@ -15,6 +15,15 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$ROOT/../../.." && pwd)
 ARCH="${ARCH:-x86_64}"
 SKIP_PLUGINS="${SKIP_PLUGINS:-0}"
+
+# 兼容 units.json 的 args（--arch x86_64）与环境变量两种传法
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --arch) ARCH="$2"; shift 2 ;;
+        --skip-plugins) SKIP_PLUGINS=1; shift ;;
+        *) break ;;
+    esac
+done
 # tauri = 用 Tauri 的 bundle_dmg（有 Finder 窗口美化，需要已登录的图形会话）
 # hdiutil = 纯命令行 dmg（不依赖 Finder，可无人值守；VM 上更稳）
 DMG_MODE="${DMG_MODE:-tauri}"
@@ -26,7 +35,13 @@ case "$ARCH" in
 esac
 
 echo "[1/4] web 产物"
-(cd "$REPO/client" && pnpm --filter @meow/web build)
+if [ "${MEOW_SKIP_WEB_BUILD:-0}" = "1" ]; then
+    # CI 里复用 web job 的 artifact（与 _pc_shell.yml 的开关同名同语义）
+    echo "  跳过（MEOW_SKIP_WEB_BUILD=1，复用已有 dist）"
+    [ -s "$REPO/client/apps/web/dist/index.html" ] || { echo "缺少 web/dist，不能跳过" >&2; exit 1; }
+else
+    (cd "$REPO/client" && pnpm --filter @meow/web build)
+fi
 
 if [ "$SKIP_PLUGINS" = "1" ]; then
     echo "[2/4] 跳过插件（SKIP_PLUGINS=1）"

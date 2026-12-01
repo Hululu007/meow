@@ -16,6 +16,15 @@
       "runner": "windows",
       "why_windows": "Tauri + GNU 工具链/MinGW，脚本内配 RUSTUP_TOOLCHAIN 与 linker"
     },
+    "pc_macos": {
+      "script": "client/apps/desktop/build-macos.sh",
+      "args": [
+        "--arch",
+        "x86_64"
+      ],
+      "runner": "macos",
+      "why_macos": "Xcode 工具链 + dmg bundler；x86_64 在 macos-13，arm64 在 macos-14 原生构建"
+    },
     "tv": {
       "script": "client/apps/tv/build-apk.ps1",
       "runner": "ubuntu",
