@@ -27,7 +27,11 @@ on:
       - 'client/package.json'
       - 'client/pnpm-lock.yaml'
       - '.github/workflows/_pc_shell.yml'
+      - '.github/workflows/_pc_macos_plugins.yml'
       - '.github/workflows/warm-cache.yml'
+      # macOS 插件缓存：只有真正影响插件产物的输入变了才预热
+      - 'server/**'
+      - 'deploy/units.json'
 
 permissions:
   contents: read
@@ -43,3 +47,8 @@ jobs:
     with:
       version: warm
       warm_only: true
+
+  # macOS 插件缓存预热：tag 上不 save（见 _pc_macos_plugins.yml 的 save 条件），
+  # 所以必须在 main 上跑一次，release 的 tag job 才能按 restore-keys 命中。
+  pcmacosplugins:
+    uses: ./.github/workflows/_pc_macos_plugins.yml

@@ -1,0 +1,182 @@
+# 可复用工作流：构建 macOS 插件 zip（与 PC 的 _plugins.yml 对齐）。
+#
+# ## 为什么从 _pc_macos.yml 里拆出来
+#
+# 原来壳和插件在同一个 job 里顺序跑：每发一次壳（哪怕只改前端文案）都要把
+# 6 个插件重建一遍（apiserver 的 jlink、pyrt 的 CPython 下载、danmu 的 npm）。
+# 插件版本是独立的（drpy 0.1.x / pyrt 0.1.x），不该跟着壳的节奏走。
+#
+# 拆分后：
+#   · 本工作流只出插件 zip（`*-darwin-<arch>.zip`），可单独 dispatch
+#   · 内容指纹没变 → 直接复用缓存里的 server/build/plugins，只重打 zip
+#   · _pc_macos.yml 只出 dmg，不再碰 Java/Node/Python
+#
+# ## 缓存（对齐 _plugins.yml 的判据）
+#
+# key 由真正影响产物的输入算出来：units.json + 各 mac 构建脚本 + server 源码
+# + node 版本。命中即跳过全部构建。缓存只存解包目录，zip 每次重打（几秒），
+# 这样 manifest/VERSION 的改动不会被旧 zip 掩盖。
+#
+# ## 为什么两个架构都要
+#
+# apiserver 带 jlink 出来的 jre、node/ffmpeg/pyrt 都是原生二进制，arm64 的包
+# 在 x64 上不能执行。dmg 与插件必须同架构成对。
+
+name: _pc_macos_plugins
+
+on:
+  workflow_call:
+    inputs:
+      plugins_only:
+        description: 只构建这些插件（逗号分隔，留空=全部）
+        required: false
+        type: string
+        default: ''
+    outputs:
+      artifact:
+        description: 产出的 artifact 名（两个架构各一份）
+        value: pc-macos-plugins
+  workflow_dispatch:
+    inputs:
+      plugins_only:
+        description: '只构建这些插件（逗号分隔，如 apiserver；留空=全部）'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  plugins:
+    name: macOS 插件（${{ matrix.asset }}）
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            asset: arm64
+            jdk: setup
+          - arch: x86_64
+            asset: x64
+            jdk: download
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        if: ${{ matrix.jdk == 'setup' }}
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 下载 x64 JDK（jlink 产 x64 jre）
+        if: ${{ matrix.jdk == 'download' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_mac_hotspot_17.0.13_11.tar.gz"
+          curl -L --fail --retry 3 -o /tmp/jdk-x64.tar.gz "$URL"
+          mkdir -p /tmp/jdk-x64 && tar xzf /tmp/jdk-x64.tar.gz -C /tmp/jdk-x64 --strip-components=1
+          JH=/tmp/jdk-x64/Contents/Home
+          file "$JH/bin/java" | head -1
+          arch -x86_64 "$JH/bin/java" -version 2>&1 | head -1
+          echo "JAVA_HOME=$JH" >> "$GITHUB_ENV"
+          echo "JAVA_RUN=arch -x86_64" >> "$GITHUB_ENV"
+
+      - name: 准备 danmu 上游
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/huangxd-/danmu_api.git research/upstream/danmu_api
+          cd research/upstream/danmu_api
+          npm install --omit=dev
+
+      - name: 准备 node（按架构）
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.asset }}" = "x64" ]; then
+            V=$(node -v); V=${V#v}
+            curl -L --fail --retry 3 -o /tmp/node.tar.gz "https://nodejs.org/dist/v$V/node-v$V-darwin-x64.tar.gz"
+            mkdir -p /tmp/node-x64 && tar xzf /tmp/node.tar.gz -C /tmp/node-x64 --strip-components=1
+            echo "NODE_BIN=/tmp/node-x64/bin/node" >> "$GITHUB_ENV"
+          else
+            echo "NODE_BIN=$(command -v node)" >> "$GITHUB_ENV"
+          fi
+
+      # ★ 指纹只取真正影响插件的输入。改壳（client/、site/）不该让插件缓存失效。
+      - name: 计算插件输入指纹
+        id: dep
+        shell: bash
+        run: |
+          set -euo pipefail
+          NEW=$(mktemp)
+          {
+            cat deploy/units.json
+            node -v
+            for f in server/build-plugin-macos.sh server/build-plugin-danmu-macos.sh \
+                     server/build-plugin-drpy-macos.sh server/build-plugin-pyrt-macos.sh \
+                     server/build-plugin-ffmpeg-macos.sh; do
+              cat "$f"
+            done
+            find server/host/src server/drpy server/plugin-manifests -type f \
+              \( -name '*.java' -o -name '*.json' -o -name '*.js' -o -name '*.py' \) -print0 \
+              | sort -z | xargs -0 shasum -a 256
+          } > "$NEW"
+          echo "hash=$(shasum -a 256 "$NEW" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复插件产物缓存
+        id: pcache
+        uses: actions/cache/restore@v4
+        with:
+          path: server/build/plugins
+          key: pc-macos-plugins-${{ runner.os }}-${{ matrix.asset }}-${{ steps.dep.outputs.hash }}
+          restore-keys: |
+            pc-macos-plugins-${{ runner.os }}-${{ matrix.asset }}-
+
+      - name: 构建插件
+        if: ${{ steps.pcache.outputs.cache-hit != 'true' }}
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          bash server/build-plugin-macos.sh
+          mkdir -p server/build/plugins/node
+          cp "$NODE_BIN" server/build/plugins/node/node
+          chmod +x server/build/plugins/node/node
+          bash server/build-plugin-danmu-macos.sh || echo "::warning::danmu 插件跳过"
+          bash server/build-plugin-drpy-macos.sh || echo "::warning::drpy 插件跳过"
+          ARCH="$ARCH" bash server/build-plugin-pyrt-macos.sh || echo "::warning::pyrt 插件跳过"
+          ARCH="$ARCH" bash server/build-plugin-ffmpeg-macos.sh || echo "::warning::ffmpeg 插件跳过"
+
+      - name: 打包插件（darwin-${{ matrix.asset }}）
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -d server/build/plugins ] || { echo "::error::插件目录不存在（缓存与构建都没产出）"; exit 1; }
+          mkdir -p out-plugins
+          for d in server/build/plugins/*/; do
+            id=$(basename "$d")
+            if [ -f "$d/manifest.json" ]; then
+              ver=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['version'])" "$d/manifest.json")
+            elif [ "$id" = "node" ] && [ -x "$d/node" ]; then
+              ver=$("$d/node" -v 2>/dev/null | sed 's/^v//' || echo 0)
+            else
+              continue
+            fi
+            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/${id}-${ver}-darwin-${{ matrix.asset }}.zip" "$id")
+          done
+          ls -lh out-plugins
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-macos-plugins-${{ matrix.asset }}
+          path: out-plugins/*
+          if-no-files-found: warn
+
+      - name: 保存插件产物缓存（仅 main）
+        if: ${{ github.ref == 'refs/heads/main' && steps.pcache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: server/build/plugins
+          key: ${{ steps.pcache.outputs.cache-primary-key }}

@@ -203,11 +203,29 @@ fn normalize_source(url: &str) -> Result<String, String> {
     }
 }
 
+/// 清单在 Release 里的资产名。
+///
+/// macOS 壳读**按架构分开**的清单：插件同 id 但二进制分架构（apiserver 带 jre、
+/// node/ffmpeg/pyrt 是原生二进制），一份清单里一个 id 只能有一个 url。
+/// Windows / TV 继续用主 `packages.json`（不含 darwin 条目）。
+pub(crate) fn manifest_asset_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            "packages-macos-arm64.json"
+        } else {
+            "packages-macos-x64.json"
+        }
+    } else {
+        "packages.json"
+    }
+}
+
 /// 规范化后的源地址 → 候选清单地址（按顺序尝试，取第一个能取到的）。
 ///
 /// 只给**目录**地址时不知道里面叫什么，所以按约定顺序试：
-/// 1. `packages.json` —— 当前标准名
-/// 2. `index.json`   —— 早期别名，保留兼容（旧地址、旧记录都指向它）
+/// 1. 本平台清单名（macOS 是 `packages-macos-<arch>.json`）
+/// 2. `packages.json` —— 通用名（自建源 / 旧地址）
+/// 3. `index.json`   —— 早期别名，保留兼容（旧地址、旧记录都指向它）
 ///
 /// 不硬编码只认一个：改名后用户手里那些 `http://host:8099/` 形式的源
 /// 还要能继续工作。
@@ -220,7 +238,12 @@ fn manifest_url_candidates(src: &str) -> Vec<String> {
     } else {
         format!("{src}/")
     };
-    vec![format!("{base}packages.json"), format!("{base}index.json")]
+    let mut names = vec![manifest_asset_name()];
+    if manifest_asset_name() != "packages.json" {
+        names.push("packages.json");
+    }
+    names.push("index.json");
+    names.into_iter().map(|n| format!("{base}{n}")).collect()
 }
 
 /// 是否是允许挂公共代理的公开 GitHub 地址。
@@ -316,8 +339,19 @@ fn manifest_asset_from(release_json: &str, prefer_public: bool) -> Option<(Strin
             Some(rest[..end].to_string())
         })?;
     let assets = v.get("assets")?.as_array()?;
-    for a in assets {
-        if a.get("name").and_then(|x| x.as_str()) == Some("packages.json") {
+    // 先找本平台清单（macOS 是 packages-macos-<arch>.json），没有再退回主清单：
+    // 旧 Release 可能只有 packages.json，这样至少能给出"无 mac 条目"的空列表，
+    // 而不是一个"该 release 没有清单"的误导性报错。
+    let want = manifest_asset_name();
+    let mut hit = assets
+        .iter()
+        .find(|a| a.get("name").and_then(|x| x.as_str()) == Some(want));
+    if hit.is_none() && want != "packages.json" {
+        hit = assets
+            .iter()
+            .find(|a| a.get("name").and_then(|x| x.as_str()) == Some("packages.json"));
+    }
+    if let Some(a) = hit {
             // 公开仓（无 token）优先标准下载链接，这样前端/下载器的代理才会生效；
             // 私有仓必须走 API 资产端点（标准链接带 token 也 404，实测）。
             if prefer_public {
@@ -331,9 +365,8 @@ fn manifest_asset_from(release_json: &str, prefer_public: bool) -> Option<(Strin
                     repo,
                 ));
             }
-            if let Some(u) = a.get("browser_download_url").and_then(|x| x.as_str()) {
-                return Some((u.to_string(), repo));
-            }
+        if let Some(u) = a.get("browser_download_url").and_then(|x| x.as_str()) {
+            return Some((u.to_string(), repo));
         }
     }
     None
@@ -423,8 +456,9 @@ fn fetch_manifest_text(src: &str, proxies: &[String]) -> Result<String, String> 
             }
             ok.ok_or_else(|| format!("拉取 release 信息失败（{src}）：{last}"))?
         };
+        let name = manifest_asset_name();
         let (asset_url, _repo) = manifest_asset_from(&rel, public).ok_or_else(|| {
-            format!("该 release 里没有 packages.json 资产（发版时 sync-packages 应上传它）：{src}")
+            format!("该 release 里没有 {name} 资产（发版时 sync-packages 应上传它）：{src}")
         })?;
         let mut last = String::new();
         for u in expand_public_candidates(&asset_url, proxies) {
@@ -433,7 +467,7 @@ fn fetch_manifest_text(src: &str, proxies: &[String]) -> Result<String, String> 
                 Err(e) => last = e,
             }
         }
-        return Err(format!("拉取 packages.json 资产失败：{last}"));
+        return Err(format!("拉取 {name} 资产失败：{last}"));
     }
 
     let cands = manifest_url_candidates(src);

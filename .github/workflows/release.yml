@@ -13,6 +13,7 @@ on:
       - 'tv-plugins-v[0-9]*'
       - 'docker-v[0-9]*'
       - 'pc-macos-v[0-9]*'
+      - 'pcmacos-plugins-v[0-9]*'
   release:
     types: [published]
   workflow_dispatch:
@@ -36,6 +37,11 @@ on:
         default: true
       pc_macos:
         description: 'macOS dmg（arm64，macos-15）'
+        required: false
+        type: boolean
+        default: false
+      pc_macos_plugins:
+        description: 'macOS 插件（arm64 + x64）'
         required: false
         type: boolean
         default: false
@@ -78,6 +84,7 @@ jobs:
       tv: ${{ steps.scope.outputs.tv }}
       pc: ${{ steps.scope.outputs.pc }}
       pcmacos: ${{ steps.scope.outputs.pcmacos }}
+      pcmacosplugins: ${{ steps.scope.outputs.pcmacosplugins }}
       ios: ${{ steps.scope.outputs.ios }}
       plugins: ${{ steps.scope.outputs.plugins }}
       # release 全量走 buildset（apiserver + 有改动的插件）；单链沿用 scope 的值
@@ -116,6 +123,7 @@ jobs:
           case "$TAG" in
             tv-plugins-v[0-9]*) EXPECT="" ;;
             plugins-v[0-9]*)    EXPECT="" ;;
+            pcmacos-plugins-v[0-9]*) EXPECT="" ;;
             *)                  EXPECT="${TAG##*-v}" ;;
           esac
           if [ -n "$EXPECT" ] && [ "$EXPECT" != "$VER" ]; then
@@ -133,13 +141,14 @@ jobs:
           set_out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             set_out tv '${{ inputs.tv }}'; set_out pc '${{ inputs.pc }}'; set_out pcmacos '${{ inputs.pc_macos }}'
+            set_out pcmacosplugins '${{ inputs.pc_macos_plugins }}'
             set_out ios '${{ inputs.ios }}'; set_out plugins '${{ inputs.plugins }}'
             set_out release false
             set_out plugins_only ''
             set_out docker '${{ inputs.docker }}'; set_out tvplugins '${{ inputs.tv_plugins }}'
             # 全不勾 = 什么都没产出，直接判错，别让人等一个空 run
             if [ '${{ inputs.tv }}' != "true" ] && [ '${{ inputs.pc }}' != "true" ] \
-               && [ '${{ inputs.pc_macos }}' != "true" ] \
+               && [ '${{ inputs.pc_macos }}' != "true" ]                && [ '${{ inputs.pc_macos_plugins }}' != "true" ] \
                && [ '${{ inputs.ios }}' != "true" ] && [ '${{ inputs.plugins }}' != "true" ] \
                && [ '${{ inputs.docker }}' != "true" ] && [ '${{ inputs.tv_plugins }}' != "true" ]; then
               echo "::error::至少勾选一条链（tv / pc / ios / plugins / docker / tv_plugins）"
@@ -149,14 +158,16 @@ jobs:
           fi
           TAG="${GITHUB_REF#refs/tags/}"
           case "$TAG" in
-            release-v[0-9]*)    set_out tv true;  set_out pc true;  set_out pcmacos true;  set_out ios true;  set_out plugins true;  set_out docker true;  set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
-            tv-v[0-9]*)         set_out tv true;  set_out pc false; set_out pcmacos false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
-            pc-v[0-9]*)         set_out tv false; set_out pc true;  set_out pcmacos false; set_out ios false; set_out plugins true;  set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
-            pc-macos-v[0-9]*)   set_out tv false; set_out pc false; set_out pcmacos true;  set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
-            plugins-v[0-9]*)    set_out tv false; set_out pc false; set_out ios false; set_out plugins true;  set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
-            tv-plugins-v[0-9]*) set_out tv false; set_out pc false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins true;  set_out release true;  set_out plugins_only '' ;;
+            release-v[0-9]*)    set_out tv true;  set_out pc true;  set_out pcmacos true;  set_out pcmacosplugins true;  set_out ios true;  set_out plugins true;  set_out docker true;  set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
+            tv-v[0-9]*)         set_out tv true;  set_out pc false; set_out pcmacos false; set_out pcmacosplugins false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
+            pc-v[0-9]*)         set_out tv false; set_out pc true;  set_out pcmacos false; set_out pcmacosplugins false; set_out ios false; set_out plugins true;  set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
+            pc-macos-v[0-9]*)   set_out tv false; set_out pc false; set_out pcmacos true;  set_out pcmacosplugins false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
+            # 只重建 macOS 插件（不重发 dmg）：插件版本独立于壳，改插件不必重打壳。
+            pcmacos-plugins-v[0-9]*) set_out tv false; set_out pc false; set_out pcmacos false; set_out pcmacosplugins true; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
+            plugins-v[0-9]*)    set_out tv false; set_out pc false; set_out pcmacos false; set_out pcmacosplugins false; set_out ios false; set_out plugins true;  set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
+            tv-plugins-v[0-9]*) set_out tv false; set_out pc false; set_out pcmacos false; set_out pcmacosplugins false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins true;  set_out release true;  set_out plugins_only '' ;;
             # ★ 只重建 Docker 三镜像（2026-11-12 补回）：不建 GitHub Release、不改 packages.json。
-            docker-v[0-9]*)     set_out tv false; set_out pc false; set_out ios false; set_out plugins false; set_out docker true;  set_out tvplugins false; set_out release false; set_out plugins_only '' ;;
+            docker-v[0-9]*)     set_out tv false; set_out pc false; set_out pcmacos false; set_out pcmacosplugins false; set_out ios false; set_out plugins false; set_out docker true;  set_out tvplugins false; set_out release false; set_out plugins_only '' ;;
             *) echo "::error::无法识别的 tag：$TAG"; exit 1 ;;
           esac
 
@@ -313,6 +324,12 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
 
+  pc_macos_plugins:
+    name: macOS 插件
+    needs: [plan]
+    if: ${{ needs.plan.outputs.pcmacosplugins == 'true' }}
+    uses: ./.github/workflows/_pc_macos_plugins.yml
+
   pc_macos:
     name: macOS dmg
     needs: [plan, web]
@@ -416,12 +433,13 @@ jobs:
     #   不另出 fpk-v* Release —— 用户下载/归档只认一个 Release，
     #   和 TV/PC 的包同级。副作用：fpk 失败 = 这轮不建 Release（和 web/tv/pc 同语义）。
     # ★ ios 同样进 needs（2026-11-24）：全量发版必须带未签名 IPA，失败同样不建 Release。
-    needs: [plan, web, tv, pc, pc_macos, ios, plugins, docker, tv_plugins, fpk]
+    needs: [plan, web, tv, pc, pc_macos, pc_macos_plugins, ios, plugins, docker, tv_plugins, fpk]
     if: ${{ !cancelled() && github.event_name == 'push' && needs.plan.outputs.release == 'true'
             && needs.web.result != 'failure' && needs.web.result != 'cancelled'
             && needs.tv.result != 'failure' && needs.tv.result != 'cancelled'
             && needs.pc.result != 'failure' && needs.pc.result != 'cancelled'
             && needs.pc_macos.result != 'failure' && needs.pc_macos.result != 'cancelled'
+            && needs.pc_macos_plugins.result != 'failure' && needs.pc_macos_plugins.result != 'cancelled'
             && needs.ios.result != 'failure' && needs.ios.result != 'cancelled'
             && needs.plugins.result != 'failure' && needs.plugins.result != 'cancelled'
             && needs.docker.result != 'failure' && needs.docker.result != 'cancelled'
@@ -487,6 +505,10 @@ jobs:
           echo "继承源：$PREV"
           prefix_of() {
             case "$1" in
+              # mac 插件按「id+架构」独立继承：PC 的 apiserver-<v>.zip 不应让
+              # darwin 的资产被跳过（否则只发 PC 插件的版本会让 mac 插件 404）。
+              *-darwin-arm64.zip) echo "$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*-darwin-arm64\.zip$/-darwin-arm64/')" ;;
+              *-darwin-x64.zip)   echo "$(printf '%s' "$1" | sed -E 's/-[0-9][0-9.]*-darwin-x64\.zip$/-darwin-x64/')" ;;
               tv-node-*)   echo tv-node ;;
               tv-python-*) echo tv-python ;;
               danmu-api-*) echo danmu-api ;;
@@ -658,6 +680,7 @@ jobs:
             | `meow-setup-*.exe` / `meow-bare-*.exe` | PC 空壳 |
             | `apiserver-*.zip` | PC 后端插件 |
             | `drpy-*.zip` / `danmu-api-*.zip` / `node-*.zip` / `ffmpeg-*.zip` | PC 插件 |
+            | `*-darwin-arm64.zip` / `*-darwin-x64.zip` | macOS 插件（按架构） |
             | `meow_*.fpk` | fnOS 套件（x86 / arm） |
             | `Meow-unsigned-*.ipa`（版本化）/ `Meow-unsigned.ipa`（固定名，始终指向最新） | iOS 空壳（未签名，需自签侧载 / LiveContainer） |
             | `packages.json` | 客户端更新清单 |

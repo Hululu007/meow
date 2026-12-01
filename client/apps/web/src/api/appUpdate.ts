@@ -613,6 +613,13 @@ function builtinSource(): string {
   } catch {
     /* 未注入 */
   }
+  // macOS 按架构读独立清单：资产名不同，地址也要跟着变。
+  // 这个默认源同时会被设置页同步成插件源（syncPluginAppSource），
+  // 所以 mac 的插件区也自然拿到自己架构的清单。
+  const p = currentPlatform()
+  if (p === 'darwin-arm64' || p === 'darwin-x64') {
+    return `https://github.com/upchr/meow/releases/latest/download/${manifestAssetName()}`
+  }
   return DEFAULT_UPDATE_SOURCE
 }
 
@@ -729,6 +736,21 @@ export async function getNativeToken(): Promise<string> {
 export const MANIFEST_ASSET_NAME = 'packages.json'
 
 /**
+ * 本平台应读的清单资产名。
+ *
+ * macOS 的插件二进制分架构（apiserver 带 jre、node/ffmpeg/pyrt 是原生二进制），
+ * 一份清单里同一个 id 只能有一个 url，所以按架构各一份；Windows / TV / iOS
+ * 继续用主清单（不含 darwin 条目）。生成端见 sync-packages.ps1 的
+ * 「macOS 分发清单」段。
+ */
+export function manifestAssetName(): string {
+  const p = currentPlatform()
+  if (p === 'darwin-arm64') return 'packages-macos-arm64.json'
+  if (p === 'darwin-x64') return 'packages-macos-x64.json'
+  return MANIFEST_ASSET_NAME
+}
+
+/**
  * 判断是不是 GitHub 的「releases/latest」这类**列表端点**（而不是清单本身）。
  *
  * <p>这类端点返回的是一份描述 release 的 JSON（资产名 / id / digest 等），
@@ -778,7 +800,9 @@ interface ReleaseListItem {
  */
 export function isShellReleaseTag(tag: string): boolean {
   const t = String(tag || '').trim()
-  return !/^(tv-plugins|plugins|docker|fpk)-v/i.test(t)
+  // 插件/模块/镜像的单链 Release 不是壳发布：它们的清单里没有应用安装包，
+  // 当成更新源会让「检查更新」永远落在只有插件的那一版上（pcmacos-plugins 同理）。
+  return !/^(tv-plugins|pcmacos-plugins|plugins|docker|fpk)-v/i.test(t)
 }
 
 /**
@@ -817,7 +841,11 @@ export function pickManifestRelease(listJson: string): string {
       !r.prerelease &&
       typeof r.tag_name === 'string' &&
       isShellReleaseTag(r.tag_name) &&
-      (r.assets || []).some((a) => a?.name === MANIFEST_ASSET_NAME),
+      (r.assets || []).some(
+        (a) =>
+          a?.name === manifestAssetName() ||
+          (manifestAssetName() !== MANIFEST_ASSET_NAME && a?.name === MANIFEST_ASSET_NAME),
+      ),
   )
   if (!candidates.length) return ''
   // 按 tag 里的版本号**降序**排（不是按发布时间），取最大的
@@ -853,7 +881,13 @@ export function manifestAssetUrlFrom(relJson: string, token = ''): string {
     const j = JSON.parse(relJson) as {
       assets?: Array<{ id?: number; name?: string; browser_download_url?: string }>
     }
-    const hit = (j.assets || []).find((a) => a?.name === MANIFEST_ASSET_NAME)
+    const want = manifestAssetName()
+    const assets = j.assets || []
+    // mac 清单还没上传时退回主清单：至少能列表（darwin 条目过滤后为空），
+    // 而不是一个"该 release 没有资产"的误导性报错。
+    const hit =
+      assets.find((a) => a?.name === want) ||
+      (want !== MANIFEST_ASSET_NAME ? assets.find((a) => a?.name === MANIFEST_ASSET_NAME) : undefined)
     if (!hit) return ''
     // 私有仓必须走 API 资产端点（标准 download 链接带 token 也是 404，实测）；
     // 公开仓（无 token）优先 browser_download_url——这样 downloadCandidates
@@ -997,9 +1031,10 @@ async function fetchManifestPrimary(url: string, token: string): Promise<string>
         allowApi: true,
       })
       const pickedTag = pickManifestRelease(listJson)
+      const manName = manifestAssetName()
       if (!pickedTag) {
         throw new Error(
-          `没有可用的 release：需要「已发布 + 含 ${MANIFEST_ASSET_NAME} 资产」的版本（发版时 sync-packages 负责上传）`,
+          `没有可用的 release：需要「已发布 + 含 ${manName} 资产」的版本（发版时 sync-packages 负责上传）`,
         )
       }
       const relJson = await fetchRawTextCandidates(`${m[1]}/releases/tags/${pickedTag}`, token, {
@@ -1007,7 +1042,7 @@ async function fetchManifestPrimary(url: string, token: string): Promise<string>
       })
       const assetUrl = manifestAssetUrlFrom(relJson, token)
       if (!assetUrl) {
-        throw new Error(`release ${pickedTag} 里没有 ${MANIFEST_ASSET_NAME} 资产`)
+        throw new Error(`release ${pickedTag} 里没有 ${manName} 资产`)
       }
       return fetchRawTextCandidates(assetUrl, token, {})
     }
@@ -1019,7 +1054,7 @@ async function fetchManifestPrimary(url: string, token: string): Promise<string>
     const assetUrl = manifestAssetUrlFrom(relJson, token)
     if (!assetUrl) {
       throw new Error(
-        `该 release 里没有 ${MANIFEST_ASSET_NAME} 资产（发版时 sync-packages 应上传它）`,
+        `该 release 里没有 ${manifestAssetName()} 资产（发版时 sync-packages 应上传它）`,
       )
     }
     target = assetUrl

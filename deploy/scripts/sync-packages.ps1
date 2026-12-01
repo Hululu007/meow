@@ -151,6 +151,10 @@ $scope = switch -Regex ($tag) {
     # 只发 TV 侧插件：目前只有模块，只更新 tv-node-* 三条，不动壳条目
     '^tv-plugins-v[0-9]' { @('tv-module') }
     '^pc-v[0-9]'        { @('meow-pc', 'plugins') }  # pc-v* 同时构建 apiserver；其余插件无资产时保留旧条目
+    # macOS 两条链：壳/插件分开发。主清单只按 plugins 合并（Windows 资产缺失
+    # 时保留旧条目），mac 产物写 packages-macos-*.json（见脚本尾部）。
+    '^pc-macos-v[0-9]'  { @('plugins') }
+    '^pcmacos-plugins-v[0-9]' { @('plugins') }
     '^plugins-v[0-9]'   { @('plugins') }
     '^release-v[0-9]'   { @('meow-pc', 'meow-tv', 'plugins') }
     # fpk 走独立 workflow/主仓镜像；即使误触发也不改应用/插件清单
@@ -942,36 +946,29 @@ if ($stale.Count -gt 0) {
     Write-Host "  → 建议：要么别删那个 release，要么这次重新上传该插件资产。" -ForegroundColor DarkYellow
 }
 
-# ---------------------------------------------------------------- 写文件
-$out = [ordered]@{
-    schema_version  = 1
-    generated_at    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    author          = [ordered]@{ name = 'meow'; url = "https://github.com/$Repo" }
-    min_app_version = '0.6.0'
-    source_tag      = $tag
-    packages        = $packages
-}
-
+# ---------------------------------------------------------------- 渲染清单文本
 # 手拼 JSON 而不是 ConvertTo-Json：PS 5.1 会把中文转成 \uXXXX，
 # 而且对空数组输出会变形（Rust 侧解析失败）。
-$sb = New-Object System.Text.StringBuilder
 function Esc([string]$s) {
     if ($null -eq $s) { return '""' }
     $s = $s.Replace('\', '\\').Replace('"', '\"')
     $s = $s.Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
     return '"' + $s + '"'
 }
+
+function Render-ManifestText($pkgs) {
+$sb = New-Object System.Text.StringBuilder
 [void]$sb.AppendLine('{')
 [void]$sb.AppendLine('  "schema_version": 1,')
-[void]$sb.AppendLine("  `"generated_at`": $(Esc $out.generated_at),")
-[void]$sb.AppendLine("  `"author`": { `"name`": `"meow`", `"url`": $(Esc $out.author.url) },")
-[void]$sb.AppendLine("  `"min_app_version`": $(Esc $out.min_app_version),")
-[void]$sb.AppendLine("  `"source_tag`": $(Esc $out.source_tag),")
+[void]$sb.AppendLine("  `"generated_at`": $(Esc ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))),")
+[void]$sb.AppendLine("  `"author`": { `"name`": `"meow`", `"url`": $(Esc "https://github.com/$Repo") },")
+[void]$sb.AppendLine("  `"min_app_version`": `"0.6.0`",")
+[void]$sb.AppendLine("  `"source_tag`": $(Esc $tag),")
 [void]$sb.AppendLine('  "packages": {')
-$keys = @($packages.Keys)
-for ($i = 0; $i -lt $keys.Count; $i++) {
-    $k = $keys[$i]
-    $p = $packages[$k]
+$ks = @($pkgs.Keys)
+for ($i = 0; $i -lt $ks.Count; $i++) {
+    $k = $ks[$i]
+    $p = $pkgs[$k]
     [void]$sb.AppendLine("    $(Esc $k): {")
     [void]$sb.AppendLine("      `"display_name`": $(Esc ([string]$p.display_name)),")
     [void]$sb.AppendLine("      `"version`": $(Esc ([string]$p.version)),")
@@ -988,13 +985,16 @@ for ($i = 0; $i -lt $keys.Count; $i++) {
     $hidden = if ($p.hidden -eq $false) { 'false' } else { 'true' }
     [void]$sb.AppendLine("      `"hidden`": $hidden,")
     [void]$sb.AppendLine("      `"lasttime`": $(Esc ([string]$p.lasttime))")
-    $comma = if ($i -lt $keys.Count - 1) { ',' } else { '' }
+    $comma = if ($i -lt $ks.Count - 1) { ',' } else { '' }
     [void]$sb.AppendLine("    }$comma")
 }
 [void]$sb.AppendLine('  }')
 [void]$sb.AppendLine('}')
+return $sb.ToString()
+}
 
-$text = $sb.ToString()
+$text = Render-ManifestText $packages
+$keys = @($packages.Keys)
 if ($DryRun) {
     Write-Host "`n=== 结果（DryRun，未写盘）===" -ForegroundColor Cyan
     Write-Host $text
@@ -1027,22 +1027,20 @@ if ($DryRun) {
 #        （客户端只会不提示，不会降级 —— isNewer 严格大于才提示）；
 #     ② latest 那条若没带 packages.json 就直接 404（不像 API 形态能跳过）。
 #        所以每次发版都必须上传清单，且「本次 tag 的资产二次校验」不能去掉。
-if (-not $DryRun -and -not $SkipUpload) {
-    Write-Host "`n上传清单到 Release $tag …" -ForegroundColor Cyan
+function Publish-Manifest([string]$assetName, [string]$filePath, $pkgs, [string]$tok) {
+    Write-Host "`n上传 $assetName 到 Release $tag …" -ForegroundColor Cyan
 
     # ★ 用 curl 走 REST API，不用 `gh release upload`。
     #   踩过：gh 在本机频繁 `Post .../graphql: TLS handshake timeout`
     #   （本项目已经因为它改过一次上传路径）。curl 可以显式重试、
     #   且错误信息是 HTTP 码而不是一段 GraphQL 报错。
     #
-    #   流程：① 查该 tag 里是否已有 packages.json → 有就删（要 --clobber 语义）
+    #   流程：① 查该 tag 里是否已有同名清单 → 有就删（要 --clobber 语义）
     #        ② POST 到 upload_url（`releases/<id>/assets?name=...`）
-    $tok = $env:GITHUB_TOKEN
-    if (-not $tok) { try { $tok = (& gh auth token 2>$null).Trim() } catch { } }
     if (-not $tok) { throw "没有 GitHub 令牌（gh auth login，或设 GITHUB_TOKEN）" }
 
     $rel = Get-GhApi "/repos/$Repo/releases/tags/$tag"
-    $old = ($rel.assets | Where-Object { $_.name -eq $ManifestAssetName } | Select-Object -First 1)
+    $old = ($rel.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1)
     if ($old) {
         Write-Host "  删除旧清单资产（id=$($old.id)）…" -ForegroundColor DarkGray
         $deleted = $false
@@ -1066,14 +1064,14 @@ if (-not $DryRun -and -not $SkipUpload) {
 
     # upload_url 里带 `{?name,label}` 模板，要替换掉
     $uploadBase = ($rel.upload_url -replace '\{.*\}$', '')
-    $uploadUrl = "${uploadBase}?name=$ManifestAssetName"
+    $uploadUrl = "${uploadBase}?name=$assetName"
     $ok = $false
     for ($i = 1; $i -le 5; $i++) {
         $resp = & $CurlBin -s -X POST --max-time 120 `
             -H "Authorization: Bearer $tok" `
             -H 'Accept: application/vnd.github+json' `
             -H 'Content-Type: application/json' `
-            --data-binary "@$OutFile" `
+            --data-binary "@$filePath" `
             $uploadUrl 2>&1 | Out-String
         # 成功响应里有 "state": "uploaded"
         if ($resp -match '"state"\s*:\s*"uploaded"') { $ok = $true; break }
@@ -1093,7 +1091,7 @@ if (-not $DryRun -and -not $SkipUpload) {
     for ($i = 1; $i -le 3; $i++) {
         Start-Sleep -Seconds 2
         $rel2 = Get-GhApi "/repos/$Repo/releases/tags/$tag"
-        $a2 = ($rel2.assets | Where-Object { $_.name -eq $ManifestAssetName } | Select-Object -First 1)
+        $a2 = ($rel2.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1)
         if (-not $a2) { continue }
         # 同 Get-GhApi 的理由：落盘再按 UTF-8 读，避免 PS 5.1 按 GBK 解码中文
         $tmp2 = [IO.Path]::GetTempFileName()
@@ -1108,14 +1106,108 @@ if (-not $DryRun -and -not $SkipUpload) {
             Remove-Item $tmp2 -Force -ErrorAction SilentlyContinue
         }
         $have = @($j.packages.PSObject.Properties.Name) | Sort-Object
-        $want = @($keys) | Sort-Object
+        $want = @($pkgs.Keys) | Sort-Object
         if (($have -join ',') -eq ($want -join ',')) { $checkOk = $true; break }
         Write-Host "    回读条目不一致：Release=$($have -join ',') 期望=$($want -join ',')" -ForegroundColor DarkYellow
     }
     if (-not $checkOk) {
-        throw "清单上传后回读校验失败：Release 上的 $ManifestAssetName 与本次生成的不一致（旧资产可能没删掉）。"
+        throw "清单上传后回读校验失败：Release 上的 $assetName 与本次生成的不一致（旧资产可能没删掉）。"
     }
-    Write-Host "✅ 已上传 $ManifestAssetName 到 $tag（回读校验通过）" -ForegroundColor Green
+    Write-Host "✅ 已上传 $assetName 到 $tag（回读校验通过）" -ForegroundColor Green
+}
+
+if (-not $DryRun -and -not $SkipUpload) {
+    $tokPub = $env:GITHUB_TOKEN
+    if (-not $tokPub) { try { $tokPub = (& gh auth token 2>$null).Trim() } catch { } }
+    Publish-Manifest $ManifestAssetName $OutFile $packages $tokPub
+}
+
+# ---------------------------------------------------------------- macOS 分发清单
+#
+# 为什么单独两份：插件同 id，但二进制分架构（apiserver 带 jre、node/ffmpeg/pyrt
+# 是原生二进制），一份清单里同一个 id 只能有一个 url。macOS 壳按自己的架构读
+# packages-macos-<arch>.json，条目 key 仍是 apiserver / drpy / ... ——
+# 安装器「包内 manifest.id 必须等于条目 id」「安装目录 = id」两条都不用改。
+#
+# Windows / TV 的主 packages.json 不含 darwin 条目，也不会被 darwin 资产污染
+# （Find-Asset 已排除 *-darwin-*）。
+$macDisplay = @{
+    'apiserver' = '影视后端'
+    'danmu-api' = '弹幕组件'
+    'drpy'      = 'drpy 运行时'
+    'ffmpeg'    = 'FFmpeg 转码器'
+    'node'      = 'Node 运行时'
+    'pyrt'      = 'Python 运行时'
+}
+$macUnitDeps = @{}
+$unitsPathM = Join-Path $repoRoot 'deploy/units.json'
+if (Test-Path $unitsPathM) {
+    $uM = [IO.File]::ReadAllText($unitsPathM, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    foreach ($u in $uM.plugins) {
+        if (-not $u.requiresPlugins) { continue }
+        $pkgIdM = if ($u.id -eq 'danmu') { 'danmu-api' } else { $u.id }
+        $macUnitDeps[$pkgIdM] = @($u.requiresPlugins)
+    }
+}
+$macPlans = @(
+    @{ asset = 'darwin-arm64'; manifest = 'packages-macos-arm64.json'; appId = 'meow-pc-macos-arm64'; dmgArch = 'arm64' },
+    @{ asset = 'darwin-x64';   manifest = 'packages-macos-x64.json';   appId = 'meow-pc-macos-x64';   dmgArch = 'x64' }
+)
+$macArtifacts = @()
+foreach ($plan in $macPlans) {
+    $mp = [ordered]@{}
+    $dmg = Find-Asset "Meow-*-macos-$($plan.dmgArch).dmg"
+    if ($dmg) {
+        $dv = if ($dmg.name -match 'Meow-([0-9]+\.[0-9]+\.[0-9]+)-macos-') { $Matches[1] } else { $appVersion }
+        $e = New-Entry $dmg $dv @($plan.asset) 'macOS' -Notes (Get-ReleaseNotes $dv 'macOS')
+        $e.display_name = '猫窝 macOS 安装包'
+        $e.hidden = $true
+        $mp[$plan.appId] = $e
+        Write-Host "  $($plan.appId) <- $($dmg.name)  $([math]::Round($dmg.size/1MB,2))MB" -ForegroundColor Green
+    } else {
+        Write-Host "  · $($plan.asset) 无 dmg 资产，跳过应用条目" -ForegroundColor DarkGray
+    }
+    foreach ($pid3 in @('apiserver', 'danmu-api', 'drpy', 'ffmpeg', 'node', 'pyrt')) {
+        $a3 = Find-Asset "$pid3-*-$($plan.asset).zip"
+        if (-not $a3) {
+            Write-Host "  · $pid3 ($($plan.asset))：本次无资产，跳过" -ForegroundColor DarkGray
+            continue
+        }
+        $pv3 = if ($a3.name -match "$([regex]::Escape($pid3))-([0-9]+\.[0-9]+\.[0-9]+)-$([regex]::Escape($plan.asset))\.zip") {
+            $Matches[1]
+        } elseif ($existing -and $existing.packages.$pid3 -and $existing.packages.$pid3.platform -contains $plan.asset) {
+            $existing.packages.$pid3.version
+        } else { '0.0.0' }
+        $e3 = New-Entry $a3 $pv3 @($plan.asset) $pid3 -Notes "macOS 插件 $pid3 $pv3"
+        $e3.hidden = $false
+        if ($macDisplay.ContainsKey($pid3)) { $e3.display_name = $macDisplay[$pid3] }
+        if ($pid3 -eq 'pyrt') {
+            $e3.desc = '让 .py 源在本机执行（随包自带 CPython 3.12）；.js 源由 drpy 运行时执行'
+        }
+        if ($macUnitDeps.ContainsKey($pid3)) { $e3.requires = @($macUnitDeps[$pid3]) }
+        $mp[$pid3] = $e3
+        Write-Host "  $pid3 ($($plan.asset)) <- $($a3.name)" -ForegroundColor Green
+    }
+    if ($mp.Count -gt 0) { $macArtifacts += @{ name = $plan.manifest; pkgs = $mp } }
+}
+
+if ($macArtifacts.Count -gt 0) {
+    foreach ($ma in $macArtifacts) {
+        $txt = Render-ManifestText $ma.pkgs
+        if ($DryRun) {
+            Write-Host "`n=== $($ma.name)（DryRun，未写盘）===" -ForegroundColor Cyan
+            Write-Host $txt
+            continue
+        }
+        $fp = Join-Path ([IO.Path]::GetTempPath()) ("meow-" + $ma.name)
+        [System.IO.File]::WriteAllText($fp, $txt, (New-Object System.Text.UTF8Encoding $false))
+        Write-Host "`n已写入：$fp" -ForegroundColor Green
+        if (-not $SkipUpload) {
+            Publish-Manifest $ma.name $fp $ma.pkgs $tokPub
+        }
+    }
+} else {
+    Write-Host "  ! 本次 release 里没有 darwin 资产，跳过 mac 清单" -ForegroundColor DarkYellow
 }
 
 # ---------------------------------------------------------------- 侧载商店源清单
