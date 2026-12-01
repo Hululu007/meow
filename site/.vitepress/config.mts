@@ -189,7 +189,7 @@ export default defineConfig({
   lang: 'zh-CN',
   title: '猫窝 Meow',
   description:
-    '跨端影视客户端：Web / PC / TV / iOS 一套内核。同一套前端与源包格式，源包由用户自行导入。',
+    '跨端影视客户端：一套内核，四条出口线（Web / PC / 移动端 / TV）。同一套前端与源包格式，源包由用户自行导入。',
   base: SITE_BASE,
   srcDir: './docs',
   lastUpdated: true,
@@ -207,7 +207,7 @@ export default defineConfig({
       'meta',
       {
         property: 'og:description',
-        content: 'Web / PC / TV 共用一套播放内核。不提供内容源，源包由用户导入。',
+        content: '一套内核，四条出口线：Web / PC / 移动端 / TV。不提供内容源，源包由用户导入。',
       },
     ],
     ['meta', { property: 'og:image', content: 'https://upchr.github.io/meow/og.png' }],

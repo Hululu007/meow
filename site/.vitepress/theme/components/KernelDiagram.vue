@@ -6,20 +6,20 @@ import { computed, ref } from 'vue'
 // 出线只有 ~78px、入线 ~150px，按百分比算会让出线的流光物理尺寸缩一半，看着像没有。
 // 四层同 delay 起点重合，长度 8/16/36/60 逐层变长变淡，叠出来就是渐变尾巴。
 
-type Lane = 'web' | 'pc' | 'android' | 'ios'
+type Lane = 'web' | 'pc' | 'mobile' | 'tv'
 
 const shells: { key: Lane; title: string; sub: string; y: number }[] = [
-  { key: 'web', title: 'Web', sub: 'Docker 四容器', y: 16 },
-  { key: 'pc', title: 'PC', sub: 'Tauri 桌面壳', y: 118 },
-  { key: 'android', title: 'Android', sub: 'TV · 手机', y: 220 },
-  { key: 'ios', title: 'iOS', sub: 'IPA · 端内 JVM', y: 322 },
+  { key: 'web', title: 'Web', sub: 'Docker · fnOS', y: 16 },
+  { key: 'pc', title: 'PC', sub: 'Windows · macOS', y: 118 },
+  { key: 'mobile', title: '移动端', sub: '安卓 · 苹果', y: 220 },
+  { key: 'tv', title: 'TV', sub: 'Android TV', y: 322 },
 ]
 
 const lanes: { key: Lane; d: string }[] = [
   { key: 'web', d: 'M172 52 C 206 52, 212 198, 250 206' },
   { key: 'pc', d: 'M172 154 C 200 154, 222 208, 250 214' },
-  { key: 'android', d: 'M172 256 C 200 256, 222 232, 250 228' },
-  { key: 'ios', d: 'M172 358 C 206 358, 212 240, 250 236' },
+  { key: 'mobile', d: 'M172 256 C 200 256, 222 232, 250 228' },
+  { key: 'tv', d: 'M172 358 C 206 358, 212 240, 250 236' },
 ]
 
 const OUT_D = 'M430 220 C 464 220, 472 220, 508 220'
@@ -42,7 +42,7 @@ function toggle(key: Lane) {
     :class="{ 'has-active': focused !== null }"
     viewBox="0 0 660 420"
     role="img"
-    aria-label="Web、PC、Android、iOS 四种壳通过同一个宿主加载第三方源包；悬停或点选出口可只看该条链路的流向"
+    aria-label="Web、PC、移动端、TV 四条出口线通过同一个宿主加载第三方源包；悬停或点选出口可只看该条链路的流向"
   >
     <defs>
       <filter id="kw-glow" x="-40%" y="-40%" width="180%" height="180%">
@@ -114,7 +114,7 @@ function toggle(key: Lane) {
       </template>
     </g>
 
-    <!-- 四种壳：悬停预览、点击锁定 -->
+    <!-- 四条出口线：悬停预览、点击锁定 -->
     <g
       v-for="n in shells"
       :key="'n-' + n.key"
@@ -327,11 +327,11 @@ function toggle(key: Lane) {
   animation-delay: -0.45s;
 }
 
-.kw-comet.lane-android {
+.kw-comet.lane-mobile {
   animation-delay: -0.9s;
 }
 
-.kw-comet.lane-ios {
+.kw-comet.lane-tv {
   animation-delay: -1.35s;
 }
 
@@ -435,11 +435,11 @@ function toggle(key: Lane) {
     animation-delay: -0.45s !important;
   }
 
-  .kw-diagram .kw-comet.lane-android {
+  .kw-diagram .kw-comet.lane-mobile {
     animation-delay: -0.9s !important;
   }
 
-  .kw-diagram .kw-comet.lane-ios {
+  .kw-diagram .kw-comet.lane-tv {
     animation-delay: -1.35s !important;
   }
 

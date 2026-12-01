@@ -41,12 +41,13 @@ onMounted(() => {
 
         <h1 class="mw-hero-title">
           一套内核
-          <span class="mw-grad">四个出口</span>
+          <span class="mw-grad">四条出口线</span>
         </h1>
 
         <p class="mw-hero-lede">
           同一套 JVM 宿主、同一份 spider jar、同一套配置语义，
-          同时服务浏览器、Windows、Android（TV / 手机）与 iPhone / iPad。
+          同时服务 Web（Docker / fnOS）、PC（Windows / macOS）、
+          移动端（安卓 / 苹果）与 Android TV。
           仓库只提供加载能力，源包由你导入。
         </p>
 
@@ -67,11 +68,10 @@ onMounted(() => {
         </div>
 
         <ul class="mw-hero-tags">
-          <li><a :href="withBase('/guide/web-docker.html')">Web</a></li>
-          <li><a :href="withBase('/guide/pc.html')">Windows</a></li>
-          <li><a :href="withBase('/guide/tv.html')">Android</a></li>
-          <li><a :href="withBase('/guide/ios.html')">iOS</a></li>
-          <li><a :href="withBase('/guide/fnos.html')">fnOS</a></li>
+          <li><a :href="withBase('/guide/web-docker.html')">Web · Docker / fnOS</a></li>
+          <li><a :href="withBase('/guide/pc.html')">PC · Windows / macOS</a></li>
+          <li><a :href="withBase('/guide/tv.html')">移动端 · 安卓 / 苹果</a></li>
+          <li><a :href="withBase('/guide/tv.html')">TV · Android TV</a></li>
           <li class="mw-tag-muted">source-available</li>
         </ul>
       </div>
@@ -81,12 +81,12 @@ onMounted(() => {
       </div>
 
       <!-- 窄屏用简化架构条替代完整架构图：完整图缩到一半后文字不可读 -->
-      <div class="mw-hero-mini" role="img" aria-label="架构示意：Web、Windows、Android、iOS 四个客户端连到同一 JVM 宿主，再加载源包">
+      <div class="mw-hero-mini" role="img" aria-label="架构示意：Web、PC、移动端、TV 四条出口线连到同一 JVM 宿主，再加载源包">
         <div class="mw-mini-row">
           <span>Web</span>
-          <span>Windows</span>
-          <span>Android</span>
-          <span>iOS</span>
+          <span>PC</span>
+          <span>移动端</span>
+          <span>TV</span>
         </div>
         <i class="mw-mini-arrow" aria-hidden="true"></i>
         <div class="mw-mini-core">
