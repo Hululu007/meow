@@ -149,9 +149,7 @@ jobs:
           fi
           TAG="${GITHUB_REF#refs/tags/}"
           case "$TAG" in
-            # ★ 2026-12-01：全量链摘掉 pcmacos/ios——mac dmg / iOS ipa 走 pc-macos-v* 专属通道，
-            #   不随正式版混发（用户裁决：正式 Release 不带 mac/ipa 资产）。
-            release-v[0-9]*)    set_out tv true;  set_out pc true;  set_out pcmacos false; set_out ios false; set_out plugins true;  set_out docker true;  set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
+            release-v[0-9]*)    set_out tv true;  set_out pc true;  set_out pcmacos true;  set_out ios true;  set_out plugins true;  set_out docker true;  set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
             tv-v[0-9]*)         set_out tv true;  set_out pc false; set_out pcmacos false; set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
             pc-v[0-9]*)         set_out tv false; set_out pc true;  set_out pcmacos false; set_out ios false; set_out plugins true;  set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only apiserver ;;
             pc-macos-v[0-9]*)   set_out tv false; set_out pc false; set_out pcmacos true;  set_out ios false; set_out plugins false; set_out docker false; set_out tvplugins false; set_out release true;  set_out plugins_only '' ;;
