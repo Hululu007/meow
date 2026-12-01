@@ -456,7 +456,9 @@ function Test-AutoDesc([string]$d) {
 }
 
 function Find-Asset([string]$pattern) {
-    $hit = $rel.assets | Where-Object { $_.name -like $pattern } |
+    # 排除 darwin 资产：mac 插件与 Windows 插件同 id 但架构不同（apiserver 带 jre），
+    # 主清单按前缀取体积最大的会把 Windows 条目指到 mac 包（2026-12-01 加）。
+    $hit = $rel.assets | Where-Object { $_.name -like $pattern -and $_.name -notlike '*-darwin-*' } |
         Sort-Object size -Descending | Select-Object -First 1
     return $hit
 }
