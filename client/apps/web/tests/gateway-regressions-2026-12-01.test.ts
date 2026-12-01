@@ -139,6 +139,15 @@ describe('日志与 AI 面板可观测性', () => {
 })
 
 describe('本机网关 paused 后仍可手动启用', () => {
+  it('stopService 后必须真的关掉监听（隔离进程不会自己退出）', () => {
+    expect(svc).toContain('public void onDestroy()')
+    expect(svc).toContain('GatewayServer.stop();')
+    expect(svc).toContain('listener stopped')
+    // 停用后进程还占 ~93MB RSS，必须自毁；新一次 start 会把 sExiting 清掉
+    expect(svc).toContain('sExiting')
+    expect(svc).toContain('killProcess(android.os.Process.myPid())')
+  })
+
   it('GatewayService 只在非 force 时被 paused 拦住', () => {
     expect(svc).toContain('ACTION_START_FORCE')
     expect(svc).toContain('MainActivity.MODE_PAUSED.equals(mode) && !force')
@@ -181,6 +190,8 @@ describe('网关探活不能在主线程做网络 IO', () => {
     // 这是主线程抛 NetworkOnMainThreadException 的根因，注释必须留着警示
     expect(gws).toContain('NetworkOnMainThreadException')
     expect(gws).toContain('return httpListeningCached();')
+    // 停用后立刻让缓存失效，别让状态卡多显示 1.5 秒「运行中」
+    expect(gws).toContain('cachedListening = false;')
   })
 
   it('onResume/看护/稳定窗口都不再直接连端口', () => {
@@ -192,8 +203,11 @@ describe('网关探活不能在主线程做网络 IO', () => {
   })
 
   it('冷启动期间看护不抢启动权（避免开机就报 keeper restart #1）', () => {
-    expect(main).toContain('boolean booting = isLocalStartInFlight();')
+    expect(main).toContain('boolean booting = isLocalStartInFlight()')
     expect(main).toContain('!up && !booting')
+    // 手动「启用本机执行」也要避开看护重复踢（实测会多一条 keeper restart #1）
+    expect(main).toContain('sGatewayStartKickAt')
+    expect(main).toContain('elapsedRealtime() - sGatewayStartKickAt < 15_000L')
   })
 
   it('桥线程/服务线程用准确探活', () => {

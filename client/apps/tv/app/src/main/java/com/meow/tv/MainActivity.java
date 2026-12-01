@@ -1001,7 +1001,11 @@ public class MainActivity extends Activity {
     }
 
     /** @param force 用户手动启用（paused 也要放行，见 GatewayService.ACTION_START_FORCE） */
+    /** 最近一次"主动踢启动"的时刻（看护用来避开刚发起的启动）。 */
+    private static volatile long sGatewayStartKickAt = 0L;
+
     static boolean startGatewayWatched(android.content.Context ctx, boolean force) {
+        sGatewayStartKickAt = android.os.SystemClock.elapsedRealtime();
         android.content.SharedPreferences sp =
                 ctx.getSharedPreferences(PREF, MODE_PRIVATE);
         sp.edit().putLong(K_GW_BOOT, System.currentTimeMillis()).apply();
@@ -1173,7 +1177,9 @@ public class MainActivity extends Activity {
                  * "keeper restart #1" 警告和一次重复 startService，
                  * 诊断时看起来像"网关刚崩过"。
                  */
-                boolean booting = isLocalStartInFlight();
+                boolean booting = isLocalStartInFlight()
+                        || (sGatewayStartKickAt > 0
+                        && android.os.SystemClock.elapsedRealtime() - sGatewayStartKickAt < 15_000L);
                 if (want && GatewayServer.isolateMode() && !up && !booting) {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if (now >= gwNextTryAt) {

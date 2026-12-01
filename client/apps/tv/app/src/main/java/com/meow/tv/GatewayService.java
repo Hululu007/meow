@@ -35,8 +35,15 @@ public class GatewayService extends Service {
      */
     static final String ACTION_START_FORCE = "com.meow.tv.action.GATEWAY_START_FORCE";
 
+    /**
+     * 正在退出（stopService 后自毁进程）。新一次 startService 会把它清掉，
+     * 避免"停用后 300ms 内又点启用"被自毁线程误杀。
+     */
+    private static volatile boolean sExiting = false;
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        sExiting = false;
         GatewayServer.markServiceProcess();
         /*
          * 用户主动停用（paused）后，系统仍可能因 START_STICKY 重建本服务；
@@ -78,6 +85,42 @@ public class GatewayService extends Service {
         }, "meow-gateway-svc").start();
         // 被系统回收后自动重建：网关是"随时可重启"的纯服务，粘性重建最省心
         return START_STICKY;
+    }
+
+    /**
+     * 显式停用（stopService）时必须关掉监听。
+     *
+     * <p><b>踩过（2026-12-01 极米投影仪）</b>：`stopService` 只销毁 Service
+     * 组件，进程里的 HTTP 服务器线程还在跑 —— 端口继续 listening，
+     * 主进程探活仍是 true。用户点「停用本机执行」后 32 位设备白白背着一套
+     * 68 站网关占内存，再点「启用」也看不出区别。这里在销毁回调里真正停监听。
+     */
+    @Override
+    public void onDestroy() {
+        sExiting = true;
+        try {
+            ProcessLog.append(this, "info", "gateway", "service destroyed, listener stopped");
+            GatewayServer.stop();
+        } catch (Throwable ignored) {
+        }
+        super.onDestroy();
+        /*
+         * 监听关了不等于进程退了：实测停用 12 秒后 :spider 仍是 93MB RSS、
+         * 30 个线程（ART 空进程也会被 AMS 缓存）。低端投影仪经不起白占，
+         * 这里延迟 300ms 自毁；期间若用户又点了启用（onStartCommand 把
+         * sExiting 清掉）则不杀。
+         */
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException ignored) {
+            }
+            if (sExiting) {
+                android.os.Process.killProcess(android.os.Process.myPid());
+            }
+        }, "meow-spider-exit");
+        t.setDaemon(true);
+        t.start();
     }
 
     @Override

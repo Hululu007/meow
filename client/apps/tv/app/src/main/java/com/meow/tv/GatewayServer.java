@@ -1346,6 +1346,10 @@ public final class GatewayServer {
 
     public static synchronized void stop() {
         started = false;
+        // 停用后主进程的探活缓存必须立刻失效：否则 connState/日志页还会
+        // 显示「运行中」最多 1.5 秒（缓存 TTL），用户以为没停掉。
+        cachedListening = false;
+        cachedListeningAt = System.currentTimeMillis();
         if (appCtx != null) ProcessLog.append(appCtx, "info", "gateway", "stop requested");
         /*
          * 先关看门狗：ApiServer 每 5 秒自探活，发现端口连不上会重绑 ——
