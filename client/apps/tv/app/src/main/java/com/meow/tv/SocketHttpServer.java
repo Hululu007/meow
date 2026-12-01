@@ -112,8 +112,16 @@ public final class SocketHttpServer extends HttpServer {
                 Headers h = ex.getResponseHeaders();
                 h.set("Access-Control-Allow-Origin", "*");
                 h.set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+                /*
+                 * ★ 必须与 ApiServer 的 Allow-Headers 一致（含 X-Meow-Trace/
+                 *   Scene/Goal）。踩过（2026-12-01 极米投影仪）：这里少了
+                 *   三个 X-Meow-*，而 TV 页面在有 trace 时会给每个请求带上
+                 *   X-Meow-Trace —— 预检直接失败（"Failed to fetch"），
+                 *   表现成首页正常、一进搜索就「连不上后端」。预检是按
+                 *   请求头白名单逐项比的，少一个就整条请求判死。
+                 */
                 h.set("Access-Control-Allow-Headers",
-                        "Content-Type,Range,X-Meow-Token,Authorization");
+                        "Content-Type,Range,X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal,Authorization");
                 h.set("Access-Control-Max-Age", "86400");
                 ex.sendResponseHeaders(204, -1);
                 ex.close();

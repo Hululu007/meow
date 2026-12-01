@@ -340,11 +340,45 @@ function doExport() {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 
+interface GatewayState {
+  mode: string
+  api: string
+  gatewayRunning: boolean
+  retryCount: number
+  lastError: string
+}
+
+/** 日志页顶部的本机网关状态（只有 TV 壳有 meowTv.connState）。 */
+const gateway = ref<GatewayState | null>(null)
+let gwTimer: ReturnType<typeof setInterval> | undefined
+
+function refreshGateway(): void {
+  try {
+    const tv = (window as unknown as { meowTv?: { connState?: () => string } }).meowTv
+    if (!tv || typeof tv.connState !== 'function') {
+      gateway.value = null
+      return
+    }
+    const c = JSON.parse(tv.connState()) as Record<string, unknown>
+    gateway.value = {
+      mode: String(c.mode || ''),
+      api: String(c.api || ''),
+      gatewayRunning: !!c.gatewayRunning,
+      retryCount: Number(c.retryCount || 0),
+      lastError: String(c.lastError || ''),
+    }
+  } catch {
+    gateway.value = null
+  }
+}
+
 onMounted(() => {
   // 详情页「查看日志」带 ?kw=<站点名>：直接筛到那个源，用户不用自己猜关键词
   const kw = typeof route.query.kw === 'string' ? route.query.kw.trim() : ''
   if (kw) keyword.value = kw
   logEvent('info', 'ui', `日志页打开 · ${uaText().slice(0, 60)}`)
+  refreshGateway()
+  gwTimer = setInterval(refreshGateway, 3000)
   void refresh()
 })
 
@@ -403,6 +437,10 @@ watch([keyword, tagFilter], () => {
 onBeforeUnmount(() => {
   clearTimeout(timer)
   timer = undefined
+  if (gwTimer) {
+    clearInterval(gwTimer)
+    gwTimer = undefined
+  }
 })
 </script>
 
@@ -445,6 +483,26 @@ onBeforeUnmount(() => {
       >
         日志接口报错（{{ serverDetail }}），仅显示客户端日志
       </span>
+
+      <!--
+        本机网关实时状态（2026-12-01）：日志里只有事件文字，排查时还要切到设置页
+        才能看到 mode/地址/是否在跑。这里 3 秒轮询原生 connState，一屏看全。
+      -->
+      <div
+        v-if="gateway"
+        class="mb-1 flex w-full flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-line bg-card px-3 py-1.5 text-[11px] text-ink-3"
+      >
+        <span class="font-medium text-ink-2">本机网关</span>
+        <span>模式 <span class="text-ink-1">{{ gateway.mode || '—' }}</span></span>
+        <span class="break-all font-mono">{{ gateway.api || '未配置地址' }}</span>
+        <span :class="gateway.gatewayRunning ? 'text-accent' : 'text-hot'">
+          {{ gateway.gatewayRunning ? '运行中' : '未运行' }}
+        </span>
+        <span v-if="gateway.retryCount > 0" class="text-warn">
+          自动恢复第 {{ gateway.retryCount }} 次
+        </span>
+        <span v-if="gateway.lastError" class="text-hot">最近错误：{{ gateway.lastError }}</span>
+      </div>
 
       <div class="ml-auto flex flex-wrap items-center gap-1.5">
         <button

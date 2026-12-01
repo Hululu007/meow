@@ -158,7 +158,8 @@ describe('后端：分类缓存 / 海报存储 / 图片管道 / gzip', () => {
 
   it('海报存储：内存 LRU + 合并落盘 + 淘汰降频 + 异步写盘', () => {
     expect(posterStore).toContain('private static final LinkedHashMap<String, byte[]> MEM')
-    expect(posterStore).toContain('MEM_MAX = 64L * 1024 * 1024')
+    // 64MB 是 64 位/容器默认；32 位 Android 收紧到 16MB（2026-12-01 稳定性）
+    expect(posterStore).toContain('is32BitAndroid() ? 16L * 1024 * 1024 : 64L * 1024 * 1024')
     expect(posterStore).toContain('private static void schedulePersist()')
     expect(posterStore).toContain('EVICT_EVERY = 64')
     expect(posterStore).toContain('public static void putAsync(')

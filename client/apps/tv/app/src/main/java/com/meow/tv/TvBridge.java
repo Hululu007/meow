@@ -752,7 +752,9 @@ public class TvBridge {
                 // 形态跟着地址走：手填 127.0.0.1:9978 也算本机（下次启动会自动拉起网关）
                 .putString(MainActivity.K_MODE,
                         MainActivity.isLocalGateway(u) ? "local" : "remote")
-                .apply();
+                // ★ 同步落盘：apply() 是异步的，用户保存后立刻杀进程/断电时
+                //   这次形态切换会丢，下次启动仍按旧 mode 拉起网关。
+                .commit();
         return "{\"ok\":true,\"api\":" + q(u) + ",\"config\":" + q(c) + "}";
     }
 
@@ -887,7 +889,7 @@ public class TvBridge {
         // gwKeeper 也要接着把 :spider 拉回来（2026-11-05 实测踩过）。
         MainActivity.gwWanted = true;
         // 走"带观察的启动"：万一起崩了，下次启动能识别出来自动停手（见 K_GW_BOOT）
-        boolean ok = MainActivity.startGatewayWatched(activity);
+        boolean ok = MainActivity.startGatewayWatched(activity, true);
         if (!ok) return "";
         persistLocalGateway();
         return GatewayServer.baseUrl();
@@ -908,7 +910,8 @@ public class TvBridge {
                 .putString(MainActivity.K_MODE, "local")
                 // 用户明确要求再试一次 → 撤销"上次崩过"的结论
                 .putBoolean(MainActivity.K_GW_FAIL, false)
-                .apply();
+                // 同步落盘：刚启用就杀进程时，异步 apply 可能还没写盘
+                .commit();
     }
 
     /**
@@ -925,7 +928,7 @@ public class TvBridge {
         // 同 startLocalGateway：看护标志先置，再谈这次成功与否
         MainActivity.gwWanted = true;
         // backendBase 已忽略：复用后端代码后弹幕在本机抓。
-        boolean ok = MainActivity.startGatewayWatched(activity);
+        boolean ok = MainActivity.startGatewayWatched(activity, true);
         if (!ok) return "";
         persistLocalGateway();
         return GatewayServer.baseUrl();
@@ -933,7 +936,8 @@ public class TvBridge {
 
     @JavascriptInterface
     public boolean localGatewayRunning() {
-        return GatewayServer.isRunning();
+        // 桥线程不是主线程：用准确探活，别拿 1.5s 缓存糊弄恢复调度器
+        return GatewayServer.isRunningNow();
     }
 
     /**
@@ -961,6 +965,18 @@ public class TvBridge {
         } catch (Throwable t) {
             return "crashLog 读取失败：" + t.getClass().getSimpleName();
         }
+    }
+
+    /**
+     * 跨进程事件日志尾巴（main / :spider / :node / :py 共写一个文件）。
+     *
+     * <p>格式：每行 `毫秒|级别|tag|正文`。前端把它并进客户端日志，
+     * 这样网关重启、node 退出在日志页/AI 面板都能看到，不再只存在 logcat。
+     */
+    @JavascriptInterface
+    public String processLogs(int limit) {
+        int n = Math.max(20, Math.min(limit <= 0 ? 200 : limit, 1000));
+        return ProcessLog.tail(activity, n);
     }
 
     /** 清掉崩溃记录（用户看过之后）。 */
@@ -1968,7 +1984,8 @@ public class TvBridge {
         activity.getSharedPreferences(MainActivity.PREF, android.content.Context.MODE_PRIVATE)
                 .edit()
                 .putString(MainActivity.K_MODE, MainActivity.MODE_PAUSED)
-                .apply();
+                // 同步落盘：停用后立刻杀进程/断电，异步 apply 会丢 → 下次启动又拉起
+                .commit();
         MainActivity.setBootstrapMessage("本机网关已停用");
     }
 
@@ -2064,7 +2081,8 @@ public class TvBridge {
                         .putString(MainActivity.K_API, gw)
                         // 记住形态：下次启动自动把网关拉起来（见 MainActivity.restoreBackendMode）
                         .putString(MainActivity.K_MODE, "local")
-                        .apply();
+                        // 同步落盘：刚起来就杀进程时不能丢
+                        .commit();
                 // 等端口真的能连上再返回。
                 //
                 // 踩过：GatewayServer.start 返回时 ServerSocket 已 bind，但 accept
@@ -2113,7 +2131,7 @@ public class TvBridge {
             if (MainActivity.MODE_PAUSED.equals(sp.getString(MainActivity.K_MODE, ""))) {
                 return "{\"ok\":false,\"paused\":true,\"starting\":false,\"gateway\":\"\",\"message\":\"本机网关已停用\"}";
             }
-            if (GatewayServer.isRunning()) {
+            if (GatewayServer.isRunningNow()) {
                 return "{\"ok\":true,\"starting\":false,\"gateway\":\"" + GatewayServer.baseUrl()
                         + "\",\"message\":\"已就绪\"}";
             }
@@ -2183,7 +2201,7 @@ public class TvBridge {
             if (MainActivity.MODE_PAUSED.equals(sp.getString(MainActivity.K_MODE, ""))) {
                 return "{\"ok\":false,\"paused\":true,\"starting\":false,\"gateway\":\"\",\"message\":\"本机网关已停用\"}";
             }
-            if (GatewayServer.isRunning()) {
+            if (GatewayServer.isRunningNow()) {
                 return "{\"ok\":true,\"starting\":false,\"gateway\":\"" + GatewayServer.baseUrl()
                         + "\",\"message\":\"已就绪\"}";
             }

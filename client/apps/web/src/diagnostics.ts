@@ -40,9 +40,41 @@ const MAX_NET = 100
  */
 const MAX_NET_FAIL = 200
 
-const errors: RuntimeError[] = []
+function loadDiag<T>(key: string, max: number): T[] {
+  try {
+    if (typeof localStorage === 'undefined') return []
+    const raw = localStorage.getItem(key)
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    return Array.isArray(arr) ? arr.filter((x) => x && typeof x === 'object').slice(-max) : []
+  } catch {
+    return []
+  }
+}
+
+const errors: RuntimeError[] = loadDiag<RuntimeError>('meow.diag.errors.v1', MAX_ERRORS)
 const net: NetRecord[] = []
-const netFail: NetRecord[] = []
+const netFail: NetRecord[] = loadDiag<NetRecord>('meow.diag.netfail.v1', MAX_NET_FAIL)
+
+/**
+ * 持久化错误/失败请求（2026-12-01）。
+ *
+ * <p>原实现只在内存：用户刷新/重进应用后现场全丢，AI 面板只能看到
+ * "现在没错误"。写入节流 1 秒，配额不足时静默放弃。
+ */
+let diagSaveTimer: ReturnType<typeof setTimeout> | null = null
+function persistDiagSoon(): void {
+  if (typeof localStorage === 'undefined' || diagSaveTimer) return
+  diagSaveTimer = setTimeout(() => {
+    diagSaveTimer = null
+    try {
+      localStorage.setItem('meow.diag.errors.v1', JSON.stringify(errors.slice(-MAX_ERRORS)))
+      localStorage.setItem('meow.diag.netfail.v1', JSON.stringify(netFail.slice(-MAX_NET_FAIL)))
+    } catch {
+      /* 配额/隐私模式 */
+    }
+  }, 1000)
+}
 
 function push<T>(arr: T[], item: T, max: number) {
   arr.push(item)
@@ -52,7 +84,10 @@ function push<T>(arr: T[], item: T, max: number) {
 /** 记录一条网络元数据：成功进 net；失败同时进 netFail（不会被分片冲掉）。 */
 function recordNet(r: NetRecord) {
   push(net, r, MAX_NET)
-  if (!r.ok) push(netFail, r, MAX_NET_FAIL)
+  if (!r.ok) {
+    push(netFail, r, MAX_NET_FAIL)
+    persistDiagSoon()
+  }
 }
 
 /** 把内部实现藏起来，只暴露只读快照，避免页面代码误改。 */
@@ -74,6 +109,7 @@ export function installDiagnostics() {
       },
       MAX_ERRORS,
     )
+    persistDiagSoon()
   })
 
   window.addEventListener('unhandledrejection', (e) => {
@@ -89,6 +125,7 @@ export function installDiagnostics() {
       },
       MAX_ERRORS,
     )
+    persistDiagSoon()
   })
 
   // ---- fetch 与 XHR 的网络记录 ----
@@ -169,6 +206,14 @@ export function installDiagnostics() {
       errors.length = 0
       net.length = 0
       netFail.length = 0
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('meow.diag.errors.v1')
+          localStorage.removeItem('meow.diag.netfail.v1')
+        }
+      } catch {
+        /* ignore */
+      }
     },
     version: 2,
   }

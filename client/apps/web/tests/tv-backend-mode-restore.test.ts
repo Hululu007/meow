@@ -103,7 +103,9 @@ describe('本机网关的设备级闸门（防"一进就闪退"）', () => {
     expect(MAIN).toMatch(/static final String K_GW_BOOT = "gw_boot_at"/)
     expect(MAIN).toMatch(/static final String K_GW_FAIL = "gw_failed"/)
     expect(MAIN).toMatch(/GW_STABLE_MS = 30_000L/)
-    const body = methodBody(MAIN, 'static boolean startGatewayWatched(', 1600)
+    // 2026-12-01：startGatewayWatched 拆成 1 参委托 + 2 参实现（force 通道），
+    // 崩溃环逻辑在 2 参实现里。
+    const body = methodBody(MAIN, 'static boolean startGatewayWatched(android.content.Context ctx, boolean force)', 1600)
     expect(body).toMatch(/putLong\(K_GW_BOOT/)
     // ★ 不能在"端口就绪"就清：实测崩点在就绪后 1~2 秒
     expect(body).toContain('postDelayed')

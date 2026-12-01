@@ -165,6 +165,49 @@ export async function clearServerLogs(): Promise<boolean> {
  * 读的全局快照，直接读能拿到**已被页面写过**的最新值；import 进来只会
  * 拿到本模块自己创建的另一个实例，永远是空的。
  */
+/**
+ * 读原生跨进程事件（main / :spider / :node / :py 共写 process.log）。
+ *
+ * <p>2 秒缓存：日志页 3 秒轮询一次、AI 可能连续调用，避免反复读文件。
+ * 行格式 `毫秒|级别|tag|正文`。
+ */
+let procCacheAt = 0
+let procCache: LogItem[] = []
+function readProcessLogs(): LogItem[] {
+  const now = Date.now()
+  if (now - procCacheAt < 2000) return procCache
+  procCacheAt = now
+  procCache = []
+  try {
+    const tv = (window as unknown as { meowTv?: { processLogs?: (n: number) => string } }).meowTv
+    const raw = tv && typeof tv.processLogs === 'function' ? tv.processLogs(200) : ''
+    if (!raw) return procCache
+    const out: LogItem[] = []
+    for (const line of raw.split('\n')) {
+      const p = line.indexOf('|')
+      const q = p < 0 ? -1 : line.indexOf('|', p + 1)
+      const r = q < 0 ? -1 : line.indexOf('|', q + 1)
+      if (p <= 0 || q <= 0 || r <= 0) continue
+      const at = Number(line.slice(0, p)) || 0
+      const level = line.slice(p + 1, q) as LogLevel
+      const tag = line.slice(q + 1, r)
+      const text = line.slice(r + 1)
+      out.push({
+        key: `cli-proc-${at}-${out.length}`,
+        origin: 'client',
+        at,
+        level,
+        tag: 'process/' + tag,
+        text,
+      })
+    }
+    procCache = out
+  } catch {
+    /* 老壳没有 processLogs */
+  }
+  return procCache
+}
+
 export function readClientLogs(): LogItem[] {
   const w = window as unknown as {
     __meowDiag?: {
@@ -181,9 +224,9 @@ export function readClientLogs(): LogItem[] {
       }>
     }
   }
+  const out: LogItem[] = readProcessLogs()
   const d = w.__meowDiag
-  if (!d) return []
-  const out: LogItem[] = []
+  if (!d) return out
   try {
     d.errors().forEach((e, i) => {
       out.push({
@@ -253,15 +296,64 @@ export function readClientLogs(): LogItem[] {
  * 但恰恰是用户报"播不了"时最需要看的上下文。
  *
  * 只进内存环形缓冲（复用 diagnostics 的 errors 数组会污染"错误"语义），
- * 所以这里自己维护一份：最多 300 条，页面刷新即清空。
+ * 所以这里自己维护一份：最多 300 条。
+ *
+ * <p>★ 2026-12-01：持久化最近 200 条到 localStorage。原实现"页面刷新即清空"，
+ * 导致"出问题 → 刷新/重进应用 → 现场没了 → AI 面板查不到"。
+ * 写入节流 800ms，避免播放失败密集时每行都写盘；配额不足时静默放弃。
  */
-const events: LogItem[] = []
+const EVENTS_KEY = 'meow.client.events.v1'
 const MAX_EVENTS = 300
+const MAX_PERSIST = 200
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+function loadPersistedEvents(): LogItem[] {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(EVENTS_KEY) : null
+    if (!raw) return []
+    const arr = JSON.parse(raw)
+    if (!Array.isArray(arr)) return []
+    return arr
+      .filter((e) => e && typeof e === 'object')
+      .slice(-MAX_PERSIST)
+      .map((e: any, i: number) => ({
+        key: `cli-ev-${Number(e.at) || 0}-${i}`,
+        origin: 'client' as const,
+        at: Number(e.at) || 0,
+        level: String(e.level || 'info') as LogLevel,
+        tag: String(e.tag || 'ui'),
+        text: String(e.text || ''),
+      }))
+  } catch {
+    return []
+  }
+}
+
+const events: LogItem[] = loadPersistedEvents()
+
+function persistEventsSoon(): void {
+  if (typeof localStorage === 'undefined' || saveTimer) return
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    try {
+      const tail = events.slice(-MAX_PERSIST).map(({ at, level, tag, text }) => ({
+        at,
+        level,
+        tag,
+        text,
+      }))
+      localStorage.setItem(EVENTS_KEY, JSON.stringify(tail))
+    } catch {
+      /* 配额满/隐私模式：日志持久化失败不影响功能 */
+    }
+  }, 800)
+}
 
 export function logEvent(level: LogLevel, tag: string, text: string): void {
   const at = Date.now()
   events.push({ key: `cli-ev-${at}-${events.length}`, origin: 'client', at, level, tag, text })
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS)
+  persistEventsSoon()
 }
 
 /** 读自定义事件（与 readClientLogs 合并展示）。 */
@@ -271,6 +363,15 @@ export function readEvents(): LogItem[] {
 
 export function clearClientLogs(): void {
   events.length = 0
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(EVENTS_KEY)
+  } catch {
+    /* ignore */
+  }
   const w = window as unknown as { __meowDiag?: { clear?: () => void } }
   w.__meowDiag?.clear?.()
 }

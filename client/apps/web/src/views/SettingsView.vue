@@ -4223,7 +4223,7 @@ function startLocalExec() {
       ? b.startLocalGatewayWith(base)
       : b.startLocalGateway()
     if (!url) {
-      localMsg.value = '本机网关启动失败（端口 9978 被占用）'
+      localMsg.value = '本机网关启动失败（12 秒内未就绪：端口被占用，或网关进程崩了；到「维护 → 运行日志」看崩溃记录）'
       return
     }
     localGw.value = url

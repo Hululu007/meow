@@ -70,16 +70,20 @@ public class NodeService extends Service {
                 // 用户关了：别起来，但把状态写清楚（设置页要显示"已关闭"而不是"未运行"）
                 state(false, 0, "", "");
                 android.util.Log.i("MeowNode", "module disabled by user");
+                com.meow.tv.ProcessLog.append(this, "info", "node", "module disabled by user");
                 return;
             }
             if (!RuntimeModuleHost.nodeInstalled(getApplicationContext())) {
                 state(false, 0, "", "运行时模块未安装");
+                com.meow.tv.ProcessLog.append(this, "warn", "node", "runtime module not installed");
                 return;
             }
             String moduleVersion = RuntimeModuleHost.nodeVersion(getApplicationContext());
             NodeRuntimeApi api = RuntimeModuleHost.nodeEntry(getApplicationContext());
             if (api == null) {
                 state(false, 0, moduleVersion, "模块加载失败（DexClassLoader 或 .so）");
+                com.meow.tv.ProcessLog.append(this, "error", "node",
+                        "module load failed (DexClassLoader/.so)");
                 return;
             }
 
@@ -127,11 +131,15 @@ public class NodeService extends Service {
             String[] argv = new String[]{"node", script.getAbsolutePath()};
             android.util.Log.i("MeowNode", "starting node: " + script
                     + " (module " + moduleVersion + ", port " + port + ")");
+            com.meow.tv.ProcessLog.append(this, "info", "node",
+                    "starting node module=" + moduleVersion + " port=" + port);
             state(true, port, moduleVersion, "");
 
             // 阻塞：node 的 event loop 就跑在本线程
             int code = api.startProcess(payload.getAbsolutePath(), argv);
             android.util.Log.i("MeowNode", "node exited: " + code);
+            com.meow.tv.ProcessLog.append(this, code == 0 ? "info" : "warn", "node",
+                    "node exited code=" + code);
             state(false, port, moduleVersion, code == 0 ? "" : "node 退出码 " + code);
         } catch (Throwable t) {
             // AbstractMethodError / NoSuchMethodError = 模块实现了旧版 plugin-api，
@@ -145,6 +153,7 @@ public class NodeService extends Service {
             }
             state(false, 0, "", msg);
             android.util.Log.w("MeowNode", "node boot failed", t);
+            com.meow.tv.ProcessLog.append(this, "error", "node", "boot failed: " + msg);
         }
     }
 

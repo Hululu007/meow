@@ -1739,7 +1739,8 @@ public class ApiServer {
          * 站点名去加载类，回 404 或"该源在当前构建不可用"（AGENTS §4.3）。
          */
         if (path.equals("/api/trace") || path.equals("/api/trace/ingest")
-                || path.equals("/api/metrics") || path.equals("/api/diagnostics/bundle")) {
+                || path.equals("/api/metrics") || path.equals("/api/diagnostics/bundle")
+                || path.equals("/api/diagnostics/client")) {
             routes.TraceRoutes.handle(ex);
             return;
         }
@@ -2641,6 +2642,19 @@ public class ApiServer {
                 o.put("searchPoolMax", sp.getMaximumPoolSize());
                 o.put("fanoutActive", SITE_TIMEOUT_POOL.getActiveCount());
                 o.put("lastSearchMs", LAST_SEARCH_MS);
+                /*
+                 * 搜索池真实水位（2026-12-01）：active 只说明线程在忙，
+                 * 看不出"任务都堵在闸门上"或"慢闸门许可耗尽"。
+                 */
+                int inflight = SEARCH_INFLIGHT.get();
+                int running = SEARCH_RUNNING.get();
+                o.put("searchInflight", inflight);
+                o.put("searchRunning", running);
+                o.put("searchGateWait", Math.max(0, inflight - running));
+                o.put("searchSlowGatePermits", SEARCH_SLOW_GATE.availablePermits());
+                o.put("searchTimeouts", SEARCH_TIMEOUTS.get());
+                o.put("searchRounds", SEARCH_ROUNDS.get());
+                o.put("searchSlowEmptySkipped", SEARCH_SLOW_EMPTY_SKIPPED.get());
             } catch (Throwable ignored) {
                 // 池子拿不到就少这几个字段，不让 health 失败
             }
@@ -3101,6 +3115,29 @@ public class ApiServer {
         SEARCH_POOL.allowCoreThreadTimeOut(true);
     }
 
+    /*
+     * 搜索池可观测性（2026-12-01）。
+     *
+     * <p>「搜索卡死但没有任何异常」只能靠线程水位看出来：旧 health 只有
+     * searchActive/queue，看不到"提交后在闸门上等"和"慢闸门许可耗尽"。
+     * 这几个原子计数只在 worker 进入/拿到许可/超时时加减，开销可忽略。
+     */
+    /** 已进入 worker、还没结束的任务（含在闸门上等待的）。 */
+    private static final java.util.concurrent.atomic.AtomicInteger SEARCH_INFLIGHT =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 已拿到闸门、真正在跑 spider 的任务。 */
+    private static final java.util.concurrent.atomic.AtomicInteger SEARCH_RUNNING =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 单源等待超过预算、被放弃的累计次数（进程生命周期）。 */
+    private static final java.util.concurrent.atomic.AtomicLong SEARCH_TIMEOUTS =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** 完成的聚合搜索轮数。 */
+    private static final java.util.concurrent.atomic.AtomicLong SEARCH_ROUNDS =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** 被慢空退避跳过的源次数（累计）。 */
+    private static final java.util.concurrent.atomic.AtomicLong SEARCH_SLOW_EMPTY_SKIPPED =
+            new java.util.concurrent.atomic.AtomicLong();
+
     /** 把共享池的并发对齐到本轮 effThreads（core = max = want）。 */
     private static java.util.concurrent.ExecutorService sharedSearchPool(int effThreads) {
         try {
@@ -3175,13 +3212,47 @@ public class ApiServer {
             Class<?> ic = cl.loadClass("com.github.catvod.spider.Init");
             Object inst = ic.getMethod("get").invoke(null);
             if (inst == null) return;
-            java.lang.reflect.Field f = ic.getDeclaredField("c");
+            /*
+             * 字段名不能写死 c：肥猫系的 Init 是 c，别的包里可能是混淆名。
+             * 按**类型**（android.app.Application）找；找不到说明这个包不需要注入。
+             * 类型用字符串比，避免 shared 被 TV 单独编译时依赖 android stub。
+             */
+            java.lang.reflect.Field f = null;
+            for (java.lang.reflect.Field cand : ic.getDeclaredFields()) {
+                if ("android.app.Application".equals(cand.getType().getName())) {
+                    f = cand;
+                    break;
+                }
+            }
+            if (f == null) return;
             f.setAccessible(true);
             if (f.get(inst) != null) return;
-            // Application 也走反射：直接 new 会让 ApiServer 编译期依赖 android stub
-            // （见上面 init 调用处同一理由）。
-            Object app = cl.loadClass("android.app.Application")
-                    .getDeclaredConstructor().newInstance();
+            /*
+             * ★ 优先塞真实 Application（2026-12-01 极米投影仪实测）。
+             *
+             * 原实现无条件 new 一个 android.app.Application：它在 JVM 上是
+             * stub，getPackageName() 返回占位串；但在 Android 上这个实例
+             * 没有 attachBaseContext，内部 mBase == null —— 肥猫系
+             * Init.context().getPackageName() 直接 NPE：
+             *   Attempt to invoke virtual method 'String
+             *   android.content.Context.getPackageName()' on a null object reference
+             * 后端日志里表现为 /api/App99/detail、/api/AppRJ/detail 等一律 500。
+             *
+             * 真实 Context 由 platform.Bridge 注入（TV 是 appCtx，JVM 无则 null），
+             * 这里只写字段、不调 Init.init()，所以不会触发 2026-11-23 那个
+             * 「普通 jar 提前 init → searchContent JSONException」的回归。
+             */
+            Object app = null;
+            try {
+                app = platform.Bridge.context();
+            } catch (Throwable ignored) {
+            }
+            if (app == null || !f.getType().isInstance(app)) {
+                // Application 也走反射：直接 new 会让 ApiServer 编译期依赖 android stub
+                // （见上面 init 调用处同一理由）。
+                app = cl.loadClass("android.app.Application")
+                        .getDeclaredConstructor().newInstance();
+            }
             f.set(inst, app);
         } catch (Throwable ignored) {
         }
@@ -6798,6 +6869,7 @@ public class ApiServer {
         JSONObject req = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
         String wd = req.optString("wd", "");
         if (wd.isEmpty()) return "{\"groups\":[]}";
+        SEARCH_ROUNDS.incrementAndGet();
         int skippedDegraded = 0;
         /*
          * 噪音词表：用户自行维护（设置 → 搜索与源），命中即从聚合结果里剔除。
@@ -6890,6 +6962,7 @@ public class ApiServer {
              * 旧逻辑一个都拦不住，每轮各烧 3~6 秒。
              */
             int failedSkipped = 0;
+            int slowEmptySkipped = 0;
             for (String s : targets) {
                 if (isSiteSkipped(s)) {
                     skipped++;
@@ -6905,6 +6978,15 @@ public class ApiServer {
                 }
                 if (routes.HealthRoutes.isTimeoutSkipped(s)) {
                     timeoutSkipped++;
+                    continue;
+                }
+                /*
+                 * 慢且空（结构性慢源 Gulu 这类）：连续 3 次跑满预算还是空，
+                 * 临时不提交。否则每轮都要为它等 10 秒，而它什么也不给。
+                 * 有内容或快速返回会清零，TTL 到期自动再试一次。
+                 */
+                if (routes.HealthRoutes.isSlowEmptySkipped(s)) {
+                    slowEmptySkipped++;
                     continue;
                 }
                 alive.add(s);
@@ -6923,6 +7005,13 @@ public class ApiServer {
                 core.LogBuffer.info("search",
                         "跳过 " + timeoutSkipped + " 个连续超时源（下轮有成功即恢复）");
                 System.err.println("[search] skip " + timeoutSkipped + " timeout sites");
+            }
+            if (slowEmptySkipped > 0) {
+                SEARCH_SLOW_EMPTY_SKIPPED.addAndGet(slowEmptySkipped);
+                core.LogBuffer.info("search",
+                        "跳过 " + slowEmptySkipped + " 个慢空源（连续 3 次跑满预算无结果，"
+                                + "5 分钟起退避；有内容即恢复）");
+                System.err.println("[search] skip " + slowEmptySkipped + " slow-empty sites");
             }
             if (!alive.isEmpty()) {
                 /*
@@ -7281,10 +7370,25 @@ public class ApiServer {
             try {
                 f = done.submit(() -> {
                     boolean acquired = false;
+                    boolean running = false;
+                    SEARCH_INFLIGHT.incrementAndGet();
                     try {
                         try {
-                            siteGate.acquire();
-                            acquired = true;
+                            /*
+                             * ★ 有界获取，不能无限等（2026-12-01 OECT 死锁实测）。
+                             *
+                             * 慢源闸门只有 3 个许可，且历史 bug 里释放的是**主闸门**，
+                             * 三个许可被永久泄漏后，后续慢源任务在 acquire 上永久阻塞；
+                             * 共享池工作线程一个个被占满，整轮搜索 0 条、后续搜索也 0 条，
+                             * 只能重启后端（jstack 实测 8 个 meow-search 全卡在这里）。
+                             * 现在：许可等不到就放弃这个源，绝不让一个源拖死整池。
+                             */
+                            acquired = siteGate.tryAcquire(
+                                    Math.max(2_000L, siteBudget),
+                                    java.util.concurrent.TimeUnit.MILLISECONDS);
+                            if (!acquired) return "";
+                            SEARCH_RUNNING.incrementAndGet();
+                            running = true;
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                             return "";
@@ -7362,6 +7466,7 @@ public class ApiServer {
                             } catch (java.util.concurrent.TimeoutException te) {
                                 // 放弃等待并尽量取消；取消不掉由 effThreads+8 的缓冲位兜住。
                                 // 记一次超时：连续 2 次下一轮就不再提交这个源。
+                                SEARCH_TIMEOUTS.incrementAndGet();
                                 inner.cancel(true);
                                 if (task != null && !task.traceId.isEmpty()) {
                                     core.TraceStore.addSpanTo(task.traceId, "search.site", s,
@@ -7389,9 +7494,19 @@ public class ApiServer {
                             if (cost > 3_000L) System.err.println("[search] slow " + s + " " + cost + "ms");
                         }
                     } finally {
-                        // 任何 return 都要归还许可，否则闸门漏一次，
-                        // 后续搜索的并发就永久少一格。
-                        if (acquired) gate.release();
+                        /*
+                         * ★ 必须归还**用来申请的那个**闸门（siteGate）。
+                         *
+                         * 踩过（2026-12-01 OECT 实测）：这里原来写的是 gate.release()，
+                         * 而 acquire 用的是慢源独立闸门 siteGate —— 慢源每跑一次，
+                         * 慢闸门少一个许可、主闸门多一个。3 个慢源之后慢闸门归零，
+                         * 后续慢源任务永久阻塞，把 8~12 个搜索工作线程全部占死，
+                         * 整轮 0 条、以后每轮都 0 条，只能重启后端。
+                         * 慢源分流（2026-11-29 1.3.4）引入，是本次「一直在搜索」的根因。
+                         */
+                        if (running) SEARCH_RUNNING.decrementAndGet();
+                        if (acquired) siteGate.release();
+                        SEARCH_INFLIGHT.decrementAndGet();
                     }
                 });
             } catch (java.util.concurrent.RejectedExecutionException rex) {
@@ -10772,8 +10887,12 @@ public class ApiServer {
          * 270 个源 × 10 个热词 = 2700 条，每条原始 JSON 平均 2~5KB
          * → 最坏约 13MB。容器堆 512MB，这个占比可接受；
          * 再多就 LRU 淘汰最久未用的。
+         *
+         * 32 位 Android 压到 1000：那类设备 ART 的 abort 与 live set 大小相关，
+         * 搜索缓存是纯内存常驻对象；1000 条仍覆盖 10 个热词 × 100 源，
+         * 命中率略降但每次 GC 要标记的对象少一半以上。
          */
-        private static final int MAX = 3000;
+        private static final int MAX = is32BitAndroid() ? 1000 : 3000;
 
         private final java.util.LinkedHashMap<String, Object[]> map =
                 new java.util.LinkedHashMap<>(256, 0.75f, true);
@@ -17727,6 +17846,7 @@ public class ApiServer {
                         .put("costEmaMs", h.costEmaMs)
                         .put("slowStreak", h.slowStreak)
                         .put("softTimeout", h.softTimeout)
+                        .put("slowEmptyStreak", h.slowEmptyStreak)
                         .put("timeoutStreak", h.timeoutStreak)
                         .put("lastTimeoutAt", h.lastTimeoutAt)
                         .put("lastOkAt", h.lastOkAt)
@@ -17734,6 +17854,7 @@ public class ApiServer {
                         // 与后端搜索时的真实跳过判据同源，前端不再自己猜
                         .put("skippedTimeout", routes.HealthRoutes.isTimeoutSkipped(e.getKey()))
                         .put("skippedFailed", routes.HealthRoutes.isFailedSkipped(e.getKey()))
+                        .put("skippedSlowEmpty", routes.HealthRoutes.isSlowEmptySkipped(e.getKey()))
                         .put("lastError", h.lastError));
             }
             arr.put(o);
@@ -17859,6 +17980,7 @@ public class ApiServer {
                         .put("unsupported", h.unsupported)
                         .put("lastCount", h.lastCount)
                         .put("lastCostMs", h.lastCostMs)
+                        .put("slowEmptyStreak", h.slowEmptyStreak)
                         .put("timeoutStreak", h.timeoutStreak)
                         .put("lastTimeoutAt", h.lastTimeoutAt)
                         .put("lastOkAt", h.lastOkAt)
@@ -17866,6 +17988,7 @@ public class ApiServer {
                         // 与后端搜索时的真实跳过判据同源，前端不再自己猜
                         .put("skippedTimeout", routes.HealthRoutes.isTimeoutSkipped(e.getKey()))
                         .put("skippedFailed", routes.HealthRoutes.isFailedSkipped(e.getKey()))
+                        .put("skippedSlowEmpty", routes.HealthRoutes.isSlowEmptySkipped(e.getKey()))
                         .put("lastError", h.lastError));
             }
             arr.put(o);

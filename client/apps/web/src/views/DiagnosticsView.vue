@@ -14,6 +14,7 @@ import { useRouter } from 'vue-router'
 import { apiBase } from '@/api'
 import { listTraces, type TraceRecord } from '@/trace'
 import { meowDoctor, type DoctorCheck } from '@/ai/traceTools'
+import { readClientLogs, readEvents } from '@/api/logs'
 
 const router = useRouter()
 
@@ -192,9 +193,60 @@ async function runDoctor(): Promise<void> {
 }
 
 /** 诊断包下载：带写令牌（自部署设了 authToken 时 GET 也要带）。 */
+/** 诊断包里的 URL 去掉 query（可能有 token），只留 origin+path。 */
+function redactText(s: string): string {
+  return String(s || '').replace(/https?:\/\/[^\s"'<>]+/g, (u) => {
+    try {
+      const x = new URL(u)
+      return x.origin + x.pathname
+    } catch {
+      return u.split('?')[0]
+    }
+  })
+}
+
+/** 前端现场：客户端事件、网络失败、原生网关状态/崩溃记录。 */
+function clientSnapshot(): Record<string, unknown> {
+  const events = [...readClientLogs(), ...readEvents()]
+    .sort((a, b) => a.at - b.at)
+    .slice(-300)
+    .map((e) => ({
+      at: e.at,
+      level: e.level,
+      tag: e.tag,
+      text: redactText(String(e.text || '')).slice(0, 800),
+    }))
+  let native: Record<string, unknown> | null = null
+  try {
+    const tv = (window as unknown as {
+      meowTv?: { connState?: () => string; crashLog?: () => string }
+    }).meowTv
+    const raw = tv?.connState?.()
+    native = {
+      conn: raw ? JSON.parse(raw) : null,
+      crash: redactText(String(tv?.crashLog?.() || '')).slice(0, 4000),
+    }
+  } catch {
+    native = null
+  }
+  return { generatedAt: Date.now(), route: location.hash, events, native }
+}
+
+/** 诊断包下载：先把客户端现场 POST 给后端，再取 zip（包内含 client.json）。 */
 async function downloadBundle(): Promise<void> {
   try {
     const token = localStorage.getItem('meow.authToken') || ''
+    const headers: Record<string, string> = {}
+    if (token) headers['X-Meow-Token'] = token
+    try {
+      await fetch(`${apiBase()}/api/diagnostics/client`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(clientSnapshot()),
+      })
+    } catch {
+      /* 旧后端没有这个端点：仍然下载服务端部分 */
+    }
     const r = await fetch(`${apiBase()}/api/diagnostics/bundle`, {
       headers: token ? { 'X-Meow-Token': token } : undefined,
     })

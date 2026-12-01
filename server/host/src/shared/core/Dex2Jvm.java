@@ -224,11 +224,28 @@ public final class Dex2Jvm {
      */
     public static File convertLocal(File src) {
         if (!Jars.isJvm() || src == null || !src.isFile()) return src;
-        File tool = resolveTool();
-        if (tool == null) return src;
         try {
             JarInfo info = inspect(src);
-            if (info.hasSpiderClass || info.hasNative || !info.hasDex) return src;
+            /*
+             * 已经是 class 形态的 spider jar：也要过一遍 DexJvmFix。
+             *
+             * 2026-12-01 OECT 实测：配置里的 spiderJvm 是**外部工具转好的 class jar**
+             * （不是我们 d2j 转的），里面同样带着 `new Object` 译错——AppDrama 系
+             * （干饭/一碗/再来/行动 的 JVM 版）detail 抛
+             * `ArrayStoreException: java.lang.Object` / `AbstractMethodError`。
+             * 原逻辑 `hasSpiderClass → return src` 把这类包直接放过去了，
+             * 只有 dex→class 转换产物才享用到修补。
+             *
+             * 不改原文件（md5 还要对得上配置），复制到 converted/<sha>-classfix1-jvm.jar
+             * 后修补；没有可修补点位就继续用原文件。
+             */
+            if (!info.hasDex) {
+                if (info.hasSpiderClass && !info.hasNative) return fixClassJar(src);
+                return src;
+            }
+            if (info.hasSpiderClass || info.hasNative) return src;
+            File tool = resolveTool();
+            if (tool == null) return src;
             String sha = sha256(src);
             String toolTag = toolTag(tool);
             File dir = DataPaths.dir("jars/converted").toFile();
@@ -254,6 +271,45 @@ public final class Dex2Jvm {
             applyJvmFix(out);
             return out;
         } catch (Throwable t) {
+            return src;
+        }
+    }
+
+    /**
+     * 给**已是 class 形态**的 spider jar 修补 d2j 的 {@code new Object} 缺陷。
+     *
+     * <p>缓存文件用 sha256 键（原文件不变，配置里的 md5 校验不受影响）。
+     * 没有可修补点位、修补失败或校验不过时返回原文件——绝不把本来能用的包弄挂。
+     *
+     * <p>修补版本号写在文件名里（classfix1）：换算法时改这个名字即可让旧缓存失效。
+     */
+    private static File fixClassJar(File src) {
+        try {
+            String sha = sha256(src);
+            File dir = DataPaths.dir("jars/converted").toFile();
+            if (!dir.exists() && !dir.mkdirs()) return src;
+            File out = new File(dir, sha + "-classfix1-jvm.jar");
+            File cached = validCache(out);
+            if (cached != null) return cached;
+            File tmp = Files.createTempFile(dir.toPath(), out.getName() + ".", ".part").toFile();
+            try {
+                Files.copy(src.toPath(), tmp.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                DexJvmFix.Result r = DexJvmFix.patchJar(tmp);
+                if (r == null || r.sites == 0) return src;
+                if (validate(tmp) != null) return src;
+                Files.move(tmp.toPath(), out.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                LogBuffer.info("dex2jvm", "修补 class jar 的 d2j 缺陷 " + r
+                        + " ← " + src.getName());
+                return out;
+            } finally {
+                tmp.delete();
+            }
+        } catch (Throwable t) {
+            LogBuffer.warn("dex2jvm", "class jar 修补异常（保留原文件）: "
+                    + t.getClass().getSimpleName());
             return src;
         }
     }
