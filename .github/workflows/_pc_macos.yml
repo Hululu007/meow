@@ -171,9 +171,9 @@ jobs:
           [ -n "$SRC" ] && SRC="client/apps/desktop/src-tauri/target/$T/release/bundle/dmg/$SRC"
           [ -f "$SRC" ] || { echo "::error::找不到 dmg（期望版本 $V，目录内容如下）"; ls -R "client/apps/desktop/src-tauri/target/$T/release/bundle" 2>/dev/null || true; exit 1; }
           # 收集名统一成唯一规范名（唯一名切换 2026-12-01）：
-          #   05-macos-<arch>-<ver>.dmg（前缀决定 Release 资产排序）
+          #   Meow_05_macos_<arch>_<ver>.dmg（前缀决定 Release 资产排序）
           REALV=$(basename "$SRC" | sed -n 's/^Meow[-_]\([0-9][0-9.]*\)[-_].*/\1/p')
-          OUT="${{ runner.temp }}/macos-out/05-macos-${A}-${REALV:-$V}.dmg"
+          OUT="${{ runner.temp }}/macos-out/Meow_05_macos_${A}_${REALV:-$V}.dmg"
           cp "$SRC" "$OUT"
           echo "收集：$(basename "$SRC") -> $(basename "$OUT")"
           if [ -n "$REALV" ] && [ "$REALV" != "$V" ]; then

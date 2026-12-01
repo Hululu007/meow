@@ -249,10 +249,10 @@ describe('应用更新：下载文件名', () => {
   it('url 没有文件名时给平台默认名', () => {
     expect(
       fileNameFor({ version: '1', url: 'http://x/', sha256: 'y', size: 0, packageId: APP_TV_ID }),
-    ).toBe('meow-tv.apk')
+    ).toBe('Meow_02_tv.apk')
     expect(
       fileNameFor({ version: '1', url: 'http://x/', sha256: 'y', size: 0, packageId: APP_PC_ID }),
-    ).toBe('meow-setup.exe')
+    ).toBe('Meow_04_win_setup.exe')
   })
 })
 

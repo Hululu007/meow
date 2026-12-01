@@ -181,8 +181,9 @@ jobs:
             else
               continue
             fi
-            # 唯一名：05-macos-<arch>-<id>-<ver>.zip（前缀决定 Release 排序）
-            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/05-macos-${{ matrix.asset }}-${id}-${ver}.zip" "$id")
+            # 唯一名：Meow_05_macos_<arch>_<id 下划线>_<ver>.zip
+            id2=$(printf '%s' "$id" | tr '-' '_')
+            (cd server/build/plugins && zip -qry "$OLDPWD/out-plugins/Meow_05_macos_${{ matrix.asset }}_${id2}_${ver}.zip" "$id")
           done
           ls -lh out-plugins
 

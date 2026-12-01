@@ -63,7 +63,7 @@ foreach ($r in $rels) {
     if (-not $r.published_at) { continue }
     $pub = [datetimeoffset]::Parse([string]$r.published_at)
     foreach ($a in @($r.assets)) {
-        $vm = [regex]::Match([string]$a.name, '^(?:03-ios|Meow-unsigned)-(\d+\.\d+\.\d+)\.ipa$')
+        $vm = [regex]::Match([string]$a.name, '^(?:Meow_03_ios_|03-ios-|Meow-unsigned-)(\d+\.\d+\.\d+)\.ipa$')
         if (-not $vm.Success) { continue }
         $ver = $vm.Groups[1].Value
         # 同一版本出现在多个 release（重跑/补发）：保留发布时间最晚的那条
@@ -80,7 +80,7 @@ foreach ($r in $rels) {
         }
     }
 }
-if ($byVer.Count -eq 0) { throw 'Releases 里没有任何 Meow-unsigned-<版本>.ipa（发过 iOS 包之后再跑）' }
+if ($byVer.Count -eq 0) { throw 'Releases 里没有任何 03-ios-<版本>.ipa / Meow-unsigned-<版本>.ipa（发过 iOS 包之后再跑）' }
 
 $entries = @($byVer.Values | Sort-Object -Property { [version]$_.version } -Descending)
 

@@ -37,8 +37,8 @@
 # 产物
 # ═══════════════════════════════════════════════════════════════════════
 #
-#   meow_<version>_x86.fpk   platform=x86  （meowd: x86_64 musl static-pie）
-#   meow_<version>_arm.fpk   platform=arm  （meowd: aarch64 musl static）
+#   Meow_01_fnos_x86_<version>.fpk   platform=x86  （meowd: x86_64 musl static-pie）
+#   Meow_01_fnos_arm_<version>.fpk   platform=arm  （meowd: aarch64 musl static）
 #
 # 命名里带架构：官方 manifest 的 `all` 只允许「包内不含架构相关二进制」，
 # 我们的 bin/meowd 是 ELF，必须按架构分包（见 docs 的 manifest 原文）。
@@ -187,7 +187,7 @@ jobs:
           TAG="${GITHUB_REF#refs/tags/}"
           VER="${{ steps.v.outputs.version }}"
           if [ "fpk-v$VER" != "$TAG" ]; then
-            echo "::error::tag=$TAG 与版本号 fpk-v$VER 不一致（产物会叫 meow_${VER}_*.fpk）"
+            echo "::error::tag=$TAG 与版本号 fpk-v$VER 不一致（产物会叫 Meow_01_fnos_*_${VER}.fpk）"
             exit 1
           fi
           echo "OK: $TAG"
@@ -414,7 +414,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          FPK="$OUT/meow_${VERSION}_${PLATFORM}.fpk"
+          FPK="$OUT/Meow_01_fnos_${PLATFORM}_${VERSION}.fpk"
           test -f "$FPK"
           U="$OUT/verify"
           rm -rf "$U"; mkdir -p "$U/app"
@@ -518,7 +518,7 @@ jobs:
         run: |
           set -euo pipefail
           for arch in x86 arm; do
-            FPK="$ART/$arch/meow_${VER}_${arch}.fpk"
+            FPK="$ART/$arch/Meow_01_fnos_${arch}_${VER}.fpk"
             SHAF="$FPK.sha256"
             [ -s "$FPK" ] || { echo "::error::缺少 $FPK"; exit 1; }
             [ -s "$SHAF" ] || { echo "::error::缺少 $SHAF"; exit 1; }
@@ -620,6 +620,25 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "发布版本：$VER（tag=$TAG）"
 
+      - name: 确定 fpk 资产名（新旧命名兼容）
+        id: names
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::索引未更新：$*"; exit 1; }
+          ASSETS="$(gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null || true)"
+          [ -n "$ASSETS" ] || fail "读不到 Release $TAG 的资产列表"
+          for arch in x86 arm; do
+            # 新名（1.3.9+）优先，旧名（<=1.3.8）兜底
+            N="$(printf '%s\n' "$ASSETS" | grep -E "^Meow_01_fnos_${arch}_[0-9]+\.[0-9]+\.[0-9]+\.fpk$" | head -1 || true)"
+            [ -n "$N" ] || N="$(printf '%s\n' "$ASSETS" | grep -E "^meow_[0-9]+\.[0-9]+\.[0-9]+_${arch}\.fpk$" | head -1 || true)"
+            [ -n "$N" ] || fail "Release $TAG 里没有 $arch 的 fpk（新名/旧名都没找到）"
+            echo "${arch}_name=$N" >> "$GITHUB_OUTPUT"
+            echo "$arch -> $N"
+          done
+
       - name: 从 Release 取 fpk 资产
         shell: bash
         env:
@@ -632,16 +651,19 @@ jobs:
           mkdir -p dl artifacts/x86 artifacts/arm
           # 没有匹配资产时 gh 退出非 0（no assets match the file pattern），
           # 这里换成一句人话：多半是全量链的 fpk job 没跑/失败。
-          gh release download "$TAG" --pattern 'meow_*.fpk' --dir dl \
-            || fail "Release $TAG 里没有 meow_*.fpk 资产（这版没打 fpk？）"
+          XNAME='${{ steps.names.outputs.x86_name }}'
+          ANAME='${{ steps.names.outputs.arm_name }}'
+          gh release download "$TAG" -p "$XNAME" -p "$ANAME" --dir dl \
+            || fail "Release $TAG 里没有 $XNAME / $ANAME"
           for arch in x86 arm; do
-            SRC="dl/meow_${VER}_${arch}.fpk"
-            [ -s "$SRC" ] || fail "Release 缺 meow_${VER}_${arch}.fpk（双架构是硬条件）"
+            case "$arch" in x86) N="$XNAME" ;; arm) N="$ANAME" ;; esac
+            SRC="dl/$N"
+            [ -s "$SRC" ] || fail "Release 缺 $N（双架构是硬条件）"
             cp "$SRC" "artifacts/$arch/"
             # 口径与构建阶段一致：单行 `sha256sum --text`，第二列只记文件名。
             # --text 必需：MSYS 的 sha256sum 默认 binary 模式会写成 `*文件名`。
             ( cd "artifacts/$arch" \
-              && sha256sum --text "meow_${VER}_${arch}.fpk" > "meow_${VER}_${arch}.fpk.sha256" )
+              && sha256sum --text "$N" > "$N.sha256" )
           done
           ls -l artifacts/x86 artifacts/arm
 
@@ -655,8 +677,11 @@ jobs:
         run: |
           set -euo pipefail
           fail() { echo "::error::索引未更新：$*"; exit 1; }
+          XNAME='${{ steps.names.outputs.x86_name }}'
+          ANAME='${{ steps.names.outputs.arm_name }}'
           for arch in x86 arm; do
-            FPK="$ART/$arch/meow_${VER}_${arch}.fpk"
+            case "$arch" in x86) N="$XNAME" ;; arm) N="$ANAME" ;; esac
+            FPK="$ART/$arch/$N"
             SHAF="$FPK.sha256"
             [ -s "$FPK" ] || fail "缺少产物 $FPK"
             [ -s "$SHAF" ] || fail "缺少校验文件 $SHAF"
@@ -808,8 +833,8 @@ jobs:
           ENTRY="$GITHUB_WORKSPACE/entry.json"
           jq -n \
             --arg now "$NOW" --arg notes "$NOTES" --arg osmin "$OSMIN" \
-            --arg xsha "$X_SHA" --argjson xsize "$X_SIZE" --arg xurl "$BASE/meow_${VER}_x86.fpk" \
-            --arg asha "$A_SHA" --argjson asize "$A_SIZE" --arg aurl "$BASE/meow_${VER}_arm.fpk" \
+            --arg xsha "$X_SHA" --argjson xsize "$X_SIZE" --arg xurl "$BASE/${{ steps.names.outputs.x86_name }}" \
+            --arg asha "$A_SHA" --argjson asize "$A_SIZE" --arg aurl "$BASE/${{ steps.names.outputs.arm_name }}" \
             '{
               changelog: $notes,
               updated_at: $now,
@@ -941,8 +966,8 @@ jobs:
           #   代价：gitee 镜像只能镜像索引，包体仍走 GitHub（国内可能慢）。
           # ★ 不用 gitee：镜像仓库里没有包体，相对路径会 404。
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          XURL="${BASE}/meow_${VER}_x86.fpk"
-          AURL="${BASE}/meow_${VER}_arm.fpk"
+          XURL="${BASE}/${{ steps.names.outputs.x86_name }}"
+          AURL="${BASE}/${{ steps.names.outputs.arm_name }}"
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           # 只赋值 apps.meow.releases[$ver]；同版本重跑会覆盖自己那条，
@@ -990,7 +1015,8 @@ jobs:
           #   Release 绝对直链，库内没有包体。校验资产确实存在于本次 Release
           #   （sha/size 已由上游步骤从发布资产算出，这里只断言本地有产物可核对）。
           for arch in x86 arm; do
-            SRC="$ART/$arch/meow_${VER}_${arch}.fpk"
+            case "$arch" in x86) N='${{ steps.names.outputs.x86_name }}' ;; arm) N='${{ steps.names.outputs.arm_name }}' ;; esac
+            SRC="$ART/$arch/$N"
             [ -s "$SRC" ] || fail "缺少 $SRC，索引里的直链会指向不存在的资产"
           done
           echo "索引已写入主仓 Release 直链（不落包体到 FnDepot）"

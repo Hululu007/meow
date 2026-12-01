@@ -234,16 +234,18 @@ jobs:
             echo "ok $abi $(du -h "$apk" | cut -f1) $(sha256sum "$apk" | cut -c1-12)"
           done
 
-      - name: 统一产物名（02-tv-*）
-        # 唯一名切换（2026-12-01）：02-tv-node-<abi>-<ver>.apk / 02-tv-python-...
-        # 前缀决定 Release 资产排序；不改构建脚本，只在收集时改名。
+      - name: 统一产物名（Meow_02_tv_*）
+        # 唯一名：Meow_02_tv_node_<abi 下划线>_<ver>.apk / Meow_02_tv_python_...
+        # 不改构建脚本，只在收集时改名。
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p out
           shopt -s nullglob
           for f in release/runtime-node-*/tv-node-*.apk release/runtime-python-*/tv-python-*.apk; do
-            cp "$f" "out/02-$(basename "$f")"
+            b=$(basename "$f")
+            base=$(printf '%s' "$b" | sed 's/\.apk$//' | tr '-' '_')
+            cp "$f" "out/Meow_02_${base}.apk"
           done
           ls -lh out
 

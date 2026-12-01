@@ -358,21 +358,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/build-plugins
 
 | 产物 | 本地 | CI（Release 附件，1.3.9+ 唯一名） |
 |---|---|---|
-| fnOS | `猫窝_0.9.17_x86.fpk` | `meow_0.9.17_x86.fpk`（+ `01-fnos-x86.fpk` 排序别名） |
-| TV | `猫窝-TV-0.9.17.apk` | `02-tv-0.9.17.apk` |
-| TV 模块 | `tv-node-<abi>-18.20.4.x.apk` | `02-tv-node-<abi>-18.20.4.x.apk` |
-| iOS（未签名） | —（CI 专属） | `03-ios-<版本>.ipa`（+ 固定名 `Meow-unsigned.ipa`） |
-| Windows 安装包 | `猫窝_0.9.17_x64-setup.exe` | `04-win-setup-0.9.17.exe` |
-| Windows 裸 exe | `猫窝-裸exe-0.9.17.exe` | `04-win-bare-0.9.17.exe` |
-| Windows 插件 | `apiserver-0.9.17.zip` 等 | `04-win-<id>-<版本>.zip` |
-| macOS dmg | —（CI / VM 专属） | `05-macos-<arch>-<版本>.dmg` |
-| macOS 插件 | — | `05-macos-<arch>-<id>-<版本>.zip` |
+| fnOS | `猫窝_0.9.17_x86.fpk` | `Meow_01_fnos_x86_0.9.17.fpk` |
+| TV | `猫窝-TV-0.9.17.apk` | `Meow_02_tv_0.9.17.apk` |
+| TV 模块 | `tv-node-<abi>-18.20.4.x.apk` | `Meow_02_tv_node_<abi>_18.20.4.x.apk` |
+| iOS（未签名） | —（CI 专属） | `Meow_03_ios_<版本>.ipa`（+ 固定名 `Meow-unsigned.ipa`） |
+| Windows 安装包 | `猫窝_0.9.17_x64-setup.exe` | `Meow_04_win_setup_0.9.17.exe` |
+| Windows 裸 exe | `猫窝-裸exe-0.9.17.exe` | `Meow_04_win_bare_0.9.17.exe` |
+| Windows 插件 | `apiserver-0.9.17.zip` 等 | `Meow_04_win_<id>_<版本>.zip` |
+| macOS dmg | —（CI / VM 专属） | `Meow_05_macos_<arch>_<版本>.dmg` |
+| macOS 插件 | — | `Meow_05_macos_<arch>_<id>_<版本>.zip` |
 
 前缀即平台，同时决定 GitHub Release 资产排序（`01 fnOS → 02 TV → 03 iOS → 04 Windows → 05 macOS`）。
 
-两个例外仍保留固定名：
-- `Meow-unsigned.ipa` —— 侧载教程/AltStore 用，始终指向最新；
-- `01-fnos-*.fpk` —— fpk 的历史索引依赖 `meow_<版本>_<arch>.fpk`，额外复制一份排序别名。
+唯一保留的固定名：`Meow-unsigned.ipa` —— 侧载教程/AltStore 用，始终指向最新。
+（fpk 从 1.3.9 起也改成了 `Meow_01_fnos_<arch>_<版本>.fpk`；旧版 Release 仍是 `meow_<版本>_<arch>.fpk`，
+fnOS 索引按 Release 实际资产名写 url，新旧都能解析。）
 
 1.3.8 及以前是旧名（`meow-setup-*` / `Meow-*-macos-*` / `apiserver-*`），
 清单 url 由 sync-packages 按版本生成，旧版客户端不受影响。
@@ -403,7 +403,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/build-plugins
 | `tv-verify-1.0.10` | 什么都不跑——前缀后不是数字 | ❌ | — | 0 |
 
 > **产物体积（1.2.22 实测；构建期按平台裁剪 guard-libs 后）**
-> `apiserver-*.zip` ≈46MB；`meow_*_x86.fpk` ≈38MB、`arm` ≈37MB；Docker apiserver 镜像的
+> `Meow_04_win_apiserver_*.zip` ≈46MB；`Meow_01_fnos_*_*.fpk` ≈38MB、`arm` ≈37MB；Docker apiserver 镜像的
 > 拉取体积比 1.2.21 少约 18MB。`server/host/guard-libs` 源目录 34MB（unidbg / unicorn /
 > keystone 等），构建时只保留目标 CPU 平台的原生库 → 15~16MB，规则与断言见
 > `server/tools/guard/trim-guard-libs.sh`（Windows 用同名 `.ps1`）。**不要因为这组数字

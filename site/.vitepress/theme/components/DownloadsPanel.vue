@@ -40,7 +40,7 @@ function fmtSize(n?: number) {
 function macDmg(arch: 'arm64' | 'x64') {
   const v = appVersion.value
   if (!v) return 'https://github.com/upchr/meow/releases/latest'
-  return `https://github.com/upchr/meow/releases/latest/download/05-macos-${arch}-${v}.dmg`
+  return `https://github.com/upchr/meow/releases/latest/download/Meow_05_macos_${arch}_${v}.dmg`
 }
 
 async function copySha(name: string, sha?: string) {
@@ -147,7 +147,7 @@ onMounted(async () => {
 
 <article class="mw-dl-card">
         <h3>Windows</h3>
-        <p class="mw-dl-file">04-win-setup{{ appVersion ? `-${appVersion}` : '' }}.exe</p>
+        <p class="mw-dl-file">Meow_04_win_setup_{{ appVersion || '<版本>' }}.exe</p>
         <p class="mw-dl-meta">{{ fmtSize(pc?.size) || '安装版 · NSIS' }}</p>
         <a
           v-if="pc?.url"
@@ -179,8 +179,8 @@ onMounted(async () => {
 <article class="mw-dl-card">
         <h3>macOS</h3>
         <p class="mw-dl-file">
-          05-macos-arm64-{{ appVersion || '<版本>' }}.dmg<br />
-          05-macos-x64-{{ appVersion || '<版本>' }}.dmg
+          Meow_05_macos_arm64_{{ appVersion || '<版本>' }}.dmg<br />
+          Meow_05_macos_x64_{{ appVersion || '<版本>' }}.dmg
         </p>
         <p class="mw-dl-meta">Apple 芯片 / Intel 按机器选 · 未签名，右键打开</p>
         <a

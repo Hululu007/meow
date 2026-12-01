@@ -18,7 +18,7 @@ const platforms = [
     title: '壳与插件分离',
     desc: '安装包约 6 MB，后端与运行时按需从插件源拉取，校验后原子替换。',
     points: ['首次打开提示「后端未连接」是设计', '端口 9979 起自动协商', '插件失败自动回滚'],
-    code: '04-win-setup-x.y.z.exe',
+    code: 'Meow_04_win_setup_x.y.z.exe',
     href: withBase('/guide/pc.html'),
     action: '安装与插件',
   },
