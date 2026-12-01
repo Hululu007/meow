@@ -383,7 +383,7 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
 | 5 | 未签名分发 | 中：用户安装门槛高 | P1 上 Developer ID + 公证 |
 | 6 | pyrt wheel 平台差异 | 中 | 用 python-build-standalone 预编译包，不本地编 |
 | 7 | VM 是 Intel，arm64 行为验不到 | 高（发布前） | P1 必须上 arm64 runner 或真机冒烟 |
-| 8 | VM 在 dmg 打包阶段**两次**内核 panic（2026-12-01 实测：13:02 一次、13:08 dmg 产出后一次，`Kernel-*.panic`，shutdown cause 3） | 高：本地构建机不稳定，重启后 `/tmp` 清空、GUI 登录丢失（dmg 打包需要 Finder） | **dmg 仍能产出**（panic 在产出后）；日常用 `--bundles app` + 手动 `hdiutil create` 兜底；正式 dmg 交给 CI runner（无此问题）。长期查 reims-vgpu 与 hdiutil 的组合 |
+| 8 | VM 在 dmg 打包阶段内核 panic **1 次**（2026-12-01 13:02，`Kernel-*.panic`，shutdown cause 3）；13:08 再次打包成功，期间 SSH 短暂拒连属负载而非重启（`uptime` 连续） | 中：本地构建机偶发不稳定，重启后 `/tmp` 清空、GUI 登录丢失（dmg 打包需要 Finder） | dmg 能产出；日常用 `--bundles app` + 手动 `hdiutil create`（`DMG_MODE=hdiutil`）兜底；正式 dmg 交给 CI runner。长期查 reims-vgpu 与 hdiutil 的组合 |
 
 ---
 
