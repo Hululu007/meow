@@ -49,6 +49,7 @@
 | fnOS 套件 / fpk / 应用中心 | `guide/fnos.md`、`dev/fnos-gateway-auth.md` |
 | 更新中心 / 版本历史 / updates 分支 | `guide/upgrade.md`、`reference/downloads.md` |
 | 端 / 设备 / 尺寸判据（四层） | `dev/device-adaptive.md`（唯一真源）、`dev/frontend.md`、涉及的 UI 页 |
+| macOS 桌面端 / dmg 构建与发布 | `dev/macos-dmg-plan.md`、`dev/macos-build-vm.md`（**设计稿，未实施**） |
 
 未列出的 `dev/*.md` 按其主题归属就近合并到上面某一行，不要让它谁都不挂。
 

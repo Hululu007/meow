@@ -81,6 +81,7 @@ const devSidebar = [
       { text: 'iOS 端接入（IPA）', link: '/dev/ios-integration' },
       { text: 'iOS 运行时（js / py 源）', link: '/dev/ios-runtime' },
       { text: 'macOS 构建机（IPA 打包）', link: '/dev/macos-build-vm' },
+      { text: 'macOS 桌面端（dmg 方案）', link: '/dev/macos-dmg-plan' },
     ],
   },
   {
