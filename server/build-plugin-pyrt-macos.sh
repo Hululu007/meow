@@ -27,8 +27,14 @@ PY="$OUT/python/bin/python3"
 if [ ! -x "$PY" ]; then
     URL="${PBS_URL:-}"
     if [ -z "$URL" ]; then
-        URL=$(curl -sL --max-time 25 https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest \
-            | grep -o "https://[^\"]*cpython-3\.12[^\"]*-${ARCH}-apple-darwin-install_only\.tar\.gz" | head -1 || true)
+        # GitHub API 有匿名限流（实测 403 rate limit），改从 release 页面抓：
+        # latest 先重定向拿 tag，再取 expanded_assets 的资产名。
+        TAG=$(curl -sIL -o /dev/null -w '%{url_effective}' --max-time 25 \
+            https://github.com/astral-sh/python-build-standalone/releases/latest | sed 's#.*/tag/##')
+        ASSET=$(curl -sL --max-time 30 \
+            "https://github.com/astral-sh/python-build-standalone/releases/expanded_assets/$TAG" \
+            | grep -o "cpython-3\.12[^\"]*-${ARCH}-apple-darwin-install_only\.tar\.gz" | head -1 || true)
+        [ -n "$ASSET" ] && URL="https://github.com/astral-sh/python-build-standalone/releases/download/$TAG/$ASSET"
     fi
     [ -n "$URL" ] || { echo "找不到 CPython 3.12 (${ARCH}) 下载地址，可设 PBS_URL 指定" >&2; exit 1; }
     TGZ="$CACHE/pbs.tar.gz"

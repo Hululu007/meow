@@ -23,16 +23,13 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 # 复制运行所需：排除点开头的仓库文件与部署/测试目录（与 ps1 的 exclude 一致）
-(
-    cd "$SRC"
-    tar cf - \
-        --exclude='.*' \
-        --exclude='node-functions' --exclude='netlify' \
-        --exclude='vercel.json' --exclude='netlify.toml' \
-        --exclude='wrangler.toml' --exclude='edgeone.json' \
-        --exclude='forward' --exclude='test' --exclude='tests' \
-        . 2>/dev/null
-) | ( cd "$OUT" && tar xf - )
+cp -R "$SRC/." "$OUT/"
+# 只删根级的点开头项（.git/.github/.devcontainer…）。
+# ★ 不能用 tar --exclude='.*'：那条模式会把 ./node_modules 一起排除（实测插件只剩 1MB）。
+find "$OUT" -maxdepth 1 -name '.*' -exec rm -rf {} + 2>/dev/null || true
+for d in node-functions netlify vercel.json netlify.toml wrangler.toml edgeone.json forward test tests; do
+    rm -rf "$OUT/$d"
+done
 
 # 裁掉从不引用的重型包（ps1 实测：116MB → 47MB）
 for d in '@electric-sql' 'drizzle-orm' '@esbuild'; do
