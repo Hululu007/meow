@@ -68,3 +68,23 @@ describe('AI 命令候选：限高可滚，不再被面板裁掉', () => {
     expect(ai).toContain('overscroll-contain')
   })
 })
+
+describe('横屏：历史/收藏/片库页签是竖屏专属', () => {
+  const tabs = read('client', 'apps', 'web', 'src', 'components', 'common', 'MeTabs.vue')
+  const me = read('client', 'apps', 'web', 'src', 'views', 'MeView.vue')
+  const lib = read('client', 'apps', 'web', 'src', 'views', 'LibraryView.vue')
+  const swipe = read('client', 'apps', 'web', 'src', 'composables', 'useSwipeTabs.ts')
+
+  it('页签栏横屏隐藏（CSS 层收口，所有页面共用）', () => {
+    expect(tabs).toContain('landscape:hidden')
+  })
+
+  it('左右滑手势同步按方向禁用，不留"页签藏了还能切页"', () => {
+    expect(swipe).toContain('enabled?: () => boolean')
+    expect(swipe).toContain('if (opts.enabled && !opts.enabled())')
+    for (const src of [me, lib]) {
+      expect(src).toContain("import { isLandscapeViewport } from '@/compat/deviceForm'")
+      expect(src).toContain('enabled: () => !isLandscapeViewport()')
+    }
+  })
+})
