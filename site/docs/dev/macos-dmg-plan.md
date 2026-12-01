@@ -73,13 +73,13 @@ cd ~/meow/client && pnpm install
 |---|---|---|
 | `src-tauri/tauri.conf.json` | `targets: ["nsis"]`、icon 无 icns | 不改 `targets`（用 `--bundles app,dmg` 覆盖）；`pnpm tauri icon` 生成 `icons/icon.icns` 并加进 `bundle.icon` |
 | `src-tauri/Cargo.toml` | `[target.'cfg(windows)'.dependencies] windows-sys` | 追加 `[target.'cfg(target_os = "macos")'.dependencies]`（先留空，按需加 `objc2`/`core-foundation`） |
-| `src-tauri/src/single_instance.rs` | Win32 互斥量 + `AllowSetForegroundWindow` | macOS 用 `tauri-plugin-single-instance`（官方跨平台）或 `NSRunningApplication` 唤前台；**推荐换官方插件，删掉自研 Win32 实现只在 windows cfg 下保留** |
+| `src-tauri/src/single_instance.rs` | 已有 `#[cfg(not(windows))]` 分支：返回 `true`，不拦启动 | **P0 不改**：mac 上允许多开（已知限制）；P1 再评估官方插件 |
 | `src-tauri/src/proc.rs` | Job Object 保证 sidecar 随主进程退出 | macOS 用 `kqueue`/`NOTE_EXIT` 或直接依赖 Tauri 的 `RunEvent::Exit`；**首版可接受"异常退出残留子进程"**，但要写进已知限制 |
 | `src-tauri/src/plugins.rs` | `exec` 相对路径 + `-cp "a;b"` + `.exe` 后缀假设 | ① 路径分隔符：把清单里的 `;` 在非 Windows 下替换为 `:`；② `execFallback` 里 `java` 在 mac 上就是 `java`（PATH），不变；③ 可执行位：`chmod +x`（dmg 打包时保证） |
 | `src-tauri/src/lib.rs` | 窗口无边框 + Win32 DWM 圆角 | macOS 用 `NSWindow` 的 `titlebarAppearsTransparent` 或 Tauri 内建 `decorations:false`；首版可不做圆角/阴影 |
 | `src-tauri/src/tray.rs` | 托盘图标 + 菜单 | `tray-icon` feature 本身跨平台；macOS 托盘菜单需要 template icon（黑白），首版可先用彩色 |
 | `src-tauri/src/appupdate.rs` | 检查/下载/安装更新，Windows 走 exe 替换 | macOS 更新只能打开 dmg 让用户拖拽安装（`open`）；**不要尝试自替换 .app**（签名会失效） |
-| `src-tauri/src/mcp.rs` | 基于 WebView2 CDP（`--remote-debugging-port`） | **WKWebView 没有 CDP**。首版：macOS 关闭 MCP（`cfg` 下返回 unsupported），文档标"mac 端暂不支持自动化" |
+| `src-tauri/src/mcp.rs` | 跨平台代码；CDP 端口来自 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（Windows 才有） | **P0 不改**：mac 上 `probe` 失败，工具返回「CDP 无响应」，不崩溃；P1 再定降级策略 |
 | `src-tauri/src/installer.rs` | 插件包导入/校验 | 纯 Rust + fs，跨平台，预计零改动（需实测） |
 
 **验收口径**：`cargo check --target x86_64-apple-darwin` 在 VM 内通过；`git diff` 里 Windows 分支无行为变化。
@@ -110,6 +110,17 @@ cd apps/desktop
 # 只出 app + dmg（不碰 nsis）
 pnpm tauri build --target x86_64-apple-darwin --bundles app,dmg
 ```
+
+> ★ **必须显式带 `--target`**：仓库里 `client/apps/desktop/src-tauri/.cargo/config.toml`
+> 把 `[build] target` 固定成 `x86_64-pc-windows-gnu`（Windows 用 MinGW 的原因写在文件里）。
+> macOS 上不覆盖它，cargo 会去编 windows 目标，报
+> `can't find crate for 'core'` / `the x86_64-pc-windows-gnu target may not be installed`。
+> VM 实测（2026-12-01）第一次 `cargo check` 就是死在这。
+>
+> ★ **`cargo check` 前要先有 `client/apps/web/dist`**：Tauri 的 `generate_context!` 在编译期
+> 校验 `frontendDist`，没有就报 `The frontendDist configuration is set to "../../web/dist"
+> but this path doesn't exist`。`tauri build` 会自动跑 `beforeBuildCommand`，单独 `cargo check`
+> 不会——先跑 `pnpm --filter @meow/web build`。
 
 产物：
 
@@ -389,7 +400,7 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
 |---|---|---|
 | 1 | VM 内装 Rust / Node / pnpm，`cargo check` 过 | 0.5 天 |
 | 2 | `server/build-plugin.ps1` 平台化（mac 产 jre/node/ffmpeg/pyrt x64） | 1 天 |
-| 3 | `plugins.rs` 分隔符/可执行位 + `single_instance` 换官方插件 + `mcp` 降级 | 1–2 天 |
+| 3 | `plugins.rs` 分隔符/可执行位（已确认 single_instance/mcp 在 mac 可编，P0 无需改） | 0.5 天 |
 | 4 | `tauri.conf` 图标 icns + 首版 `--bundles app,dmg` 构建通过 | 0.5 天 |
 | 5 | 安装/首启/插件/托盘/单实例/TCC 全链路验证 + 证据归档 | 1 天 |
 | 6 | **抽 `build-macos.sh` / `verify-macos.sh` 两个共用脚本**（把 §1 的调试命令固化） | 0.5 天 |
