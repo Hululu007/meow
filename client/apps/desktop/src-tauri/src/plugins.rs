@@ -777,7 +777,38 @@ fn kill_orphans_in(dir: &std::path::Path) {
 }
 
 #[cfg(not(windows))]
-fn kill_orphans_in(_dir: &std::path::Path) {}
+fn kill_orphans_in(dir: &std::path::Path) {
+    // macOS/Linux 没有 Job Object：app 被强杀/崩溃时子进程会留下来占端口
+    // （2026-12-01 VM 实测：连起两次后 apiserver 同时跑在 9980/9981）。
+    // 用 `ps -axo pid=,command=` 枚举，命令行包含该插件目录即判定为孤儿。
+    //
+    // 只在 spawn 之前调用（见 start() 里的 tracked 判断），此时新实例还没起来，
+    // 不会误杀自己；主进程自己的命令行也不含插件目录。
+    let want = dir.to_string_lossy().to_string();
+    if want.is_empty() {
+        return;
+    }
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+    else {
+        return;
+    };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let line = line.trim_start();
+        let Some((pid, cmd)) = line.split_once(' ') else {
+            continue;
+        };
+        if pid.parse::<u32>().is_err() || !cmd.contains(&want) {
+            continue;
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-9", pid])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
 
 fn state_of(r: &Running) -> PluginState {
     PluginState {

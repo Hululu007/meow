@@ -121,6 +121,11 @@ pnpm tauri build --target x86_64-apple-darwin --bundles app,dmg
 > 校验 `frontendDist`，没有就报 `The frontendDist configuration is set to "../../web/dist"
 > but this path doesn't exist`。`tauri build` 会自动跑 `beforeBuildCommand`，单独 `cargo check`
 > 不会——先跑 `pnpm --filter @meow/web build`。
+>
+> ★ **dmg 打包要求已登录的图形会话**：Tauri 的 `bundle_dmg.sh` 用 AppleScript 让 Finder
+> 摆放 dmg 窗口。VM 重启后停在登录界面时 Finder 不在，报
+> `execution error: 发生“-10810”类型错误` / `Failed running AppleScript`。
+> 先通过 VNC 登录桌面再构建；CI 的 macOS runner 自带图形会话，不受影响。
 
 产物：
 
@@ -378,6 +383,7 @@ ls /Volumes/                                    # 挂载点里应有 .app + Appl
 | 5 | 未签名分发 | 中：用户安装门槛高 | P1 上 Developer ID + 公证 |
 | 6 | pyrt wheel 平台差异 | 中 | 用 python-build-standalone 预编译包，不本地编 |
 | 7 | VM 是 Intel，arm64 行为验不到 | 高（发布前） | P1 必须上 arm64 runner 或真机冒烟 |
+| 8 | VM 在 dmg 打包阶段**两次**内核 panic（2026-12-01 实测：13:02 一次、13:08 dmg 产出后一次，`Kernel-*.panic`，shutdown cause 3） | 高：本地构建机不稳定，重启后 `/tmp` 清空、GUI 登录丢失（dmg 打包需要 Finder） | **dmg 仍能产出**（panic 在产出后）；日常用 `--bundles app` + 手动 `hdiutil create` 兜底；正式 dmg 交给 CI runner（无此问题）。长期查 reims-vgpu 与 hdiutil 的组合 |
 
 ---
 
