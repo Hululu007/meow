@@ -274,3 +274,21 @@ describe('日志页实时网关状态块', () => {
     expect(logsView).toContain("connState")
   })
 })
+
+const socketHttp = read(
+  'client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'SocketHttpServer.java',
+)
+
+describe('TV 网关预检头必须覆盖实际发送的自定义头', () => {
+  it('Allow-Headers 含 X-Meow-Trace/Scene/Goal（少一个就整条请求判死）', () => {
+    expect(socketHttp).toContain('X-Meow-Trace,X-Meow-Scene,X-Meow-Goal')
+    expect(socketHttp).toContain('"Content-Type,Range,X-Meow-Token,X-Meow-Trace')
+  })
+
+  it('与宿主 ApiServer 的列表保持同步', () => {
+    const host = api.match(/Access-Control-Allow-Headers", "([^"]+)"/)?.[1] || ''
+    const tv = socketHttp.match(/X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal/)?.[0] || ''
+    expect(host).toContain('X-Meow-Trace')
+    expect(tv).toBe('X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal')
+  })
+})
