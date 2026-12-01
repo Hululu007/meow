@@ -629,6 +629,37 @@ python smoke/meow_mcp.py call tv_health --target tv --host 127.0.0.1 --port 1977
 
 汇报分三档：✅ 正常 / ⚠️ 源问题 / ❌ 应用问题。
 
+### 5.4 开发用后端实例（一次性，禁止复用）
+
+**不要**在会话里手写 `(java ... &)` / `Start-Process java` 起 ApiServer ——
+Windows 没有"终端退出杀进程组"，父 shell 一死它就变孤儿（2026-12-01 实测
+积了 7 个，占端口又占内存）。统一走：
+
+```powershell
+# 前台跑（配 run_in_background），Ctrl+C / 超时 / 异常都会回收
+pwsh -NoProfile -File server/host/dev-serve.ps1 -DataDir tmp/<日期>-<主题>/inst
+
+# 盘点（默认只报告）
+pwsh -NoProfile -File server/host/dev-clean.ps1
+# 清理：登记残留 + 未登记实例（默认保留 9979/9981，见 -KeepPorts）
+pwsh -NoProfile -File server/host/dev-clean.ps1 -Apply -IncludeUnregistered
+```
+
+- **不复用**：多会话并行时，别人的实例跑的是别人的代码和 data-dir，
+  复用等于拿别人的结果做验证。`dev-serve` 每次从 19800–19899 挑空闲端口，
+  `-DataDir` 必须在仓库 `tmp/` 下。
+- 登记表在 `tmp/dev-instances/<pid>.json`；判活看「PID + 命令行 `--port=` +
+  supervisor 进程三者」，只看 PID 会被系统复用骗过，只看前两者会把「`dev-serve`
+  被强杀、java 遗留」误判成正常。
+- 并发时端口从会话 hash 的偏移开始扫；万一两个会话仍撞到同一端口，健康检查会
+  比对 `/api/health` 的 `dataDir`，不匹配直接失败（提示重跑），不会把别人的实例
+  当成自己的。
+- 正式版（`meow-player.exe`）的插件有 **Windows Job Object** 兜底
+  （`plugins.rs` 的 `shutdown_all` + `KILL_ON_JOB_CLOSE`），强杀也不残留；
+  缺钩子的只有开发实例和构建脚本。
+- 构建侧遗留（Gradle daemon / buildx builder）见 `deploy/README.md` 的清理段；
+  Gradle 用 `gradlew --stop` 收尾。
+
 ---
 
 ## 六、这个用户要什么

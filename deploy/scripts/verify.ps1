@@ -110,6 +110,8 @@ Check '全库脚本已被清单覆盖' {
         'client\run-desktop-debug.bat', 'client\start-desktop.bat', 'client\start-web.bat',
         'client\apps\desktop\build-gnu.bat',
         'server\host\build.bat', 'server\host\run.bat', 'server\host\start-api.bat',
+        'server\host\dev-serve.ps1',       # 开发用一次性后端实例（退出自动回收）
+        'server\host\dev-clean.ps1',       # 回收开发实例/孤儿兜底（见 AGENTS §5.4）
         'server\serve-release.ps1',
         'server\serve-update-test.ps1',   # 本地测「应用在线更新」：造一份假版本清单，不发版
         'deploy\scripts\verify.ps1',       # 本脚本
