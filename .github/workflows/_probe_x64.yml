@@ -1,0 +1,45 @@
+# 一次性探针：验证 macos-15（arm64）上能否产出 x86_64 的 jre 与 Rust 产物。
+# 只做环境检查，不构建产品；验证完可删。
+name: _probe_x64
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境
+        run: |
+          uname -m
+          sw_vers -productVersion
+          xcodebuild -version | head -2
+          echo "--- rosetta ---"
+          arch -x86_64 /usr/bin/true && echo "rosetta=yes" || echo "rosetta=no"
+
+      - name: x64 JDK + jlink
+        run: |
+          set -euo pipefail
+          URL="https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_mac_hotspot_17.0.13_11.tar.gz"
+          curl -L --fail --retry 3 -o /tmp/jdk.tar.gz "$URL"
+          mkdir -p /tmp/jdk && tar xzf /tmp/jdk.tar.gz -C /tmp/jdk --strip-components=1
+          JH=/tmp/jdk/Contents/Home
+          file "$JH/bin/java" | head -1
+          arch -x86_64 "$JH/bin/java" -version 2>&1 | head -2
+          arch -x86_64 "$JH/bin/jlink" --version
+          arch -x86_64 "$JH/bin/jlink" --add-modules java.base --compress=2 --output /tmp/jre-x64
+          file /tmp/jre-x64/bin/java | head -1
+
+      - name: Rust 交叉编
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - name: cargo check x86_64
+        run: |
+          mkdir -p client/apps/web/dist
+          [ -f client/apps/web/dist/index.html ] || printf '<!doctype html><meta charset="utf-8">warm\n' > client/apps/web/dist/index.html
+          cd client/apps/desktop/src-tauri
+          cargo check --target x86_64-apple-darwin 2>&1 | tail -5
