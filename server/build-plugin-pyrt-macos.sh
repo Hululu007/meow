@@ -22,6 +22,13 @@ ARCH="${ARCH:-x86_64}"
 
 mkdir -p "$CACHE" "$OUT"
 
+# python-build-standalone 的架构名是 aarch64 / x86_64，与 ffmpeg-static 的
+# arm64 / x64 不同。实测（2026-12-01，1.3.8 arm64 腿）：传 arm64 进 grep 一条
+# 都匹配不到 → 静默跳过 pyrt，Release 里只剩 x64 的 pyrt.zip。
+PBS_ARCH="$ARCH"
+[ "$ARCH" = "arm64" ] && PBS_ARCH="aarch64"
+[ "$ARCH" = "x64" ] && PBS_ARCH="x86_64"
+
 # 1) 内嵌 CPython（python-build-standalone，install_only 包）
 PY="$OUT/python/bin/python3"
 if [ ! -x "$PY" ]; then
@@ -33,10 +40,10 @@ if [ ! -x "$PY" ]; then
             https://github.com/astral-sh/python-build-standalone/releases/latest | sed 's#.*/tag/##')
         ASSET=$(curl -sL --max-time 30 \
             "https://github.com/astral-sh/python-build-standalone/releases/expanded_assets/$TAG" \
-            | grep -o "cpython-3\.12[^\"]*-${ARCH}-apple-darwin-install_only\.tar\.gz" | head -1 || true)
+            | grep -o "cpython-3\.12[^\"]*-${PBS_ARCH}-apple-darwin-install_only\.tar\.gz" | head -1 || true)
         [ -n "$ASSET" ] && URL="https://github.com/astral-sh/python-build-standalone/releases/download/$TAG/$ASSET"
     fi
-    [ -n "$URL" ] || { echo "找不到 CPython 3.12 (${ARCH}) 下载地址，可设 PBS_URL 指定" >&2; exit 1; }
+    [ -n "$URL" ] || { echo "找不到 CPython 3.12 (${ARCH} → PBS ${PBS_ARCH}) 下载地址，可设 PBS_URL 指定" >&2; exit 1; }
     TGZ="$CACHE/pbs.tar.gz"
     [ -f "$TGZ" ] || curl -L --fail --retry 3 -o "$TGZ" "$URL"
     rm -rf "$OUT/python"
