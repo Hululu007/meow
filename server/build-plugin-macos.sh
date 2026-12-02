@@ -8,9 +8,10 @@
 #   4. dist/（spider.jar 可选，纯壳不阻断）
 #   5. manifest + VERSION
 #
-# 不做的部分（macOS 暂不需要）：
-#   - dex2jar：mac 端极少导入 dex 源；需要时由 TV 侧/PC 侧处理
-#   - guard-libs：只有 Windows natives
+# 不做的部分：
+#   （2026-12-02 起 guard-libs / tools/dex2jar 已补齐，见第 6 步——此前注释说
+#   "mac 端极少导 dex 源 / guard-libs 只有 Windows natives"，两条都不成立：
+#   dex2jar 纯 Java 跨平台，guard-libs 31 个 jar 无平台 natives）
 #
 # 用法：
 #   JAVA_HOME=/path/to/jdk17 sh server/build-plugin-macos.sh
@@ -141,6 +142,35 @@ PY
 )
 printf '%s' "$VER" > "$OUT/VERSION"
 echo "  VERSION: $VER"
+
+# ------------------------------------------------- 6. guard-libs + tools/dex2jar
+# 与 ps1 / fpk 的 seed 组装对齐（2026-12-02 补）。此前 mac 包两件都缺：
+#   - tools/dex2jar：纯 dex 源（肥猫）在 mac 上靠 Dex2Jvm.convertLocal 转 class，
+#     工具缺失 → 原样挂 dex → 41 站全被 siteImplemented 过滤（实测 sites:2）。
+#   - guard-libs：31 个 jar 平台无关（unidbg/unicorn jar 内自带 osx_64/osx_arm64
+#     natives）；缺它 Guard 加密源全废（GuardShell 只在插件目录找 guard-libs）。
+# 不裁剪：trim-guard-libs 白名单没有 darwin target，全量带。
+if [ -d "$ROOT/host/guard-libs" ]; then
+    rm -rf "$OUT/guard-libs"
+    cp -R "$ROOT/host/guard-libs" "$OUT/guard-libs"
+    echo "  guard-libs: $(ls "$OUT/guard-libs"/*.jar | wc -l | tr -d ' ') jar"
+    # 自检：本平台 natives 真能加载（对齐 ps1 / Dockerfile 的探针；x64 交叉时走 Rosetta）
+    if ! run_java "$JAVA" -cp "$OUT/guard-libs/*" jvm.GuardNativeProbe; then
+        echo "guard-libs 原生库自检失败" >&2
+        exit 1
+    fi
+else
+    echo "host/guard-libs 不存在" >&2
+    exit 1
+fi
+if [ -d "$ROOT/tools/dex2jar/lib" ]; then
+    rm -rf "$OUT/tools/dex2jar"
+    cp -R "$ROOT/tools/dex2jar" "$OUT/tools/dex2jar"
+    echo "  tools/dex2jar: $(ls "$OUT/tools/dex2jar/lib"/*.jar | wc -l | tr -d ' ') jar"
+else
+    echo "tools/dex2jar 未找到：先跑 bash deploy/scripts/fetch-dex2jar.sh" >&2
+    exit 1
+fi
 
 echo ""
 echo "完成: $OUT"

@@ -165,7 +165,7 @@ jobs:
             node -v
             for f in server/build-plugin-macos.sh server/build-plugin-danmu-macos.sh \
                      server/build-plugin-drpy-macos.sh server/build-plugin-pyrt-macos.sh \
-                     server/build-plugin-ffmpeg-macos.sh; do
+                     server/build-plugin-ffmpeg-macos.sh deploy/scripts/fetch-dex2jar.sh; do
               cat "$f"
             done
             find server/host/src server/drpy server/plugin-manifests -type f \
@@ -182,6 +182,28 @@ jobs:
           key: pc-macos-plugins-${{ runner.os }}-${{ matrix.asset }}-${{ steps.dep.outputs.hash }}
           restore-keys: |
             pc-macos-plugins-${{ runner.os }}-${{ matrix.asset }}-
+
+      # ★ dex2jar（2026-12-02 补）：此前 mac 包不带它，纯 dex 源（肥猫）在 mac 上
+      #   Dex2Jvm.convertLocal 找不到工具 → 原样挂 dex → 41 站全被过滤（sites:2）。
+      #   Windows 插件包 / fpk seed / Docker 一直带，这里对齐。
+      - name: 恢复 dex2jar
+        id: d2j
+        uses: actions/cache/restore@v4
+        with:
+          path: server/tools/dex2jar
+          key: dex2jar-${{ runner.os }}-mac-${{ hashFiles('deploy/scripts/fetch-dex2jar.sh') }}
+
+      - name: 获取 dex2jar（缓存 miss 时）
+        if: ${{ steps.d2j.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: bash deploy/scripts/fetch-dex2jar.sh
+
+      - name: 保存 dex2jar 缓存（仅 main）
+        if: ${{ github.ref == 'refs/heads/main' && steps.d2j.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: server/tools/dex2jar
+          key: dex2jar-${{ runner.os }}-mac-${{ hashFiles('deploy/scripts/fetch-dex2jar.sh') }}
 
       - name: 构建插件
         if: ${{ steps.pcache.outputs.cache-hit != 'true' }}
@@ -248,8 +270,10 @@ jobs:
               continue
             fi
             # 唯一名：MeowTV_05_macos_<arch>_<id 下划线>_<ver>.zip
+            # zip 内容 = 插件目录本身（与 Windows 包结构对齐）：此前多套一层
+            # apiserver/，安装器靠 find_plugin_root 容错才能装上。
             id2=$(printf '%s' "$id" | tr '-' '_')
-            (cd server/build/plugins && zip -qry "${{ runner.temp }}/macos-out/MeowTV_05_macos_${{ matrix.asset }}_${id2}_${ver}.zip" "$id")
+            (cd "$d" && zip -qry "${{ runner.temp }}/macos-out/MeowTV_05_macos_${{ matrix.asset }}_${id2}_${ver}.zip" .)
           done
           ls -lh "${{ runner.temp }}/macos-out"
 
