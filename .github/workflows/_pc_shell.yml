@@ -318,7 +318,20 @@ jobs:
           Copy-Item $setup.FullName (Join-Path $out "MeowTV_04_win_setup_$V.exe")
 
           $bare = Join-Path $rel 'meow-player.exe'
-          if (Test-Path $bare) { Copy-Item $bare (Join-Path $out "MeowTV_04_win_bare_$V.exe") }
+          if (Test-Path $bare) {
+            # 裸 exe 依赖 WebView2Loader.dll（wry 动态加载）——单独发 exe，用户机上
+            # 必报「找不到 WebView2Loader.dll，无法继续执行代码」（实测）。打便携
+            # zip：exe + DLL 同目录，解压即用。DLL 来自 webview2-com-sys 构建产物
+            # out/x64/（与 exe 同 profile）；取不到就 throw，宁红不漏。
+            $wv2 = Get-ChildItem (Join-Path $rel 'build') -Recurse -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+            if (-not $wv2) { throw '找不到 WebView2Loader.dll（webview2-com-sys 构建产物缺失）' }
+            $portable = Join-Path $env:RUNNER_TEMP 'bare-portable'
+            New-Item -ItemType Directory -Path $portable -Force | Out-Null
+            Copy-Item $bare (Join-Path $portable 'meow-player.exe')
+            Copy-Item $wv2.FullName (Join-Path $portable 'WebView2Loader.dll')
+            Compress-Archive -Path (Join-Path $portable '*') -DestinationPath (Join-Path $out "MeowTV_04_win_bare_$V.zip") -Force
+          }
           Get-ChildItem $out | ForEach-Object { Write-Host $_.Name }
 
       - uses: actions/upload-artifact@v4

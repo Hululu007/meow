@@ -60,7 +60,7 @@ docker compose up -d
 ## 三、Windows 桌面端
 
 1. 从 [Releases](https://github.com/upchr/meow/releases) 下载 `MeowTV_04_win_setup_<版本>.exe`（安装版）
-   或 `MeowTV_04_win_bare_<版本>.exe`（免安装）。
+   或 `MeowTV_04_win_bare_<版本>.zip`（免安装便携版，解压后双击 meow-player.exe）。
 2. 首次打开会显示「后端未连接」。**这是设计如此**，不是安装失败：
    安装包不含后端插件。
 3. 进入 设置 →「本机插件」，插件源**留空**（内置官方源）。正常情况列表里直接有「影视后端」，点「下载」即可。清单拉取失败、列表为空时，用离线安装（见 [PC 桌面端](/guide/pc)）。

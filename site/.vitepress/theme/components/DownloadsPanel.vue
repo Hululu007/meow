@@ -47,7 +47,7 @@ const winSetup = computed(() =>
 )
 // 清单的 meow-pc.url 只指向安装版，裸包走模式匹配
 const winBare = computed(() =>
-  resolve(/^MeowTV_04_win_bare_.*\.exe$/, (v) => `MeowTV_04_win_bare_${v}.exe`),
+  resolve(/^MeowTV_04_win_bare_.*\.zip$/, (v) => `MeowTV_04_win_bare_${v}.zip`),
 )
 
 const macArm = computed(() =>
@@ -146,7 +146,7 @@ onMounted(ensureLoaded)
         <h3><span class="mw-dl-num">04</span>Windows</h3>
         <p class="mw-dl-file">
           MeowTV_04_win_setup_{{ appVersion || '<版本>' }}.exe<br />
-          MeowTV_04_win_bare_{{ appVersion || '<版本>' }}.exe
+          MeowTV_04_win_bare_{{ appVersion || '<版本>' }}.zip
         </p>
         <p class="mw-dl-meta">{{ fmtSize(pc?.size) || '安装版 NSIS / 免安装单文件' }}</p>
         <div class="mw-dl-actions">

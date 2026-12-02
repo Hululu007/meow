@@ -728,7 +728,7 @@ jobs:
             | 文件 | 说明 |
             |---|---|
             | `MeowTV_04_win_setup_<版本>.exe` | 安装包（NSIS），普通用户选这个 |
-            | `MeowTV_04_win_bare_<版本>.exe` | 免安装裸壳，排障用 |
+            | `MeowTV_04_win_bare_<版本>.zip` | 免安装便携版（解压即用，内含 WebView2Loader.dll），排障用 |
             | `MeowTV_04_win_apiserver_<版本>.zip` | 后端插件（内置 JRE） |
             | `MeowTV_04_win_<id>_<版本>.zip`（drpy / danmu_api / node / ffmpeg / pyrt） | 其余插件 |
 

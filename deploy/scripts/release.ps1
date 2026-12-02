@@ -163,8 +163,17 @@ if (-not $SkipPc) {
         Copy-Item $installer.FullName (Join-Path $OutDir $installer.Name)
         $bare = Join-Path $rel 'meow-player.exe'
         if (-not (Test-Path $bare)) { throw "找不到裸 exe：$bare" }
-        Copy-Item $bare (Join-Path $OutDir "猫窝-裸exe-$Version.exe")
-        Write-Host "  → $($installer.Name) + 猫窝-裸exe-$Version.exe"
+        # 裸 exe 依赖 WebView2Loader.dll（wry 动态加载）——单独发 exe 用户机必报
+        # 「找不到 WebView2Loader.dll」。打便携 zip：exe + DLL 同目录，解压即用。
+        $wv2 = Get-ChildItem (Join-Path $rel 'build') -Recurse -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+        if (-not $wv2) { throw "找不到 WebView2Loader.dll（$rel\build 下 webview2-com-sys 产物）" }
+        $portable = Join-Path $env:TEMP "meow-bare-portable-$Version"
+        New-Item -ItemType Directory -Path $portable -Force | Out-Null
+        Copy-Item $bare (Join-Path $portable 'meow-player.exe')
+        Copy-Item $wv2.FullName (Join-Path $portable 'WebView2Loader.dll')
+        Compress-Archive -Path (Join-Path $portable '*') -DestinationPath (Join-Path $OutDir "猫窝-裸exe-$Version.zip") -Force
+        Write-Host "  → $($installer.Name) + 猫窝-裸exe-$Version.zip（exe + WebView2Loader.dll）"
     }
 }
 
