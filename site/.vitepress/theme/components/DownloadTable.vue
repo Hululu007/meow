@@ -1,65 +1,78 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
+import { useReleaseInfo } from '../composables/useReleaseInfo'
 
 /**
- * 安装指南「装好它」里的文件表：每行带一个版本化直链。
+ * 安装指南「装好它」里的文件表：每行带一个直链。
  *
- * 直接写成 markdown 表不行——Release 资产名带版本号，写死会过期；
- * 所以表格由清单驱动（updates 分支的 packages.json），版本号实时取。
- * 清单拉不到时不给按钮，只留文件名占位。
+ * 直链形如 `releases/latest/download/<真实资产名>`——latest 指当前最新 release，
+ * 名字必须精确命中（GitHub 不支持通配）。所以这里不拼「猜的版本」，而是拿模式
+ * 去匹配 Release 里真实的资产名（见 useReleaseInfo）：命中就一定可下，
+ * 清单晚同步也不会出现 404。
  */
 const props = defineProps<{
   platform: 'fnos' | 'tv' | 'pc' | 'macos'
 }>()
 
-const MANIFEST =
-  'https://raw.githubusercontent.com/upchr/meow/updates/packages.json'
-const RELEASES = 'https://github.com/upchr/meow/releases/latest'
+const { ensureLoaded, resolve, resolveName } = useReleaseInfo()
 
-const ver = ref('')
+type Spec = { pattern: RegExp; fallback: (v: string) => string; note: string }
 
-onMounted(async () => {
-  try {
-    const res = await fetch(MANIFEST, { cache: 'no-store' })
-    if (!res.ok) throw new Error(String(res.status))
-    const data = await res.json()
-    ver.value =
-      data.packages?.['meow-pc']?.version ||
-      data.packages?.['meow-tv']?.version ||
-      ''
-  } catch {
-    /* 断网 / 代理限制：只显示文件名，细链以 Releases 页为准 */
-  }
-})
-
-type Row = { file: string; note: string; href?: string }
-
-function href(file: (v: string) => string) {
-  const v = ver.value
-  return v ? `${RELEASES}/download/${file(v)}` : ''
+const SPECS: Record<string, Spec[]> = {
+  fnos: [
+    {
+      pattern: /^MeowTV_01_fnos_x86_.*\.fpk$/,
+      fallback: (v) => `MeowTV_01_fnos_x86_${v}.fpk`,
+      note: 'x86_64',
+    },
+    {
+      pattern: /^MeowTV_01_fnos_arm_.*\.fpk$/,
+      fallback: (v) => `MeowTV_01_fnos_arm_${v}.fpk`,
+      note: 'arm64',
+    },
+  ],
+  tv: [
+    {
+      pattern: /^MeowTV_02_tv_\d[^_]*(?:\.apk)$/,
+      fallback: (v) => `MeowTV_02_tv_${v}.apk`,
+      note: '通用包 · Android 8.0+（手机 / 平板同包）',
+    },
+  ],
+  pc: [
+    {
+      pattern: /^MeowTV_04_win_setup_.*\.exe$/,
+      fallback: (v) => `MeowTV_04_win_setup_${v}.exe`,
+      note: 'NSIS 安装版，带开始菜单与卸载项',
+    },
+    {
+      pattern: /^MeowTV_04_win_bare_.*\.exe$/,
+      fallback: (v) => `MeowTV_04_win_bare_${v}.exe`,
+      note: '免安装版，单个 exe 直接运行',
+    },
+  ],
+  macos: [
+    {
+      pattern: /^MeowTV_05_macos_arm64_.*\.dmg$/,
+      fallback: (v) => `MeowTV_05_macos_arm64_${v}.dmg`,
+      note: 'Apple 芯片（M1 / M2 / M3 / M4）',
+    },
+    {
+      pattern: /^MeowTV_05_macos_x64_.*\.dmg$/,
+      fallback: (v) => `MeowTV_05_macos_x64_${v}.dmg`,
+      note: 'Intel Mac',
+    },
+  ],
 }
 
-// 必须是 computed：版本号是挂载后异步取回来的，普通数组会永远停在空版本。
-const rows = computed<Row[]>(() => {
-  const table: Record<string, Row[]> = {
-    fnos: [
-      { file: 'MeowTV_01_fnos_x86_%v.fpk', note: 'x86_64', href: href((v) => `MeowTV_01_fnos_x86_${v}.fpk`) },
-      { file: 'MeowTV_01_fnos_arm_%v.fpk', note: 'arm64', href: href((v) => `MeowTV_01_fnos_arm_${v}.fpk`) },
-    ],
-    tv: [
-      { file: 'MeowTV_02_tv_%v.apk', note: '通用包 · Android 8.0+（手机 / 平板同包）', href: href((v) => `MeowTV_02_tv_${v}.apk`) },
-    ],
-    pc: [
-      { file: 'MeowTV_04_win_setup_%v.exe', note: 'NSIS 安装版，带开始菜单与卸载项', href: href((v) => `MeowTV_04_win_setup_${v}.exe`) },
-      { file: 'MeowTV_04_win_bare_%v.exe', note: '免安装版，单个 exe 直接运行', href: href((v) => `MeowTV_04_win_bare_${v}.exe`) },
-    ],
-    macos: [
-      { file: 'MeowTV_05_macos_arm64_%v.dmg', note: 'Apple 芯片（M1 / M2 / M3 / M4）', href: href((v) => `MeowTV_05_macos_arm64_${v}.dmg`) },
-      { file: 'MeowTV_05_macos_x64_%v.dmg', note: 'Intel Mac', href: href((v) => `MeowTV_05_macos_x64_${v}.dmg`) },
-    ],
-  }
-  return table[props.platform]
-})
+const rows = computed(() =>
+  (SPECS[props.platform] || []).map((s) => ({
+    name: resolveName(s.pattern, s.fallback) || '<版本>',
+    href: resolve(s.pattern, s.fallback),
+    note: s.note,
+  })),
+)
+
+onMounted(ensureLoaded)
 </script>
 
 <template>
@@ -72,16 +85,15 @@ const rows = computed<Row[]>(() => {
       </tr>
     </thead>
     <tbody>
-      <tr v-for="r in rows" :key="r.file">
+      <tr v-for="r in rows" :key="r.name">
         <td>
-          <code>{{ r.file.replace('%v', ver || '<版本>') }}</code>
+          <code>{{ r.name }}</code>
         </td>
         <td>{{ r.note }}</td>
         <td class="mw-dlt-dl">
-          <a v-if="r.href" class="mw-dlt-btn" :href="r.href" target="_blank" rel="noreferrer"
-            >下载</a
-          >
-          <span v-else class="mw-dlt-na">见 Releases</span>
+          <a class="mw-dlt-btn" :href="r.href" target="_blank" rel="noreferrer">
+            下载
+          </a>
         </td>
       </tr>
     </tbody>
@@ -121,10 +133,5 @@ html.dark .mw-dlt-btn {
 html.dark .mw-dlt-btn:hover {
   border-color: var(--mw-cyan);
   background: rgba(3, 218, 197, 0.3);
-}
-
-.mw-dlt-na {
-  color: var(--mw-text-3);
-  font-size: 12px;
 }
 </style>

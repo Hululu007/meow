@@ -1,32 +1,26 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import { withBase } from 'vitepress'
+import { useReleaseInfo } from '../composables/useReleaseInfo'
 
 /**
  * 下载页顶部的「最新版本 + 一键下载」。
  *
- * 数据来自 updates 分支的 packages.json（客户端「检查更新」读的同一份清单，
- * raw.githubusercontent.com 允许跨域）。拉取失败时不阻塞阅读，回退成 Releases 链接。
- * 不写死任何版本号——版本由清单决定，和实际发布保持一致。
+ * 版本与清单来自 useReleaseInfo（清单 + GitHub API 双路），这里只负责渲染。
+ * 不写死任何版本号——直链的文件名必须和最新 release 里的资产名一致，
+ * 版本落后就会 404，所以宁可显示「见 Releases」也不猜。
  */
-type Pkg = {
-  display_name?: string
-  version?: string
-  size?: number
-  sha256?: string
-  url?: string
-}
-
-const MANIFEST =
-  'https://raw.githubusercontent.com/upchr/meow/updates/packages.json'
-
-const packages = ref<Record<string, Pkg> | null>(null)
-const generatedAt = ref('')
-const failed = ref(false)
+const {
+  packages,
+  generatedAt,
+  failed,
+  version: appVersion,
+  ensureLoaded,
+  resolve,
+} = useReleaseInfo()
 
 const pc = computed(() => packages.value?.['meow-pc'])
 const tv = computed(() => packages.value?.['meow-tv'])
-const appVersion = computed(() => pc.value?.version || tv.value?.version || '')
 
 function fmtSize(n?: number) {
   if (!n) return ''
@@ -35,43 +29,35 @@ function fmtSize(n?: number) {
     : `${Math.round(n / 1024)} KB`
 }
 
-const RELEASES = 'https://github.com/upchr/meow/releases/latest'
+// 每张卡都给真实直链：模式匹配 latest release 里的资产名（GitHub 不支持通配，
+// 所以是「读出来」而不是「拼进去」），清单里有现成 url 的优先用它。
+const fnosX86 = computed(() =>
+  resolve(/^MeowTV_01_fnos_x86_.*\.fpk$/, (v) => `MeowTV_01_fnos_x86_${v}.fpk`),
+)
+const fnosArm = computed(() =>
+  resolve(/^MeowTV_01_fnos_arm_.*\.fpk$/, (v) => `MeowTV_01_fnos_arm_${v}.fpk`),
+)
+// 全部统一走 /releases/latest/download/<资产名>：清单里的 url 是钉死某个 tag 的，
+// 清单晚同步时会把用户送到旧版本；latest + 真实资产名永远是当前最新。
+const tvUrl = computed(() =>
+  resolve(/^MeowTV_02_tv_\d[^_]*\.apk$/, (v) => `MeowTV_02_tv_${v}.apk`),
+)
+const winSetup = computed(() =>
+  resolve(/^MeowTV_04_win_setup_.*\.exe$/, (v) => `MeowTV_04_win_setup_${v}.exe`),
+)
+// 清单的 meow-pc.url 只指向安装版，裸包走模式匹配
+const winBare = computed(() =>
+  resolve(/^MeowTV_04_win_bare_.*\.exe$/, (v) => `MeowTV_04_win_bare_${v}.exe`),
+)
 
-/**
- * 版本化直链：Release 资产名里带版本号，所以文件名必须用清单给的版本拼。
- * 清单拉不到（断网 / 代理限制）时退回 Releases 页——标题栏已有同一个入口，
- * 卡内不再单独放「去 Releases」按钮，避免六张卡都长一样。
- */
-function assetUrl(file: (v: string) => string, fromManifest?: string) {
-  if (fromManifest) return fromManifest
-  const v = appVersion.value
-  if (!v) return RELEASES
-  return `${RELEASES}/download/${file(v)}`
-}
+const macArm = computed(() =>
+  resolve(/^MeowTV_05_macos_arm64_.*\.dmg$/, (v) => `MeowTV_05_macos_arm64_${v}.dmg`),
+)
+const macX64 = computed(() =>
+  resolve(/^MeowTV_05_macos_x64_.*\.dmg$/, (v) => `MeowTV_05_macos_x64_${v}.dmg`),
+)
 
-/** macOS dmg 直链：用清单里的版本号拼版本化文件名（Release 里就是这个名）。 */
-function macDmg(arch: 'arm64' | 'x64') {
-  return assetUrl((v) => `MeowTV_05_macos_${arch}_${v}.dmg`)
-}
-
-// 每张卡都给真实直链：飞牛按架构拆两个，TV/PC 优先用清单里的 url，
-// 拿不到清单就按版本号拼——卡内不再放「去 Releases」。
-const fnosX86 = computed(() => assetUrl((v) => `MeowTV_01_fnos_x86_${v}.fpk`))
-const fnosArm = computed(() => assetUrl((v) => `MeowTV_01_fnos_arm_${v}.fpk`))
-const tvUrl = computed(() => assetUrl((v) => `MeowTV_02_tv_${v}.apk`, tv.value?.url))
-const winUrl = computed(() => assetUrl((v) => `MeowTV_04_win_setup_${v}.exe`, pc.value?.url))
-
-onMounted(async () => {
-  try {
-    const res = await fetch(MANIFEST, { cache: 'no-store' })
-    if (!res.ok) throw new Error(String(res.status))
-    const data = await res.json()
-    packages.value = data.packages || null
-    generatedAt.value = (data.generated_at || '').slice(0, 10)
-  } catch {
-    failed.value = true
-  }
-})
+onMounted(ensureLoaded)
 </script>
 
 <template>
@@ -158,11 +144,17 @@ onMounted(async () => {
           tabindex="-1"
         ></a>
         <h3><span class="mw-dl-num">04</span>Windows</h3>
-        <p class="mw-dl-file">MeowTV_04_win_setup_{{ appVersion || '<版本>' }}.exe</p>
-        <p class="mw-dl-meta">{{ fmtSize(pc?.size) || '安装版 · NSIS' }}</p>
+        <p class="mw-dl-file">
+          MeowTV_04_win_setup_{{ appVersion || '<版本>' }}.exe<br />
+          MeowTV_04_win_bare_{{ appVersion || '<版本>' }}.exe
+        </p>
+        <p class="mw-dl-meta">{{ fmtSize(pc?.size) || '安装版 NSIS / 免安装单文件' }}</p>
         <div class="mw-dl-actions">
-          <a class="mw-dl-btn" :href="winUrl" target="_blank" rel="noreferrer"
-            >下载安装包</a
+          <a class="mw-dl-btn" :href="winSetup" target="_blank" rel="noreferrer"
+            >安装版</a
+          >
+          <a class="mw-dl-btn is-ghost" :href="winBare" target="_blank" rel="noreferrer"
+            >免安装</a
           >
         </div>
       </article>
@@ -183,14 +175,14 @@ onMounted(async () => {
         <div class="mw-dl-actions">
           <a
             class="mw-dl-btn"
-            :href="macDmg('arm64')"
+            :href="macArm"
             target="_blank"
             rel="noreferrer"
             >Apple 芯片</a
           >
           <a
             class="mw-dl-btn is-ghost"
-            :href="macDmg('x64')"
+            :href="macX64"
             target="_blank"
             rel="noreferrer"
             >Intel</a

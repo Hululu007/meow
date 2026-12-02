@@ -140,6 +140,7 @@ Get-FileHash .\MeowTV_04_win_setup_<版本>.exe -Algorithm SHA256
 |---|---|
 | Web | Docker 24+ 与 Compose 插件；2 GB 可用内存（转码另算，机器弱时 4K 会卡） |
 | PC | Windows 10 1809 及以上 |
+| macOS | 按芯片选 arm64 / x64 两份 dmg；未签名，首次右键打开 |
 | TV | Android 8.0（API 26）及以上；壳与运行时模块的 minSdk 相同 |
 | iOS | iOS 15 及以上；未签名 IPA，用 Apple ID 自签安装 |
 | fnOS | 飞牛系统；x86_64 或 arm64 |
