@@ -55,10 +55,7 @@ describe('① 判据单一来源：散判信号只允许出现在 compat/', () =
 
   for (const [label, re] of rules) {
     it(`${label} 不再散落在业务代码里（${re}）`, () => {
-      const hits = sources.filter((p) => {
-        const code = stripComments(readFileSync(p, 'utf8'))
-        return re.test(code)
-      })
+      const hits = sources.filter((p) => re.test(stripComments(readFileSync(p, 'utf8'))))
       expect(hits.map((p) => relative(SRC, p).split('\\').join('/'))).toEqual([])
     })
   }

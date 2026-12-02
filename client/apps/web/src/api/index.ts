@@ -2102,6 +2102,15 @@ export interface ConfigImportResult {
   builtinSites?: number
   /** 写进站点表的条数（含不可实现的）；sites 仍是"可用站数" */
   configured?: number
+  /** 这份配置里 py / js 站点各多少（预览时提示运行时缺口） */
+  pySites?: number
+  jsSites?: number
+  /** 这份配置自带的顶层 spider（dex jar），空 = 没有 */
+  importedSpider?: string
+  /** 本地当前的顶层 spider */
+  localSpider?: string
+  /** 两边顶层 spider 是否相同（两边都有且相等才为 true） */
+  spiderSame?: boolean
   /** 配置里有、本构建加载不了的站点与原因（issue #9） */
   pendingSites?: PendingSite[]
   /** 每条外部 jar 的装载结果（ok / md5Ok / encrypted / error，issue #14/#10） */
@@ -2241,6 +2250,11 @@ export async function importConfig(
     /** 用导入配置的顶层 spider 覆盖本地（源包迁移时必须为 true） */
     replaceSpider?: boolean
     /**
+     * replace 模式下连 parses / rules / hosts / doh / headers / ads / proxy / flags
+     * 一起换成导入配置里的。默认 false（保留本地手改）。lives 永不在此列。
+     */
+    replaceTables?: boolean
+    /**
      * true = 后台导入：服务端立刻回 202 `{ok, pending:true}`，真正写入在后台
      * 线程里跑，结果用 {@link getImportJobState} 轮询。
      *
@@ -2258,6 +2272,7 @@ export async function importConfig(
       dryRun: !!opts.dryRun,
       proxies: configProxies(),
       replaceSpider: !!opts.replaceSpider,
+      replaceTables: !!opts.replaceTables,
       background: !!opts.background,
     },
     timeout: 120_000,
@@ -2387,6 +2402,8 @@ export interface ConfigHistoryEntry {
   total?: number
   /** merge / replace */
   mode?: string
+  /** 这条是不是当前生效的配置（后端按 _activeUrl 判定） */
+  active?: boolean
 }
 
 /**
@@ -2406,6 +2423,22 @@ export async function getConfigHistory(): Promise<{ entries: ConfigHistoryEntry[
     // 老后端没有这个端点：当成"没有历史"，不影响导入
     return { entries: [] }
   }
+}
+
+/**
+ * 从当前配置里移除一个站点（后端会先备份再写盘重建）。
+ *
+ * 只能删配置文件里真实存在的站；内置站（不在 config.sites.json）返回 404。
+ * 多实例 key（`Bili#2`）按 base key 删整站。
+ */
+export async function removeConfigSite(
+  key: string,
+): Promise<{ ok?: boolean; removed?: number; sites?: number }> {
+  return request<{ ok?: boolean; removed?: number; sites?: number }>('/api/config/site/remove', {
+    method: 'POST',
+    body: { key },
+    timeout: 60_000,
+  })
 }
 
 /** 查导入前的配置快照。 */export async function getConfigBackup(): Promise<{ backup: ConfigBackupInfo }> {

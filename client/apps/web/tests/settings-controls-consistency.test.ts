@@ -174,11 +174,10 @@ describe('设置页动作形态与文案（2026-11-11）', () => {
     const at = src.indexOf("key: 'resetprefs'")
     expect(at, '找不到恢复默认设置磁贴').toBeGreaterThan(-1)
     expect(src.slice(at, at + 500), '恢复默认设置还带着跳转箭头').toContain('arrow: false')
-    // 运行日志 / 关于是真的跳转，保留箭头
+    // 运行日志是真的跳转，保留箭头；关于已拆成独立分区（2026-12-02）
     expect(src.slice(src.indexOf("key: 'logs'"), src.indexOf("key: 'logs'") + 500))
       .not.toContain('arrow: false')
-    expect(src.slice(src.indexOf("key: 'about'"), src.indexOf("key: 'about'") + 500))
-      .not.toContain('arrow: false')
+    expect(src, '关于仍在维护区磁贴里').not.toContain("key: 'about'")
   })
 
   it('单动作磁贴全部改成普通按钮，不再占半张空磁贴', () => {
