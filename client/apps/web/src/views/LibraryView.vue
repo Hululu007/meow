@@ -1058,16 +1058,25 @@ async function removeLib(id: string, name: string) {
 }
 
 function back() {
-  // 影片层先退回目录层。
-  // ★ 但「自动进详情」的那一层不能退到卡片墙——那个墙只有一张卡，退过去
-  //   等于让用户多点一次，正是要去掉的那一重。此时直接退到上一层目录。
+  /*
+   * 2026-12-02：逐级返回改为**消费浏览器历史**（router.back()），不再用
+   * popTrail 的 replace 内部退层。原因：open() 现在每进一层目录都 push，
+   * 如果按钮/TV 返回只改 trail 不弹历史，历史里会残留目录条目 —— 之后
+   * 系统手势或 TV 壳 goBack 会「弹回已经退过的子目录」，URL 与页面内容
+   * 还会短暂不一致。统一成「谁返回都弹一条历史，route.query 的 watch
+   * 把 trail 截断并重载」，三条返回路径（左上角按钮 / TV 返回键 / 手势）
+   * 只有一个实现。
+   */
   if (activeGroup.value) {
     if (!autoEntered.value) {
+      // 用户点卡片进的影片层：没有占用历史，直接清掉回到当前目录
       activeGroup.value = null
       return
     }
+    // 自动进详情的那一层：open() 给它 push 过一条 query，弹掉它就回到父目录
     autoEntered.value = false
-    popTrail()
+    if (trail.value.length > 1) router.back()
+    else popTrail()
     return
   }
   if (trail.value.length <= 1) {
@@ -1077,7 +1086,7 @@ function back() {
     router.replace({ query: {} })
     return
   }
-  popTrail()
+  router.back()
 }
 
 /**
@@ -1107,8 +1116,13 @@ watch(
       return
     }
     const idx = trail.value.findIndex((t) => t.lib === lib && t.path === path)
-    // 目标不在 trail 里（异常 query / 外部链接）：交给 onMounted 逻辑，不动作
-    if (idx < 0) return
+    // 目标不在 trail 里（过期历史条目，例如面包屑跳级后再后退）：
+    // 把地址纠正回当前层，内容不动 —— 避免「URL 是子目录、页面是根」的不一致
+    if (idx < 0) {
+      const t = trail.value[trail.value.length - 1]
+      if (t) router.replace({ query: { lib: t.lib, path: t.path } })
+      return
+    }
     trail.value = trail.value.slice(0, idx + 1)
     void openReplace(lib, path, trail.value[idx].name)
   },
