@@ -40,6 +40,30 @@ const reduceMotion = useReducedMotion()
 const logoSrc = computed(() => `${baseUrl}${reduceMotion.value ? 'icon-192.png' : 'logo-anim.webp'}`)
 
 /**
+ * 滚动边缘（iOS 行为，2026-12-02）：hairline 只在内容滚进顶栏后出现，
+ * 回到顶部即隐 —— 不再用一条永久的 1px 线把顶栏和内容切开。
+ * rAF 节流；路由切换后补评一次（各页滚动位置不同）。
+ */
+const scrolled = ref(false)
+let edgeRaf = 0
+function evalEdge() {
+  if (edgeRaf) return
+  edgeRaf = requestAnimationFrame(() => {
+    edgeRaf = 0
+    scrolled.value = window.scrollY > 4
+  })
+}
+onMounted(() => window.addEventListener('scroll', evalEdge, { passive: true }))
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', evalEdge)
+  if (edgeRaf) cancelAnimationFrame(edgeRaf)
+})
+watch(
+  () => route.path,
+  () => nextTick(evalEdge),
+)
+
+/**
  * 顶栏「…」里的「刷新首页」。
  *
  * 手机上首页只有下拉刷新，滚到半截时够不到 —— 这里补一个随时可达的入口。
@@ -252,7 +276,8 @@ function pickSite(key: string) {
 
 <template>
   <header
-    class="app-header sticky top-0 z-30 flex h-16 items-center gap-2 border-b border-line px-3 max-sm:border-b-0 max-sm:gap-1.5 sm:gap-3 sm:px-6"
+    class="app-header sticky top-0 z-30 flex h-16 items-center gap-2 border-b px-3 transition-colors max-sm:border-b-0 max-sm:gap-1.5 sm:gap-3 sm:px-6"
+    :class="scrolled ? 'border-line' : 'border-transparent'"
     @pointerdown="beginWindowDrag"
     @dblclick="toggleMaximizeOnDblClick"
   >

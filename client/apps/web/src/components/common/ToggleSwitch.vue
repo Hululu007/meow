@@ -30,8 +30,18 @@ const emit = defineEmits<{
     @click="emit('update:modelValue', !modelValue)"
   >
     <span
-      class="block h-4 w-4 rounded-full bg-surface shadow-sm ring-1 ring-black/10 transition"
+      class="ts-knob block h-4 w-4 rounded-full bg-surface shadow-sm ring-1 ring-black/10"
       :class="modelValue ? 'translate-x-4' : 'translate-x-0.5'"
     />
   </button>
 </template>
+
+<style scoped>
+/*
+ * 旋钮弹簧位移（2026-12-02）：Tailwind 默认 transition 是 150ms ease，
+ * 换 iOS 的弹簧手感（--ease-spring）；只动 transform，低端 GPU 也安全。
+ */
+.ts-knob {
+  transition: transform 220ms var(--ease-spring);
+}
+</style>

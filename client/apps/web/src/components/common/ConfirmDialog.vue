@@ -14,6 +14,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { dialogState, settleDialog } from '@/composables/useConfirm'
 import { useOverlayHost } from '@/composables/useOverlayHost'
+import { haptic } from '@/utils/haptic'
 
 /** 全屏（播放页）时 Teleport 目标要换成全屏元素，否则一个像素都不画 */
 const host = useOverlayHost()
@@ -34,7 +35,11 @@ const armed = ref(false)
 let armTimer: number | undefined
 
 function ok() {
-  if (armed.value) settleDialog(true)
+  if (armed.value) {
+    // 危险操作落锤的一下（安卓；iOS 没有该 API 静默跳过）
+    haptic(12)
+    settleDialog(true)
+  }
 }
 function cancel() {
   if (armed.value) settleDialog(false)

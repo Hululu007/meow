@@ -33,11 +33,110 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onEscape))
 
 watch(tvMenuIsOpen, async (v) => {
   if (!v) return
+  // 重开前清掉上一次拖拽的残留（甩出关掉时内联样式还挂在面板上）
+  const el = panel.value
+  if (el) {
+    el.style.transition = ''
+    el.style.transform = ''
+  }
+  dragY.value = 0
+  dragging = false
+  suppressClick = false
   // 打开后把焦点交给第一个动作：电视上焦点框不动就等于"没打开"
   await nextTick()
   const first = panel.value?.querySelector('button')
   first?.focus()
 })
+
+/*
+ * 下滑关闭（2026-12-02，iOS sheet 语义）。
+ *
+ * <p>只关心**向下**的拖拽：跟手位移（不调 preventDefault，页面照常滚），
+ * 松手时「位移够长 OR 甩动速度够快」就滑出屏幕并关闭，否则弹簧回位。
+ * 速度阈值 0.35px/ms、距离 96px 与 useSwipeTabs 同一套判据。
+ *
+ * <p>门禁：只在小屏（底部弹层布局）启用 —— ≥640 是居中对话框，下拽关闭
+ * 不是它的语义。TV 遥控器路径完全不走 touch，互不影响。
+ *
+ * <p>拖过之后要吞掉紧跟着的 click：touchend 落在某个动作按钮上时，
+ * 浏览器还是会派发 click —— 用户明明是"拽了半截松手"，不能顺带触发动作。
+ */
+const dragY = ref(0)
+let sy = 0
+let lastY = 0
+let lastT = 0
+let vy = 0
+let dragging = false
+let suppressClick = false
+
+function dragEnabled(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth <= 639
+}
+
+function onDragStart(e: TouchEvent) {
+  if (!dragEnabled() || e.touches.length !== 1) return
+  sy = lastY = e.touches[0].clientY
+  lastT = e.timeStamp
+  vy = 0
+  dragging = true
+}
+
+function onDragMove(e: TouchEvent) {
+  if (!dragging || e.touches.length !== 1) return
+  const el = panel.value
+  if (!el) return
+  const y = e.touches[0].clientY
+  const dy = y - sy
+  if (dy <= 0) {
+    dragY.value = 0
+    el.style.transition = ''
+    el.style.transform = ''
+    return
+  }
+  dragY.value = dy
+  const dt = e.timeStamp - lastT
+  if (dt > 0) vy = (y - lastY) / dt
+  lastY = y
+  lastT = e.timeStamp
+  // 跟手：拖拽期关掉过渡，位移直接写在 transform 上（不用 CSS 变量，免全子树重算）
+  el.style.transition = 'none'
+  el.style.transform = `translateY(${dy}px)`
+}
+
+function onDragEnd() {
+  if (!dragging) return
+  dragging = false
+  const el = panel.value
+  if (!el) return
+  const dy = dragY.value
+  if (dy > 96 || (vy > 0.35 && dy > 32)) {
+    // 甩出：沿松手方向滑出屏幕再关（速度继承手指，松手无缝）
+    suppressClick = true
+    el.style.transition = 'transform 200ms var(--ease-spring)'
+    el.style.transform = `translateY(${el.offsetHeight + 24}px)`
+    window.setTimeout(() => {
+      closeTvMenu()
+      el.style.transition = ''
+      el.style.transform = ''
+      dragY.value = 0
+    }, 200)
+  } else {
+    // 弹回
+    el.style.transition = 'transform 260ms var(--ease-spring)'
+    el.style.transform = ''
+    window.setTimeout(() => {
+      el.style.transition = ''
+    }, 300)
+    dragY.value = 0
+  }
+}
+
+function onClickCapture(e: MouseEvent) {
+  if (!suppressClick) return
+  e.stopPropagation()
+  e.preventDefault()
+  suppressClick = false
+}
 </script>
 
 <template>
@@ -53,6 +152,11 @@ watch(tvMenuIsOpen, async (v) => {
       class="sheet-enter w-full max-w-md overflow-hidden rounded-xl border border-line bg-elevated shadow-2xl"
       role="dialog"
       aria-label="卡片操作"
+      @touchstart="onDragStart"
+      @touchmove.prevent="onDragMove"
+      @touchend="onDragEnd"
+      @touchcancel="onDragEnd"
+      @click.capture="onClickCapture"
     >
       <div class="border-b border-line px-4 py-2.5 text-[12px] text-ink-3">
         {{ tvMenuTitle() }}

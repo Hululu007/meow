@@ -27,6 +27,7 @@ import { getPrefs } from '@/stores/prefs'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { cleanIntro, cleanLine, pickVodName } from '@/utils/introText'
+import { haptic } from '@/utils/haptic'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { isFnosAppWebView } from '@/compat/shell'
 import { useAmbient } from '@/composables/useAmbient'
@@ -48,6 +49,32 @@ const fallbackTitle = ref('')
 // 氛围色：海报平均色 → 顶部径向渐变（采样/缓存/降级都在组合式里，
 // 片库影片层共用同一套 —— 见 composables/useAmbient.ts）
 const ambientStyle = useAmbient(() => item.value?.vod_pic)
+
+/*
+ * 大标题收缩（iOS large title，2026-12-02）：片名滚过顶栏后，在顶栏下沿
+ * 渐显一条窄条片名；点击滚回顶部（iOS 同款行为）。
+ * 判据用 h1 的几何位置而不是写死滚动值 —— 横竖屏 hero 高度不同。
+ * rAF 节流；TV 上焦点滚动同样驱动 window.scroll，行为一致。
+ */
+const titleEl = ref<HTMLElement | null>(null)
+const showCompact = ref(false)
+let compactRaf = 0
+function evalCompact() {
+  if (compactRaf) return
+  compactRaf = requestAnimationFrame(() => {
+    compactRaf = 0
+    const el = titleEl.value
+    showCompact.value = !!el && el.getBoundingClientRect().bottom < 72
+  })
+}
+function scrollTop() {
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+onMounted(() => window.addEventListener('scroll', evalCompact, { passive: true }))
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', evalCompact)
+  if (compactRaf) cancelAnimationFrame(compactRaf)
+})
 
 /**
  * 这个条目来自哪个源（显示名，如「金牌」）。
@@ -125,6 +152,8 @@ function onToggleFavorite() {
     vod_pic: v.vod_pic || '',
     vod_remarks: v.vod_remarks || '',
   })
+  // 收藏是用户主动落锤的动作，给一下短震动（安卓；iOS 静默跳过）
+  haptic(12)
 }
 
 /**
@@ -771,6 +800,31 @@ onBeforeUnmount(() => {
       />
       <div class="absolute inset-0" :style="ambientStyle" />
     </div>
+
+    <!--
+      大标题收缩条（iOS large title，2026-12-02）：片名滚过顶栏才渐显。
+      贴在顶栏正下方，同层纱同档模糊，读起来是顶栏的一部分；点击滚回顶部。
+      隐藏态把 pointer-events 一并关掉，别挡住下面内容的点击。
+    -->
+    <div
+      class="pointer-events-none fixed inset-x-0 top-[var(--header-h)] z-20 h-10 transition duration-200"
+      :class="showCompact ? 'translate-y-0 opacity-100' : '-translate-y-2 opacity-0'"
+      style="transition-property: opacity, transform"
+    >
+      <div
+        class="mx-auto flex h-full max-w-[1500px] items-center px-6 max-sm:px-3"
+        :class="showCompact ? 'pointer-events-auto' : 'pointer-events-none'"
+        :style="{
+          background: 'var(--color-header-veil)',
+          backdropFilter: 'var(--mat-regular)',
+          WebkitBackdropFilter: 'var(--mat-regular)',
+        }"
+        :title="showCompact ? '回到顶部' : undefined"
+        @click="scrollTop"
+      >
+        <span class="truncate text-[15px] font-semibold text-ink">{{ item?.vod_name }}</span>
+      </div>
+    </div>
     <button
       class="mb-5 flex items-center gap-1.5 text-sm text-ink-2 transition hover:text-accent max-sm:mb-3 max-sm:text-[13px]"
       @click="router.back()"
@@ -842,7 +896,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="min-w-0 flex-1">
-          <h1 class="detail-title font-semibold">{{ item.vod_name }}</h1>
+          <h1 ref="titleEl" class="detail-title font-semibold">{{ item.vod_name }}</h1>
 
           <!--
             自上次看的新增集数（2026-11-06 用户点单"详情页标新"）。
