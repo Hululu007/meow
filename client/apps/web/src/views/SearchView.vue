@@ -904,14 +904,20 @@ onBeforeUnmount(() => {
           enterkeyhint="search"
           placeholder="输入片名，回车搜索"
           data-tv-input-owner
-          class="h-12 w-full rounded-full border border-line bg-surface pl-11 pr-4 text-[15px] outline-none transition placeholder:text-ink-3 focus:border-accent max-sm:h-10 max-sm:pl-10 max-sm:text-[14px]"
+          class="h-12 w-full rounded-full border border-transparent bg-field pl-11 pr-4 text-[15px] outline-none transition placeholder:text-ink-3 focus:border-accent/40 max-sm:h-10 max-sm:pl-10 max-sm:text-[14px]"
           @click="onSearchClick"
           @keyup.enter="submit"
         />
       </div>
+      <!--
+        「搜索」用文字按钮而不是实心大色块（2026-12-02 用户口径：竖屏搜索页
+        不协调）：iOS 搜索的分量在输入框本身，旁边一整块 accent 会把页面
+        压得头重脚轻。回车提交不变（enterkeyhint=search），按钮只是鼠标/遥控器的
+        补充入口；hit 区 = 文字 + px-2 ≈ 44px 宽，够拇指。
+      -->
       <button
         type="submit"
-        class="h-12 shrink-0 rounded-full bg-accent px-7 text-sm font-semibold text-on-accent transition hover:bg-accent-dim max-sm:h-10 max-sm:px-3.5 max-sm:text-[13px]"
+        class="h-12 max-sm:h-10 shrink-0 px-2 text-sm font-medium text-accent transition hover:text-accent-dim active:opacity-60 max-sm:text-[15px]"
       >
         搜索
       </button>

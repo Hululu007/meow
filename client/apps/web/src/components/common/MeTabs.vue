@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 /**
@@ -21,6 +22,41 @@ import { useRouter } from 'vue-router'
  */
 const props = defineProps<{ active: 'history' | 'favorites' | 'library' }>()
 const router = useRouter()
+
+/*
+ * iOS segmented 的滑动选中块（2026-12-02）：accent 底不再跟着按钮「跳」，
+ * 而是一条弹簧位移的滑块。只动 transform/width（低端 GPU 也安全）。
+ *
+ * 位置用 offsetLeft/offsetWidth 实测，不推 CSS 公式 —— gap-1 和 p-1
+ * 参与 calc 会把表达式写脆，实测一次永远准。转屏（landscape:hidden
+ * 来回切）由 ResizeObserver 兜底重算。
+ */
+const trackEl = ref<HTMLElement | null>(null)
+const thumb = ref({ x: 0, w: 0 })
+const thumbReady = ref(false)
+
+function syncThumb() {
+  const track = trackEl.value
+  if (!track) return
+  const order = ['history', 'favorites', 'library'] as const
+  const btn = track.querySelectorAll('button')[order.indexOf(props.active)] as HTMLElement | undefined
+  if (!btn) return
+  thumb.value = { x: btn.offsetLeft, w: btn.offsetWidth }
+  thumbReady.value = true
+}
+
+watch(
+  () => props.active,
+  () => nextTick(syncThumb),
+)
+
+let ro: ResizeObserver | null = null
+onMounted(() => {
+  nextTick(syncThumb)
+  ro = new ResizeObserver(syncThumb)
+  if (trackEl.value) ro.observe(trackEl.value)
+})
+onBeforeUnmount(() => ro?.disconnect())
 </script>
 
 <template>
@@ -29,16 +65,27 @@ const router = useRouter()
     顶部不再出现这条 历史/收藏/片库 页签；`landscape:hidden` 在 CSS 层收口，
     MeView / LibraryView 的左右滑手势也同步按方向禁用（见 useSwipeTabs enabled）。
   -->
-  <div class="mb-4 flex gap-1 rounded-full border border-line bg-card p-1 landscape:hidden" role="tablist">
+  <div
+    ref="trackEl"
+    class="relative mb-4 flex gap-1 rounded-full border border-line bg-card p-1 landscape:hidden"
+    role="tablist"
+  >
+    <!-- 滑动选中块：画在按钮层下面，按钮文字 z-10 浮在上面 -->
+    <span
+      v-show="thumbReady"
+      aria-hidden="true"
+      class="mtabs-thumb absolute top-1 bottom-1 rounded-full bg-accent"
+      :style="{ width: thumb.w + 'px', transform: `translateX(${thumb.x}px)` }"
+    />
     <button
       type="button"
       role="tab"
       :aria-selected="props.active === 'history'"
-      class="flex-1 rounded-full py-1.5 text-sm transition"
+      class="relative z-10 flex-1 rounded-full py-1.5 text-sm transition"
       :class="
         props.active === 'history'
-          ? 'bg-accent font-medium text-on-accent'
-          : 'text-ink-2 hover:bg-card-hover hover:text-ink'
+          ? 'font-medium text-on-accent'
+          : 'text-ink-2 hover:text-ink'
       "
       @click="router.replace({ name: 'me' })"
     >
@@ -48,11 +95,11 @@ const router = useRouter()
       type="button"
       role="tab"
       :aria-selected="props.active === 'favorites'"
-      class="flex-1 rounded-full py-1.5 text-sm transition"
+      class="relative z-10 flex-1 rounded-full py-1.5 text-sm transition"
       :class="
         props.active === 'favorites'
-          ? 'bg-accent font-medium text-on-accent'
-          : 'text-ink-2 hover:bg-card-hover hover:text-ink'
+          ? 'font-medium text-on-accent'
+          : 'text-ink-2 hover:text-ink'
       "
       @click="router.replace({ name: 'me', query: { tab: 'favorites' } })"
     >
@@ -62,11 +109,11 @@ const router = useRouter()
       type="button"
       role="tab"
       :aria-selected="props.active === 'library'"
-      class="flex-1 rounded-full py-1.5 text-sm transition"
+      class="relative z-10 flex-1 rounded-full py-1.5 text-sm transition"
       :class="
         props.active === 'library'
-          ? 'bg-accent font-medium text-on-accent'
-          : 'text-ink-2 hover:bg-card-hover hover:text-ink'
+          ? 'font-medium text-on-accent'
+          : 'text-ink-2 hover:text-ink'
       "
       @click="router.replace({ name: 'library' })"
     >
@@ -74,3 +121,15 @@ const router = useRouter()
     </button>
   </div>
 </template>
+
+<style scoped>
+/*
+ * 选中块弹簧位移。reduced-motion / legacy 的全局守卫会把时长压到 0.01ms，
+ * 自动退化成瞬切，不需要另写分支。
+ */
+.mtabs-thumb {
+  transition:
+    transform 260ms var(--ease-spring),
+    width 260ms var(--ease-spring);
+}
+</style>
