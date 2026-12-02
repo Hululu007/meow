@@ -3,12 +3,12 @@ package com.meow.tv;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.InputStream;
-import java.net.HttpURLConnection;
+import java.io.ByteArrayOutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
-import java.net.URL;
+import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
@@ -152,61 +152,173 @@ final class LanScan {
 
     /** 探测一个地址；是猫窝后端就返回它，否则 null。 */
     private static Found probe(String ip, int port) {
-        HttpURLConnection c = null;
+        RawResponse r = httpGet(ip, port, "/api/health", 700);
+        // ★ 连上了但正文没读完整（读超时/半包）才重试一次。不存在的主机在
+        //   connect 阶段就失败（返回 null），不会走到这里——所以这次重试
+        //   不会给"扫空网段"翻倍耗时。
+        if (r != null && !r.complete) r = httpGet(ip, port, "/api/health", 700);
+        if (r == null || r.status != 200) return null;
+        JSONObject o;
         try {
-            URL u = new URL("http://" + ip + ":" + port + "/api/health");
-            c = (HttpURLConnection) u.openConnection();
-            c.setConnectTimeout(500);
-            c.setReadTimeout(700);
-            c.setRequestMethod("GET");
-            if (c.getResponseCode() != 200) return null;
-            String text;
-            try (InputStream in = c.getInputStream()) {
-                byte[] buf = new byte[4096];
-                int n = in.read(buf);
-                text = n <= 0 ? "" : new String(buf, 0, n, "UTF-8");
-            }
-            JSONObject o = new JSONObject(text);
-            // 必须同时有 ok 与 version：只看其中一个会和别的服务撞
-            if (!o.has("ok") || !o.has("version")) return null;
-            Found f = new Found();
-            f.host = ip;
-            f.port = port;
-            f.version = o.optString("version", "");
-            // 同时探一次根路径：只有返回 HTML 才能当网页地址填。
-            // 9979 这类纯后端端口根路径是 {"code":-1,"msg":"not found"}，
-            // 填进 WebView 就是一片 JSON，用户看到的是"打开了但是空的"。
-            f.hasWeb = rootIsHtml(ip, port);
-            int sites = o.optInt("sites", 0);
-            f.label = ip + ":" + port
-                    + (sites > 0 ? "（" + sites + " 源）" : "")
-                    // 内置前端后不再区分后端/网页端口，两者都能直接用
-                    ;
-            return f;
+            o = new JSONObject(new String(r.body, 0, r.body.length, "UTF-8"));
         } catch (Throwable t) {
             return null;
-        } finally {
-            if (c != null) c.disconnect();
         }
+        // 必须同时有 ok 与 version：只看其中一个会和别的服务撞
+        if (!o.has("ok") || !o.has("version")) return null;
+        Found f = new Found();
+        f.host = ip;
+        f.port = port;
+        f.version = o.optString("version", "");
+        // 同时探一次根路径：只有返回 HTML 才能当网页地址填。
+        // 9979 这类纯后端端口根路径是 {"code":-1,"msg":"not found"}，
+        // 填进 WebView 就是一片 JSON，用户看到的是"打开了但是空的"。
+        f.hasWeb = rootIsHtml(ip, port);
+        int sites = o.optInt("sites", 0);
+        f.label = ip + ":" + port
+                + (sites > 0 ? "（" + sites + " 源）" : "")
+                // 内置前端后不再区分后端/网页端口，两者都能直接用
+                ;
+        return f;
     }
 
     /** 根路径是否返回 HTML（能不能当网页地址用）。 */
     private static boolean rootIsHtml(String ip, int port) {
-        HttpURLConnection c = null;
+        RawResponse r = httpGet(ip, port, "/", 700);
+        return r != null && r.status == 200
+                && r.contentType.toLowerCase().contains("text/html");
+    }
+
+    /** 一次原始 HTTP 探测的结果。complete=false 表示连上了但正文没读完整。 */
+    private static final class RawResponse {
+        int status;
+        String contentType = "";
+        byte[] body = new byte[0];
+        boolean complete;
+    }
+
+    private static final int CONNECT_TIMEOUT_MS = 500;
+    private static final int MAX_BODY_BYTES = 256 * 1024;
+
+    /**
+     * 发一次 HTTP/1.0 GET 并读完整个响应。
+     *
+     * <p><b>为什么不用 HttpURLConnection</b>（2026-12-02 实测踩坑）：它共享
+     * 进程级连接池。第一次扫描对某台后端建立的 keep-alive 连接，下一次
+     * 扫描时可能已被对端关掉（fpk 的 meowd 关得快）；复用死连接的请求
+     * 700ms 读超时后被静默丢弃，表现为"冷启动能扫到、同一进程再扫就永远
+     * 扫不到，强杀 App 才恢复"（.77 扫 .20：第一扫命中，第二三扫消失）。
+     * HTTP/1.0 + Connection: close 每次都是新连接，不进池，没有可复用的
+     * 死连接，也就不需要按主机记忆"上次失败"。
+     */
+    private static RawResponse httpGet(String ip, int port, String path, int readTimeoutMs) {
+        RawResponse out = new RawResponse();
+        Socket s = null;
         try {
-            URL u = new URL("http://" + ip + ":" + port + "/");
-            c = (HttpURLConnection) u.openConnection();
-            c.setConnectTimeout(500);
-            c.setReadTimeout(700);
-            c.setRequestMethod("GET");
-            int code = c.getResponseCode();
-            if (code != 200) return false;
-            String ct = c.getContentType();
-            return ct != null && ct.toLowerCase().contains("text/html");
+            s = new Socket();
+            s.connect(new InetSocketAddress(ip, port), CONNECT_TIMEOUT_MS);
+            s.setSoTimeout(readTimeoutMs);
+            s.getOutputStream().write((
+                    "GET " + path + " HTTP/1.0\r\n"
+                            + "Host: " + ip + ":" + port + "\r\n"
+                            + "User-Agent: meow-lanscan\r\n"
+                            + "Connection: close\r\n\r\n").getBytes("ISO-8859-1"));
+            s.getOutputStream().flush();
+            java.io.InputStream in = s.getInputStream();
+
+            // 头部逐字节滚窗找 \r\n\r\n；上限 16KB 防异常服务端把探测拖死
+            ByteArrayOutputStream head = new ByteArrayOutputStream();
+            int win = 0;
+            for (int sent = 0; ; sent++) {
+                int b = in.read();
+                if (b < 0) return null; // 头都没发完就断了
+                head.write(b);
+                win = (win << 8) | b;
+                if (win == 0x0D0A0D0A) break;
+                if (sent > 16384) return null;
+            }
+            String h = head.toString("ISO-8859-1");
+            out.status = parseStatus(h);
+            out.contentType = header(h, "content-type");
+            if (out.status <= 0) return null;
+
+            int cl = contentLength(h);
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            try {
+                if (cl >= 0) {
+                    while (body.size() < cl && body.size() < MAX_BODY_BYTES) {
+                        int n = in.read(buf, 0, Math.min(buf.length, cl - body.size()));
+                        if (n < 0) break;
+                        body.write(buf, 0, n);
+                    }
+                    out.complete = body.size() >= cl || body.size() >= MAX_BODY_BYTES;
+                } else {
+                    // 没有 Content-Length（HTTP/1.0 close 语义）：读到 EOF
+                    for (;;) {
+                        int n = in.read(buf);
+                        if (n < 0) {
+                            out.complete = true;
+                            break;
+                        }
+                        body.write(buf, 0, n);
+                        if (body.size() >= MAX_BODY_BYTES) {
+                            out.complete = true;
+                            break;
+                        }
+                    }
+                }
+            } catch (java.io.IOException mid) {
+                // 头已到、正文中断：保持 complete=false，交给调用方重试
+            }
+            out.body = body.toByteArray();
+            return out;
         } catch (Throwable t) {
-            return false;
+            return null;
         } finally {
-            if (c != null) c.disconnect();
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** 从状态行取数字码；解析不出返回 -1（当无效响应处理）。 */
+    private static int parseStatus(String head) {
+        int eol = head.indexOf("\r\n");
+        String line = eol > 0 ? head.substring(0, eol) : head;
+        String[] parts = line.trim().split(" ");
+        if (parts.length >= 2) {
+            try {
+                return Integer.parseInt(parts[1]);
+            } catch (NumberFormatException e) {
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    /** 取响应头字段（大小写不敏感）；没有返回空串。 */
+    private static String header(String head, String name) {
+        String[] lines = head.split("\r\n");
+        for (int i = 1; i < lines.length; i++) {
+            int c = lines[i].indexOf(':');
+            if (c > 0 && lines[i].substring(0, c).trim().equalsIgnoreCase(name)) {
+                return lines[i].substring(c + 1).trim();
+            }
+        }
+        return "";
+    }
+
+    private static int contentLength(String head) {
+        String v = header(head, "content-length");
+        if (v.isEmpty()) return -1;
+        try {
+            return Integer.parseInt(v);
+        } catch (NumberFormatException e) {
+            return -1;
         }
     }
 
@@ -314,7 +426,6 @@ final class LanScan {
                 o.put("label", f.label);
                 o.put("version", f.version);
                 o.put("hasWeb", f.hasWeb);
-                o.put("url", "http://" + f.host + ":" + f.port);
             } catch (Throwable ignored) {
             }
             arr.put(o);
