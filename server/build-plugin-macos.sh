@@ -165,6 +165,8 @@ else
 fi
 if [ -d "$ROOT/tools/dex2jar/lib" ]; then
     rm -rf "$OUT/tools/dex2jar"
+    # cp -R 不创建中间目录：$OUT/tools 必须先建（CI 实测踩过）
+    mkdir -p "$OUT/tools"
     cp -R "$ROOT/tools/dex2jar" "$OUT/tools/dex2jar"
     echo "  tools/dex2jar: $(ls "$OUT/tools/dex2jar/lib"/*.jar | wc -l | tr -d ' ') jar"
 else
