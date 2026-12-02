@@ -232,9 +232,15 @@ describe('直播播放页：左上角返回（对齐点播）', () => {
     expect(src).toContain('pointerSeen')
     const i = src.indexOf('v-if="showLiveBackBtn"')
     const seg = src.slice(i, i + 1000)
-    expect(seg).toContain('left-[calc(1rem+env(safe-area-inset-left))]')
-    expect(seg).toContain('sm:left-[calc(1.25rem+env(safe-area-inset-left))]')
+    // 水平位置走 backBtnLeft：桌面壳让开左上角窗口控件（与点播页 pl-24 同款 6rem），
+    // 其余端保持 1rem / 1.25rem（issue #22：写死会让 PC 返回键被红绿灯热区吃掉）
+    expect(seg).toContain(':class="backBtnLeft"')
     expect(seg).toContain('sm:top-[calc(1rem+env(safe-area-inset-top))]')
+    expect(src).toContain("import { isDesktopShell } from '@/compat/shell'")
+    expect(src).toContain("'left-[calc(6rem+env(safe-area-inset-left))]'")
+    expect(src).toContain(
+      'left-[calc(1rem+env(safe-area-inset-left))] sm:left-[calc(1.25rem+env(safe-area-inset-left))]',
+    )
   })
 
   it('点击是离开直播页，不是退出全屏（用户报返回无效的根因）', () => {

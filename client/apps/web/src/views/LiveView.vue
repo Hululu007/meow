@@ -40,6 +40,7 @@ let firstPlayDone = false
 
 <script setup lang="ts">
 import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
+import { isDesktopShell } from '@/compat/shell'
 /**
  * 直播页。
  *
@@ -350,6 +351,22 @@ const showLiveBackBtn = computed(
     showCtrl.value &&
     // 面板打开时让位：面板自带返回键，两个圆形箭头在同一位置会叠在一起
     !showGuide.value,
+)
+
+/**
+ * 左上角返回键的水平位置。
+ *
+ * ★ 桌面壳（PC / macOS）在播放页与直播页顶部挂 DesktopTopChrome：
+ *   左上角 `left-2 top-2 w-24 h-9` 是红黄绿的**常驻点击热区**（悬停才显形，
+ *   opacity-0 时依然吃 pointerdown）。直播页返回键原本也在 left-4，正好落在
+ * 热区里 —— 用户点「返回」实际点到窗口控件，表现为"返回不了"（issue #22 第 1 条）。
+ *   点播页顶栏用 `isDesktopShell() ? 'pl-24'` 让开了，直播页这两个悬浮按钮漏了，
+ *   这里照点播页同样让 6rem（= pl-24，控件可见部分右缘约 80px，留出间隙）。
+ */
+const backBtnLeft = computed(() =>
+  isDesktopShell()
+    ? 'left-[calc(6rem+env(safe-area-inset-left))]'
+    : 'left-[calc(1rem+env(safe-area-inset-left))] sm:left-[calc(1.25rem+env(safe-area-inset-left))]',
 )
 
 /**
@@ -2919,7 +2936,8 @@ onBeforeUnmount(() => {
     -->
     <button
       v-if="!current && !showGuide"
-      class="absolute z-30 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/90 backdrop-blur transition hover:bg-white/20 active:scale-95 left-[calc(1rem+env(safe-area-inset-left))] top-[calc(0.75rem+env(safe-area-inset-top))] sm:left-[calc(1.25rem+env(safe-area-inset-left))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
+      class="absolute z-30 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/90 backdrop-blur transition hover:bg-white/20 active:scale-95 top-[calc(0.75rem+env(safe-area-inset-top))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
+      :class="backBtnLeft"
       title="返回"
       aria-label="返回"
       @click="leaveLive"
@@ -3169,7 +3187,8 @@ onBeforeUnmount(() => {
           -->
           <button
             v-if="showLiveBackBtn"
-            class="absolute z-40 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20 active:scale-95 left-[calc(1rem+env(safe-area-inset-left))] top-[calc(0.75rem+env(safe-area-inset-top))] sm:left-[calc(1.25rem+env(safe-area-inset-left))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
+            class="absolute z-40 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20 active:scale-95 top-[calc(0.75rem+env(safe-area-inset-top))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
+            :class="backBtnLeft"
             aria-label="返回"
             title="返回"
             @click.stop="leaveLive"

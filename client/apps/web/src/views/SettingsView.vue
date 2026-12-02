@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import TilePanel from '@/components/common/TilePanel.vue'
 import TileSelect from '@/components/common/TileSelect.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
-import AboutDialog from '@/components/common/AboutDialog.vue'
 import { useCardCols } from '@/composables/useCardCols'
 import WallpaperPicker from '@/components/common/WallpaperPicker.vue'
 import { THEME_MODES, THEME_STYLES, resolveMode } from '@/stores/theme'
@@ -1612,7 +1611,7 @@ function clearLocalCache() {
   }
 }
 
-/** 「维护」区只保留重置/诊断/关于，不再混入连接与存储动作 */
+/** 「维护」区只保留重置/诊断，不再混入连接与存储动作；关于已单独成区 */
 const maintTiles = computed<TileAction[]>(() => [
   {
     key: 'resetprefs',
@@ -1628,19 +1627,14 @@ const maintTiles = computed<TileAction[]>(() => [
     value: '诊断',
     onClick: () => void router.push({ name: 'logs' }),
   },
-  {
-    key: 'about',
-    label: '关于',
-    hint: '版本历史与项目主页',
-    value: `v${appVersion.value}`,
-    // 2026-11-18 用户口径：点「关于」先弹框（版本历史可滚 + GitHub 图标跳转），
-    // 不再直接开浏览器 —— TV 上原来只能"复制链接"，等于没入口。
-    onClick: () => (showAbout.value = true),
-  },
 ])
 
+const PROJECT_URL = 'https://github.com/upchr/meow'
+const GUIDE_URL = 'https://upchr.github.io/meow/guide'
+const CHANGELOG_URL = 'https://upchr.github.io/meow/reference/changelog.html'
+
 /**
- * 打开项目主页。
+ * 打开站外链接（项目主页 / 教程 / 更新日志）。
  *
  * ★ TV 上**不能**用 `window.open`：TV 的 WebView 没开多窗口支持，
  *   `window.open(url, '_blank')` 会被 Chromium 直接丢弃，连 JS 都不报错 ——
@@ -1649,21 +1643,42 @@ const maintTiles = computed<TileAction[]>(() => [
  * ★ TV 上也不该弹外部浏览器：多数电视没有浏览器；有的话会把用户弹到
  *   应用外，而遥控器没有任务切换入口，等于回不来。
  *
+ * ★ 桌面端（Tauri/WebView2）同样不支持 `_blank`，必须走壳命令
+ *   `desktop_open_url` 交给系统默认浏览器（issue #22 实测）。
+ *
  * 所以按平台分流：
- *   · TV    → 复制链接 + 在按钮上提示（想让别人看就用手机）
- *   · PC/Web → 正常新标签打开
+ *   · TV      → 复制链接 + 在按钮上提示（想让别人看就用手机）
+ *   · 桌面端  → 壳命令开系统浏览器；失败兜底复制
+ *   · Web     → 正常新标签打开
  */
-function openProjectPage() {
-  const url = 'https://github.com/upchr/meow'
+async function openExternal(url: string, what: string) {
   if (tvMode) {
     void copyText(url).then((ok) => {
-      backupMsg.value = ok
-        ? `已复制项目地址，可在手机上打开：${url}`
-        : `项目地址：${url}`
+      backupMsg.value = ok ? `已复制${what}，可在手机上打开：${url}` : `${what}：${url}`
     })
     return
   }
+  if (desktop) {
+    try {
+      await tauriInvoke('desktop_open_url', { url })
+      return
+    } catch {
+      const ok = await copyText(url)
+      backupMsg.value = ok ? `已复制${what}：${url}` : `${what}：${url}`
+      return
+    }
+  }
   window.open(url, '_blank', 'noopener')
+}
+
+function openProjectPage() {
+  void openExternal(PROJECT_URL, '项目地址')
+}
+function openGuide() {
+  void openExternal(GUIDE_URL, '教程地址')
+}
+function openChangelog() {
+  void openExternal(CHANGELOG_URL, '更新日志地址')
 }
 
 /** 复制文本；剪贴板不可用（非 https / 老内核）时返回 false，由调用方兜底显示。 */
@@ -1727,8 +1742,6 @@ async function clearSearchCacheNow() {
 }
 
 const showSites = ref(false)
-/** 「关于」弹框：版本历史 + 项目主页（版本历史是运行时拉的，见 api/changelog.ts） */
-const showAbout = ref(false)
 const extCount = computed(() => store.sites.filter((s) => s.ext).length)
 /**
  * 统计"当前会被聚合跳过"的源。
@@ -1818,20 +1831,6 @@ function closeSites() {
 }
 
 /**
- * 关闭「关于」弹框（点遮罩 / 返回按钮 / Escape 都走这里）。
- *
- * 焦点交还：tv-nav 的 `__meowTvScopeClosed()` 能记住遥控器打开时的触发元素；
- * 鼠标点开时没有 enterOpener，交还到左导航也算合理（弹框是临时查看）。
- */
-function closeAbout() {
-  showAbout.value = false
-  const w = window as unknown as {
-    __meowTvScopeClosed?: (fallbackSelector?: string) => boolean
-  }
-  if (typeof w.__meowTvScopeClosed === 'function') w.__meowTvScopeClosed()
-}
-
-/**
  * Escape 关弹层：App.vue 的 onTvBack 就是靠派发 Escape 让组件自己关的。
  *
  * ★ 连接弹层也必须在这里处理。
@@ -1844,10 +1843,6 @@ function onSitesKey(e: KeyboardEvent) {
   // 扫码弹层（2026-11-04 补）：没有 Escape 接收端时 BACK 被 App 吞掉、弹层不关
   if (scanDialog.open) {
     scanDialog.open = false
-    return
-  }
-  if (showAbout.value) {
-    closeAbout()
     return
   }
   if (showSites.value) {
@@ -2420,10 +2415,11 @@ const cfgJars = ref<NonNullable<ConfigImportResult['jars']>>([])
 /**
  * 导入分两步：先预览（后端 dryRun，只算不写），看清会加什么/丢什么，再确认。
  *
- * 默认**追加**：替换会整表换掉，用户点错一个仓自己加的站就全没了，
- * 而回滚只有一层 .bak。破坏性动作必须主动选。
+ * 默认**切换（替换）**：与 CatVod / Fongmi / 影视仓 一致——导入一份配置就是
+ * 换到这个源。旧配置自动备份一层，可从「恢复」撤回。
+ * 「并入（追加）」是高级用法：保留当前站点与顶层 jar，只把新站点并进来。
  */
-const importMode = ref<ImportMode>('merge')
+const importMode = ref<ImportMode>('replace')
 /** 追加模式下同 key 冲突：留现有的（保守）/ 用导入的 / 两个都要 */
 const importConflict = ref<ImportConflict>('keep')
 /**
@@ -2506,9 +2502,9 @@ const cfgPlanStale = computed(() => {
  * 得自己记住刚才选的是什么——写进按钮就不用了。
  */
 const cfgApplyLabel = computed(() => {
-  if (importMode.value === 'replace') return '替换整表'
+  if (importMode.value === 'replace') return '切换到此配置'
   const c = conflictOptions.find((o) => o.value === importConflict.value)
-  return `追加 · ${c?.label ?? '保留现有的'}`
+  return `并入 · ${c?.label ?? '保留现有的'}`
 })
 
 // ---------------------------------------------------------------- 直播源
@@ -2629,6 +2625,8 @@ async function openImportHistory() {
  */
 async function pickImportHistory(url: string) {
   historyOpen.value = false
+  // 历史 = 切回之前用过的整份配置；并入会把两份揉在一起，不是「回滚到那条」
+  importMode.value = 'replace'
   cfgUrl.value = url
   onCfgUrlInput()
   await doPreviewImport()
@@ -2685,6 +2683,8 @@ async function probeDepot() {
 async function importDepotEntry(e: DepotEntry) {
   // 缓存里"直接导入索引"生成的条目没有探测数据（ok=undefined），一样允许切
   if (e.ok === false) return
+  // 切仓 = 换整份配置，必须走 replace；并入会把旧仓站点留下，看起来像没切
+  importMode.value = 'replace'
   cfgUrl.value = e.url
   await doPreviewImport()
 }
@@ -5238,6 +5238,7 @@ function onWordsChanged() {
 //   ⑦ WebDAV  —— 多端同步
 //   ⑧ AI      —— AI 配置
 //   ⑨ 维护    —— 备份 / 日志 / 重置 / 远程调试
+//   ⑩ 关于    —— 版本 / 版本历史 / 项目主页（不是维护动作，2026-12-02 单独成区）
 const NAV_ITEMS = [
   { id: 'conn', label: '连接' },
   { id: 'plugin', label: '本机插件', desktopOnly: true },
@@ -5256,6 +5257,7 @@ const NAV_ITEMS = [
   { id: 'net', label: '网络与加速' },
   { id: 'update', label: '更新' },
   { id: 'maint', label: '维护' },
+  { id: 'about', label: '关于' },
 ] as const
 
 const navItems = computed(() =>
@@ -7115,7 +7117,9 @@ onBeforeUnmount(() => {
       <!-- ── 源配置 ── -->
       <div class="set-sub">
         <span class="font-medium text-ink-2">配置源</span>
-        <span>导入别人维护的配置，一次拿到几百个站</span>
+        <span>
+          读取后可「切换」（换整份配置）或「并入」（保留现有站点）；多个点播源在首页左上角站点名切换
+        </span>
       </div>
       <div class="flex flex-wrap items-center gap-2.5">
         <span class="w-16 shrink-0 text-xs text-ink-3">配置地址</span>
@@ -7143,6 +7147,7 @@ onBeforeUnmount(() => {
             <circle cx="12" cy="12" r="9" />
             <path d="M12 7v5l3 2" />
           </svg>
+          <span>历史</span>
         </button>
         <button
           class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
@@ -7228,33 +7233,44 @@ onBeforeUnmount(() => {
 
         <!-- ⓶ 这次怎么并 -->
         <div class="mt-2 border-t border-line pt-2">
-          <!-- 默认追加。替换是破坏性动作，必须用户自己选 -->
+          <!-- 默认「切换（替换）」：与 CatVod / Fongmi / 影视仓 的换源语义一致。
+               「并入」是高级用法，只在想保留当前站点时选。 -->
           <div class="flex flex-wrap items-center gap-2.5 text-xs">
             <span class="w-16 shrink-0 text-ink-3">导入方式</span>
             <div class="seg-group flex rounded-md border border-line">
               <button
                 class="px-3 py-1 transition"
-                :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
-                @click="importMode = 'merge'"
+                :class="importMode === 'replace' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
+                @click="importMode = 'replace'"
               >
-                追加（推荐）
+                切换（替换）
               </button>
               <button
                 class="px-3 py-1 transition"
-                :class="importMode === 'replace' ? 'bg-warn text-on-warn' : 'bg-field text-ink-2 hover:bg-card-hover'"
-                @click="importMode = 'replace'"
+                :class="importMode === 'merge' ? 'bg-card-hover text-ink' : 'bg-field text-ink-2 hover:bg-card-hover'"
+                @click="importMode = 'merge'"
               >
-                替换
+                并入（追加）
               </button>
             </div>
             <span class="text-[11px] text-ink-3">
               {{
                 importMode === 'merge'
-                  ? '保留现有站点，只把新的并进来'
-                  : '整表换掉，现有站点会全部消失（可从备份撤销一次）'
+                  ? '保留当前站点与顶层 jar，只把新站点并进来'
+                  : '整包切换：站点表换成这份；旧配置自动备份，可撤销一次'
               }}
             </span>
           </div>
+          <p
+            v-if="importMode === 'merge'"
+            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
+          >
+            {{
+              cfgReplaceSpider
+                ? '已勾选覆盖顶层 jar：本次会改用这份配置的 jar；换回原配置要重新导入'
+                : '并入不会更换顶层 jar；新配置若自带不同的顶层 jar，依赖它的站点会加载失败。要换运行包请用「切换（替换）」'
+            }}
+          </p>
           <div
             v-if="importMode === 'merge'"
             class="mt-2 flex flex-wrap items-center gap-2.5 text-xs"
@@ -7539,7 +7555,8 @@ onBeforeUnmount(() => {
           {{ showSites ? '收起站点' : `站点明细（${store.sites.length}）` }}
         </button>
         <span class="text-[11px] text-ink-3">
-          逐个看/停用源、批量处理失效源
+          逐个看/停用源、批量处理失效源。<span class="text-ink-2">只能停用，不能删除</span>；
+          要彻底去掉某个站，请在源配置里删掉后重新导入（选「替换」）
         </span>
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -9338,16 +9355,47 @@ onBeforeUnmount(() => {
       </template>
       </section>
 
+      <!-- ══════════ 关于 ══════════
+        2026-12-02 用户口径：从「维护」里拆出来单独成区。
+        关于不改任何数据，不属于维护动作；找版本/项目主页不该翻到维护区。 -->
+      <section data-sec="about" class="set-card shrink-0">
+        <template v-if="visitedSec('about')">
+          <div class="set-head">
+            <h2 class="set-title">关于</h2>
+            <span class="set-hint">版本 · 教程指南 · 版本历史 · 项目主页</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5 text-xs">
+            <span class="text-ink-3">当前版本</span>
+            <span class="font-medium text-ink">v{{ appVersion }}</span>
+            <span class="flex-1" />
+            <button
+              class="rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+              @click="openGuide"
+            >
+              教程指南
+            </button>
+            <button
+              class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim"
+              @click="openChangelog"
+            >
+              版本历史
+            </button>
+            <button
+              class="rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+              @click="openProjectPage"
+            >
+              项目主页
+            </button>
+          </div>
+          <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
+            教程与版本历史在文档站（upchr.github.io/meow），项目主页与源码仓库在
+            github.com/upchr/meow。桌面端用系统浏览器打开。
+          </p>
+        </template>
+      </section>
+
       </div><!-- /右侧内容 -->
     </div><!-- /两栏网格 -->
-
-    <!-- 「关于」：版本历史（运行时拉）+ 项目主页。Teleport 在组件内部，见 AboutDialog -->
-    <AboutDialog
-      v-if="showAbout"
-      :version="appVersion"
-      @close="closeAbout()"
-      @open-project="openProjectPage()"
-    />
 
     <!-- 导入历史（回填之前用过的配置地址）。Teleport 在组件内部 -->
     <SourceHistoryDialog
