@@ -1,0 +1,84 @@
+# 自动重跑：macOS job 因排队超 15 分钟被 GitHub 取消时，重跑失败 job。
+#
+# ## 为什么要它
+#
+# GitHub 对公开仓库的 macOS job 有一条硬规则：**排队超过 15 分钟自动取消**
+# （免费/低优先级账户排最后）。release 全量时如果 macOS 池满，两腿会整点被取消，
+# publish 随之 skipped，人工得手动 `gh run rerun --failed` 一次才能出包
+# （2026-12-01 release-v1.3.10 实测：23:53 入队 → 00:08 取消；rerun 后 6 分钟派发、3 分钟跑完）。
+#
+# workflow 内部防不住这条规则，只能**事后自动重跑**：本工作流监听 release 完成事件，
+# 仅当「失败原因是 macOS job 被 cancelled，且没有其他 failure」时重跑，最多 2 次
+# （run_attempt > 3 后不再介入，避免无限循环）。
+#
+# ## 为什么判断条件这么严
+#
+# 真实编译失败也会让 run failure，自动重跑只会掩盖问题、白烧额度。
+# 所以必须同时满足：① 有 macOS job conclusion=cancelled；② 没有任何非 macOS 的 failure。
+
+name: rerun-macos-queue
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  # 手动兜底：指定 run id 强制执行一次（不带条件判断）
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '要重跑的 release run id（留空=只检查最近一次）'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  rerun:
+    # 手动触发时无条件跑；自动触发只处理 failure
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 判断是否 macOS 排队取消并重跑
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          EVENT_RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${INPUT_RUN_ID:-$EVENT_RUN_ID}"
+          if [ -z "$RUN_ID" ]; then echo "没有可处理的 run id"; exit 0; fi
+
+          RUN=$(gh api "repos/$REPO/actions/runs/$RUN_ID")
+          ATTEMPT=$(echo "$RUN" | jq -r '.run_attempt')
+          BRANCH=$(echo "$RUN" | jq -r '.head_branch')
+          CONCL=$(echo "$RUN" | jq -r '.conclusion // "-"')
+          echo "run=$RUN_ID branch=$BRANCH attempt=$ATTEMPT conclusion=$CONCL"
+
+          # 自动触发时只处理 failure；手动触发放行
+          if [ -z "$INPUT_RUN_ID" ] && [ "$CONCL" != "failure" ]; then
+            echo "不是 failure，跳过"; exit 0
+          fi
+          # 最多重跑 2 次（attempt 1 失败 → 重跑到 2；2 失败 → 重跑到 3；3 失败不再动）
+          if [ "$ATTEMPT" -ge 3 ]; then
+            echo "attempt=$ATTEMPT 已达上限，不再自动重跑"; exit 0
+          fi
+
+          JOBS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")
+          MAC_CANCELLED=$(echo "$JOBS" | jq '[.jobs[] | select(.name|test("macOS")) | select(.conclusion=="cancelled")] | length')
+          MAC_FAILED=$(echo "$JOBS" | jq '[.jobs[] | select(.name|test("macOS")) | select(.conclusion=="failure")] | length')
+          OTHER_FAILED=$(echo "$JOBS" | jq '[.jobs[] | select(.conclusion=="failure") | select((.name|test("macOS"))|not)] | length')
+          echo "macOS cancelled=$MAC_CANCELLED macOS failed=$MAC_FAILED 其他 failure=$OTHER_FAILED"
+
+          # 仅「macOS 排队被取消 + 没有真实失败」时重跑；否则只记录，交给人工
+          if [ "$MAC_CANCELLED" -gt 0 ] && [ "$MAC_FAILED" -eq 0 ] && [ "$OTHER_FAILED" -eq 0 ]; then
+            echo "→ 只有 macOS 排队被取消，触发 rerun --failed"
+            gh run rerun "$RUN_ID" --failed
+            echo "已提交重跑（attempt $((ATTEMPT+1))）"
+          else
+            echo "→ 存在真实失败或非排队原因，不自动重跑（请人工检查）"
+          fi
