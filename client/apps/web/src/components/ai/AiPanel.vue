@@ -370,11 +370,23 @@ const visible = computed(() => !props.hidden && !isPlay.value && !isLive.value)
 const FAB_EDGE = 16
 const FAB_TOP_GAP = 8
 const fabEl = ref<HTMLElement | null>(null)
-const fabPos = ref<{ x: number; y: number } | null>(null)
+/**
+ * 吸附态：贴哪条边 + 纵向偏移。
+ * ★ 吸附后只露出**半个圆**（像通知铃铛那样从屏幕边缘长出来）：
+ *   左侧 x = -size/2，右侧 x = W - size/2；悬停 / 按下 / 聚焦时
+ *   滑回来完整显示（x 回到留 16px 边距的位置）。
+ */
+const fabPos = ref<{ side: 'left' | 'right'; y: number } | null>(null)
+/** 拖拽中的实时坐标（null = 未拖拽，按 side + 收缩态算 x） */
+const fabDragPos = ref<{ x: number; y: number } | null>(null)
+/** 视口尺寸（resize 时更新，保证 computed 重新算 x） */
+const fabView = ref({ w: window.innerWidth, h: window.innerHeight })
 const fabCollapsed = ref(true)
 const fabDragging = ref(false)
+/** 指针是否停在球上：有 hover 时停手也不能收回半圆（否则鼠标还压着就缩了） */
+const fabHover = ref(false)
 let fabMoved = false
-let fabDrag: { px: number; py: number; ox: number; oy: number; id: number } | null = null
+let fabDrag: { px: number; py: number; id: number } | null = null
 let fabCollapseTimer: number | undefined
 
 function fabSize(): number {
@@ -387,32 +399,35 @@ function fabTopMin(): number {
   return (h?.offsetHeight || 64) + FAB_TOP_GAP
 }
 
-function clampFab(x: number, y: number): { x: number; y: number } {
-  const s = fabSize()
-  const maxX = Math.max(FAB_EDGE, window.innerWidth - s - FAB_EDGE)
-  const maxY = Math.max(fabTopMin(), window.innerHeight - s - FAB_EDGE)
-  return {
-    x: Math.min(Math.max(FAB_EDGE, x), maxX),
-    y: Math.min(Math.max(fabTopMin(), y), maxY),
-  }
+/** 完整显示时贴边的 x（留 FAB_EDGE 边距） */
+function fabExpandedX(side: 'left' | 'right'): number {
+  return side === 'left' ? FAB_EDGE : fabView.value.w - fabSize() - FAB_EDGE
 }
 
-/** 吸附到最近的左右边（只动 x） */
-function snapFab(pos: { x: number; y: number }): { x: number; y: number } {
+/** 半圆态：一半探出屏幕 */
+function fabPeekX(side: 'left' | 'right'): number {
+  return side === 'left' ? -fabSize() / 2 : fabView.value.w - fabSize() / 2
+}
+
+function clampFabY(y: number): number {
   const s = fabSize()
-  const right = window.innerWidth - s - FAB_EDGE
-  const x = pos.x + s / 2 < window.innerWidth / 2 ? FAB_EDGE : right
-  return clampFab(x, pos.y)
+  const maxY = Math.max(fabTopMin(), fabView.value.h - s - FAB_EDGE)
+  return Math.min(Math.max(fabTopMin(), y), maxY)
+}
+
+/** 拖拽中的 x 夹取：允许贴到两条边，但不允许拖出屏幕 */
+function clampDragX(x: number): number {
+  return Math.min(Math.max(0, x), Math.max(0, fabView.value.w - fabSize()))
 }
 
 function scheduleCollapse(delay = 600) {
   window.clearTimeout(fabCollapseTimer)
   fabCollapseTimer = window.setTimeout(() => {
-    if (!fabDragging.value && !open.value) fabCollapsed.value = true
+    if (!fabDragging.value && !open.value && !fabHover.value) fabCollapsed.value = true
   }, delay)
 }
 
-function saveFab(pos: { x: number; y: number }) {
+function saveFab(pos: { side: 'left' | 'right'; y: number }) {
   try {
     localStorage.setItem('meow.aiFab.pos', JSON.stringify(pos))
   } catch {
@@ -421,19 +436,25 @@ function saveFab(pos: { x: number; y: number }) {
 }
 
 function initFab() {
+  fabView.value = { w: window.innerWidth, h: window.innerHeight }
   const s = fabSize()
-  let pos: { x: number; y: number } | null = null
+  let pos: { side: 'left' | 'right'; y: number } | null = null
   try {
     const raw = localStorage.getItem('meow.aiFab.pos')
     if (raw) {
-      const p = JSON.parse(raw) as { x?: number; y?: number }
-      if (typeof p.x === 'number' && typeof p.y === 'number') pos = { x: p.x, y: p.y }
+      const p = JSON.parse(raw) as { side?: 'left' | 'right'; y?: number; x?: number }
+      if ((p.side === 'left' || p.side === 'right') && typeof p.y === 'number') {
+        pos = { side: p.side, y: p.y }
+      } else if (typeof p.x === 'number' && typeof p.y === 'number') {
+        // 旧版本存的是绝对坐标：迁移成「贴哪条边」
+        pos = { side: p.x + s / 2 < window.innerWidth / 2 ? 'left' : 'right', y: p.y }
+      }
     }
   } catch {
     /* 坏数据当没有 */
   }
-  if (!pos) pos = { x: window.innerWidth - s - FAB_EDGE, y: window.innerHeight - s - FAB_EDGE }
-  fabPos.value = clampFab(pos.x, pos.y)
+  if (!pos) pos = { side: 'right', y: window.innerHeight - s - FAB_EDGE }
+  fabPos.value = { side: pos.side, y: clampFabY(pos.y) }
 }
 
 function onFabDown(e: PointerEvent) {
@@ -442,7 +463,9 @@ function onFabDown(e: PointerEvent) {
   const p = fabPos.value
   if (!el || !p) return
   el.setPointerCapture(e.pointerId)
-  fabDrag = { px: e.clientX, py: e.clientY, ox: p.x, oy: p.y, id: e.pointerId }
+  // 从半圆起手：拖拽原点用「完整显示」的落点算，松手再按最近边重新吸附
+  fabDrag = { px: e.clientX, py: e.clientY, id: e.pointerId }
+  fabDragPos.value = { x: fabExpandedX(p.side), y: p.y }
   fabMoved = false
   fabDragging.value = true
   fabCollapsed.value = false
@@ -451,10 +474,16 @@ function onFabDown(e: PointerEvent) {
 
 function onFabMove(e: PointerEvent) {
   if (!fabDrag || e.pointerId !== fabDrag.id) return
+  const p = fabPos.value
+  if (!p) return
   const dx = e.clientX - fabDrag.px
   const dy = e.clientY - fabDrag.py
   if (Math.abs(dx) + Math.abs(dy) > 6) fabMoved = true
-  fabPos.value = clampFab(fabDrag.ox + dx, fabDrag.oy + dy)
+  if (!fabMoved) return
+  fabDragPos.value = {
+    x: clampDragX(fabExpandedX(p.side) + dx),
+    y: clampFabY(p.y + dy),
+  }
 }
 
 function onFabUp(e: PointerEvent) {
@@ -465,13 +494,15 @@ function onFabUp(e: PointerEvent) {
     /* 已释放 */
   }
   fabDrag = null
+  const drag = fabDragPos.value
   fabDragging.value = false
-  if (fabMoved && fabPos.value) {
-    const snapped = snapFab(fabPos.value)
-    fabPos.value = snapped
-    saveFab(snapped)
-    scheduleCollapse()
-  }
+  fabDragPos.value = null
+  if (!fabMoved || !drag) return
+  const side: 'left' | 'right' = drag.x + fabSize() / 2 < fabView.value.w / 2 ? 'left' : 'right'
+  const snapped = { side, y: clampFabY(drag.y) }
+  fabPos.value = snapped
+  saveFab(snapped)
+  scheduleCollapse()
 }
 
 function onFabClickCapture(e: MouseEvent) {
@@ -485,19 +516,20 @@ const fabStyle = computed(() => {
   const p = fabPos.value
   // 首帧还没算位置：先藏住，避免闪一下 (0,0)
   if (!p) return { visibility: 'hidden' as const }
+  // 拖拽中跟手；否则收缩态=半圆探出边缘，展开态=完整显示
+  const d = fabDragPos.value
+  const x = d ? d.x : fabCollapsed.value ? fabPeekX(p.side) : fabExpandedX(p.side)
+  const y = d ? d.y : p.y
   return {
-    transform: `translate3d(${p.x}px, ${p.y}px, 0) scale(${fabCollapsed.value ? 0.9 : 1})`,
+    transform: `translate3d(${x}px, ${y}px, 0)`,
     ...(fabDragging.value ? { transition: 'none' } : null),
   }
 })
 
 function onFabResize() {
+  fabView.value = { w: window.innerWidth, h: window.innerHeight }
   if (!fabPos.value) return
-  const s = fabSize()
-  // 之前贴着右边的，窗口变化后继续贴右边
-  const nearRight = fabPos.value.x + s / 2 > window.innerWidth / 2
-  const x = nearRight ? window.innerWidth - s - FAB_EDGE : fabPos.value.x
-  fabPos.value = clampFab(x, fabPos.value.y)
+  fabPos.value = { side: fabPos.value.side, y: clampFabY(fabPos.value.y) }
 }
 
 onMounted(() => {
@@ -1253,8 +1285,8 @@ onBeforeUnmount(() => {
       @pointermove="onFabMove"
       @pointerup="onFabUp"
       @pointercancel="onFabUp"
-      @pointerenter="fabCollapsed = false"
-      @pointerleave="scheduleCollapse(400)"
+      @pointerenter="fabHover = true; fabCollapsed = false"
+      @pointerleave="fabHover = false; scheduleCollapse(400)"
       @focus="fabCollapsed = false"
       @blur="scheduleCollapse(400)"
       @click.capture="onFabClickCapture"
