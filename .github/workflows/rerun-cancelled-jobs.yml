@@ -32,6 +32,8 @@ on:
 permissions:
   contents: read
   actions: write
+  # 重跑 2 次仍失败时开 issue 交人工（2026-12-02）
+  issues: write
 
 # 同一个 run 只允许一个重跑实例：多次 workflow_run 事件（如连续 push/tag）
 # 同时到达时，避免对同一 run 并发提交两次 rerun。
@@ -74,9 +76,21 @@ jobs:
           if [ "$CONCL" = "success" ]; then
             echo "run 已成功，无需处理"; exit 0
           fi
-          # 最多重跑 2 次（attempt 1 失败 → 重跑到 2；2 失败 → 重跑到 3；3 失败不再动）
+          # 最多重跑 2 次（attempt 1 失败 → 重跑到 2；2 失败 → 重跑到 3；3 失败不再动）。
+          # 超限时开 issue 交人工：重跑两次仍失败基本不是环境抖动，静默放弃会没人知道。
           if [ "$ATTEMPT" -ge 3 ]; then
-            echo "attempt=$ATTEMPT 已达上限，不再自动重跑"; exit 0
+            echo "attempt=$ATTEMPT 已达上限，不再自动重跑——开 issue 交人工"
+            # 同一个 run 只开一条（重复 dispatch / workflow_run 事件不刷 issue）
+            EXIST=$(gh issue list --repo "$REPO" --state open --search "CI 重跑超限 run $RUN_ID in:title" --json number --jq 'length' 2>/dev/null || echo 0)
+            if [ "$EXIST" -eq 0 ]; then
+              gh issue create --repo "$REPO" \
+                --title "CI 重跑超限：release run $RUN_ID 重跑 2 次仍失败，需人工处理" \
+                --body "run: https://github.com/$REPO/actions/runs/$RUN_ID（attempt=$ATTEMPT，conclusion=$CONCL）。自动兜底 rerun-cancelled-jobs 已重跑 2 次仍失败，停止自动介入，请人工检查失败/取消的 job 日志。" \
+                || echo "::warning::issue 创建失败（检查 issues:write 权限）"
+            else
+              echo "已有 issue #$EXIST，跳过"
+            fi
+            exit 0
           fi
 
           JOBS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")
