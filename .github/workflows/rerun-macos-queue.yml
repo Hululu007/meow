@@ -41,8 +41,10 @@ concurrency:
 
 jobs:
   rerun:
-    # 手动触发时无条件跑；自动触发只处理 failure
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure' }}
+    # 手动触发时无条件跑；自动触发处理 failure 和 cancelled。
+    # ★ cancelled 必须放行：job 超时/排队取消时**整个 run 的 conclusion 就是 cancelled**
+    #   （不是 failure）——只放 failure 会让这个兜底对超时取消永远不触发（2026-12-02 过）。
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -64,9 +66,9 @@ jobs:
           CONCL=$(echo "$RUN" | jq -r '.conclusion // "-"')
           echo "run=$RUN_ID branch=$BRANCH attempt=$ATTEMPT conclusion=$CONCL"
 
-          # 自动触发时只处理 failure；手动触发放行
-          if [ -z "$INPUT_RUN_ID" ] && [ "$CONCL" != "failure" ]; then
-            echo "不是 failure，跳过"; exit 0
+          # 自动触发时只处理 failure/cancelled；手动触发放行
+          if [ -z "$INPUT_RUN_ID" ] && [ "$CONCL" != "failure" ] && [ "$CONCL" != "cancelled" ]; then
+            echo "conclusion=$CONCL，跳过"; exit 0
           fi
           # 手动指定了一个已成功的 run：明确说清楚，别落到下面的"真实失败"文案
           if [ "$CONCL" = "success" ]; then
