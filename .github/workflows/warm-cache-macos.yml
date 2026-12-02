@@ -1,0 +1,44 @@
+# macOS 插件产物缓存预热（从 warm-cache.yml 拆出，2026-12-02）。
+#
+# 为什么拆：warm 的 paths 是 **workflow 级**的，原来壳类文件（_pc_shell.yml 等）
+# 一命中就把 pcmacosplugins 也拉起来——改 Windows 壳时两个 mac job 白跑（实测
+# 6c1a0a8：pc 1m17s 合理，mac 两腿纯陪跑 + 排队）。拆开后各管各的输入：
+#   · 本文件：只在「mac 插件产物输入」变化时预热
+#   · warm-cache.yml：只在「Windows 壳输入」变化时预热
+# 发版 bump 同时改两类文件 → 两个都会跑（正是需要的）。
+#
+# 为什么 mac 插件必须在 main 上预热：_pc_macos.yml 的插件产物缓存**只在 main
+# save**（tag 构建只 restore），不在 main 烘一次，release 的 tag job 就要全量
+# 重建 6 插件 ×2 架构（15–25 分钟）。
+#
+# 两个 workflow 的 mac job 与 release 共用 concurrency group（mac-<arch>，
+# 见 _pc_macos.yml），排队发生在 concurrency 队列、不计入 GitHub 的 15 分钟
+# mac 排队窗口——所以预热与发版同时段跑也不会互相取消（1.3.13 实测）。
+name: warm-cache-macos
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      # 插件产物输入（_pc_macos.yml 的 dep 指纹覆盖这些）
+      - 'server/**'
+      - 'deploy/units.json'
+      - 'deploy/scripts/fetch-dex2jar.sh'
+      - '.github/workflows/_pc_macos.yml'
+      - '.github/workflows/warm-cache-macos.yml'
+
+permissions:
+  contents: read
+
+# 不取消进行中的任务：保存动作在末尾，取消会留下没写完的缓存
+concurrency:
+  group: warm-cache-macos
+  cancel-in-progress: false
+
+jobs:
+  pcmacosplugins:
+    uses: ./.github/workflows/_pc_macos.yml
+    with:
+      version: warm
+      plugins_only: true

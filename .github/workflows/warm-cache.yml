@@ -27,11 +27,9 @@ on:
       - 'client/package.json'
       - 'client/pnpm-lock.yaml'
       - '.github/workflows/_pc_shell.yml'
-      - '.github/workflows/_pc_macos.yml'
       - '.github/workflows/warm-cache.yml'
-      # macOS 插件缓存：只有真正影响插件产物的输入变了才预热
-      - 'server/**'
-      - 'deploy/units.json'
+      # mac 插件预热已拆到 warm-cache-macos.yml（2026-12-02）：原来 server/** 一命中
+      # 就把两个 mac job 也拉起来白跑（实测 6c1a0a8：改 Windows 壳时 mac 两腿纯陪跑）。
 
 permissions:
   contents: read
@@ -47,12 +45,3 @@ jobs:
     with:
       version: warm
       warm_only: true
-
-  # macOS 插件缓存预热：tag 上不 save（见 _pc_macos.yml 的 save 条件），
-  # 所以必须在 main 上跑一次，release 的 tag job 才能按 restore-keys 命中。
-  # 2026-12-01 合并后只有一条 mac 链：plugins_only=true 只构建插件、跳过 dmg。
-  pcmacosplugins:
-    uses: ./.github/workflows/_pc_macos.yml
-    with:
-      version: warm
-      plugins_only: true
