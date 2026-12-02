@@ -363,7 +363,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/build-plugins
 | TV 模块 | `tv-node-<abi>-18.20.4.x.apk` | `MeowTV_02_tv_node_<abi>_18.20.4.x.apk` |
 | iOS（未签名） | —（CI 专属） | `MeowTV_03_ios_<版本>.ipa`（+ 固定名 `Meow-unsigned.ipa`） |
 | Windows 安装包 | `猫窝_0.9.17_x64-setup.exe` | `MeowTV_04_win_setup_0.9.17.exe` |
-| Windows 裸 exe | `猫窝-裸exe-0.9.17.exe` | `MeowTV_04_win_bare_0.9.17.exe` |
+| Windows 裸 exe | `猫窝-裸exe-0.9.17.zip` | `MeowTV_04_win_bare_0.9.17.zip` |
 | Windows 插件 | `apiserver-0.9.17.zip` 等 | `MeowTV_04_win_<id>_<版本>.zip` |
 | macOS dmg | —（CI / VM 专属） | `MeowTV_05_macos_<arch>_<版本>.dmg` |
 | macOS 插件 | — | `MeowTV_05_macos_<arch>_<id>_<版本>.zip` |

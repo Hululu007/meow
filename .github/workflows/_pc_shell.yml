@@ -318,7 +318,22 @@ jobs:
           Copy-Item $setup.FullName (Join-Path $out "MeowTV_04_win_setup_$V.exe")
 
           $bare = Join-Path $rel 'meow-player.exe'
-          if (Test-Path $bare) { Copy-Item $bare (Join-Path $out "MeowTV_04_win_bare_$V.exe") }
+          if (Test-Path $bare) {
+            # DLL 优先取 exe 同级的（Tauri 构建时会把 WebView2Loader.dll 拷到
+            # target/release/ 旁边，与 exe 同批次）；没有再退回 build 产物目录。
+            $wv2 = Join-Path $rel 'WebView2Loader.dll'
+            if (-not (Test-Path $wv2)) {
+              $f = Get-ChildItem (Join-Path $rel 'build') -Recurse -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+              if (-not $f) { throw '找不到 WebView2Loader.dll（target/release 与 build 产物都没有）' }
+              $wv2 = $f.FullName
+            }
+            $portable = Join-Path $env:RUNNER_TEMP 'bare-portable'
+            New-Item -ItemType Directory -Path $portable -Force | Out-Null
+            Copy-Item $bare (Join-Path $portable 'meow-player.exe')
+            Copy-Item $wv2 (Join-Path $portable 'WebView2Loader.dll')
+            Compress-Archive -Path (Join-Path $portable '*') -DestinationPath (Join-Path $out "MeowTV_04_win_bare_$V.zip") -Force
+          }
           Get-ChildItem $out | ForEach-Object { Write-Host $_.Name }
 
       - uses: actions/upload-artifact@v4

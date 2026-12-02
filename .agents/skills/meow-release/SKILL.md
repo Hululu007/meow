@@ -97,7 +97,7 @@ gh api repos/upchr/FnDepot/contents/fnpack.json -H 'Accept: application/vnd.gith
 git fetch origin fpk-updates && git show origin/fpk-updates:fpk.json | head -c 400
 ```
 
-资产至少应包含：Windows `MeowTV_04_win_setup_*.exe` / `MeowTV_04_win_bare_*.exe`、TV `MeowTV_02_tv_*.apk`、
+资产至少应包含：Windows `MeowTV_04_win_setup_*.exe` / `MeowTV_04_win_bare_*.zip`、TV `MeowTV_02_tv_*.apk`、
 `MeowTV_01_fnos_x86_<版本>.fpk` + `_arm.fpk`、iOS `MeowTV_03_ios_*.ipa`、
 macOS `MeowTV_05_macos_<arch>_*.dmg`、`MeowTV_04_win_*.zip` / `MeowTV_05_macos_*-*.zip` 插件、`SHA256SUMS.txt`。
 发现漏项：单链补 tag（`tv-v*`/`pc-v*`/`fpk-v*`）→ 再 Publish。
