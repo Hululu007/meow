@@ -354,6 +354,161 @@ const isPlay = computed(() => route.name === 'play')
 const isLive = computed(() => route.name === 'live')
 const visible = computed(() => !props.hidden && !isPlay.value && !isLive.value)
 
+/*
+ * AI 悬浮球：可拖拽 + 吸附左右边界 + 停手收缩半透明（2026-12-02）。
+ *
+ * 参照 iOS AssistiveTouch 的手感：
+ *   - 拖拽用 Pointer Events + setPointerCapture，位移只写 transform（不碰 left/top）；
+ *   - 松手吸附到最近的左右边（y 保持，夹在顶栏下方与视口底部之间）；
+ *   - 停手 600ms 后收缩到 scale(0.9) + 透明度 0.55，悬停 / 按下 / 聚焦即还原；
+ *   - 位置存 localStorage（各壳同源共用）；窗口尺寸变化时继续贴原来的边。
+ *
+ * ★ 竖屏手机不显示（tokens.css 的 .ai-fab display:none，底栏已有 AI 入口）。
+ * ★ 只动 transform/opacity；reduced-motion 的全局守卫会把它压成瞬移。
+ * ★ 拖拽结束后那一次 click 必须吞掉，否则松手就弹出 AI 面板。
+ */
+const FAB_EDGE = 16
+const FAB_TOP_GAP = 8
+const fabEl = ref<HTMLElement | null>(null)
+const fabPos = ref<{ x: number; y: number } | null>(null)
+const fabCollapsed = ref(true)
+const fabDragging = ref(false)
+let fabMoved = false
+let fabDrag: { px: number; py: number; ox: number; oy: number; id: number } | null = null
+let fabCollapseTimer: number | undefined
+
+function fabSize(): number {
+  return fabEl.value?.offsetWidth || 56
+}
+
+/** 顶栏下沿之下才允许停（避免盖住导航） */
+function fabTopMin(): number {
+  const h = document.querySelector<HTMLElement>('.app-header')
+  return (h?.offsetHeight || 64) + FAB_TOP_GAP
+}
+
+function clampFab(x: number, y: number): { x: number; y: number } {
+  const s = fabSize()
+  const maxX = Math.max(FAB_EDGE, window.innerWidth - s - FAB_EDGE)
+  const maxY = Math.max(fabTopMin(), window.innerHeight - s - FAB_EDGE)
+  return {
+    x: Math.min(Math.max(FAB_EDGE, x), maxX),
+    y: Math.min(Math.max(fabTopMin(), y), maxY),
+  }
+}
+
+/** 吸附到最近的左右边（只动 x） */
+function snapFab(pos: { x: number; y: number }): { x: number; y: number } {
+  const s = fabSize()
+  const right = window.innerWidth - s - FAB_EDGE
+  const x = pos.x + s / 2 < window.innerWidth / 2 ? FAB_EDGE : right
+  return clampFab(x, pos.y)
+}
+
+function scheduleCollapse(delay = 600) {
+  window.clearTimeout(fabCollapseTimer)
+  fabCollapseTimer = window.setTimeout(() => {
+    if (!fabDragging.value && !open.value) fabCollapsed.value = true
+  }, delay)
+}
+
+function saveFab(pos: { x: number; y: number }) {
+  try {
+    localStorage.setItem('meow.aiFab.pos', JSON.stringify(pos))
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+function initFab() {
+  const s = fabSize()
+  let pos: { x: number; y: number } | null = null
+  try {
+    const raw = localStorage.getItem('meow.aiFab.pos')
+    if (raw) {
+      const p = JSON.parse(raw) as { x?: number; y?: number }
+      if (typeof p.x === 'number' && typeof p.y === 'number') pos = { x: p.x, y: p.y }
+    }
+  } catch {
+    /* 坏数据当没有 */
+  }
+  if (!pos) pos = { x: window.innerWidth - s - FAB_EDGE, y: window.innerHeight - s - FAB_EDGE }
+  fabPos.value = clampFab(pos.x, pos.y)
+}
+
+function onFabDown(e: PointerEvent) {
+  if (e.pointerType === 'mouse' && e.button !== 0) return
+  const el = fabEl.value
+  const p = fabPos.value
+  if (!el || !p) return
+  el.setPointerCapture(e.pointerId)
+  fabDrag = { px: e.clientX, py: e.clientY, ox: p.x, oy: p.y, id: e.pointerId }
+  fabMoved = false
+  fabDragging.value = true
+  fabCollapsed.value = false
+  window.clearTimeout(fabCollapseTimer)
+}
+
+function onFabMove(e: PointerEvent) {
+  if (!fabDrag || e.pointerId !== fabDrag.id) return
+  const dx = e.clientX - fabDrag.px
+  const dy = e.clientY - fabDrag.py
+  if (Math.abs(dx) + Math.abs(dy) > 6) fabMoved = true
+  fabPos.value = clampFab(fabDrag.ox + dx, fabDrag.oy + dy)
+}
+
+function onFabUp(e: PointerEvent) {
+  if (!fabDrag || e.pointerId !== fabDrag.id) return
+  try {
+    fabEl.value?.releasePointerCapture(e.pointerId)
+  } catch {
+    /* 已释放 */
+  }
+  fabDrag = null
+  fabDragging.value = false
+  if (fabMoved && fabPos.value) {
+    const snapped = snapFab(fabPos.value)
+    fabPos.value = snapped
+    saveFab(snapped)
+    scheduleCollapse()
+  }
+}
+
+function onFabClickCapture(e: MouseEvent) {
+  if (!fabMoved) return
+  fabMoved = false
+  e.preventDefault()
+  e.stopPropagation()
+}
+
+const fabStyle = computed(() => {
+  const p = fabPos.value
+  // 首帧还没算位置：先藏住，避免闪一下 (0,0)
+  if (!p) return { visibility: 'hidden' as const }
+  return {
+    transform: `translate3d(${p.x}px, ${p.y}px, 0) scale(${fabCollapsed.value ? 0.9 : 1})`,
+    ...(fabDragging.value ? { transition: 'none' } : null),
+  }
+})
+
+function onFabResize() {
+  if (!fabPos.value) return
+  const s = fabSize()
+  // 之前贴着右边的，窗口变化后继续贴右边
+  const nearRight = fabPos.value.x + s / 2 > window.innerWidth / 2
+  const x = nearRight ? window.innerWidth - s - FAB_EDGE : fabPos.value.x
+  fabPos.value = clampFab(x, fabPos.value.y)
+}
+
+onMounted(() => {
+  void nextTick(initFab)
+  window.addEventListener('resize', onFabResize)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onFabResize)
+  window.clearTimeout(fabCollapseTimer)
+})
+
 async function show() {
   open.value = true
   await nextTick()
@@ -1085,12 +1240,24 @@ onBeforeUnmount(() => {
     这样消息列表 / 输入表单 / 编排逻辑只有一份，不会两边行为漂移。
   -->
   <template v-if="props.inline || visible">
-    <!-- 悬浮按钮：收起态只有图标，不占版面。独立页里没有收起态，不出按钮 -->
+    <!-- 悬浮按钮：可拖拽 + 吸附左右边 + 停手收缩半透明（见 script 里 FAB 一段） -->
     <button
       v-if="!props.inline && !open"
-      class="ai-fab fixed bottom-6 right-6 z-[60] grid place-items-center rounded-full bg-accent text-on-accent shadow-xl transition press-lift"
-      :title="'AI 助手（Ctrl+K）'"
+      ref="fabEl"
+      class="ai-fab fixed left-0 top-0 z-[60] grid place-items-center rounded-full bg-accent text-on-accent shadow-xl"
+      :class="fabCollapsed ? 'is-collapsed' : ''"
+      :style="fabStyle"
+      :title="'AI 助手（Ctrl+K，可拖到边缘）'"
       aria-label="打开 AI 助手"
+      @pointerdown="onFabDown"
+      @pointermove="onFabMove"
+      @pointerup="onFabUp"
+      @pointercancel="onFabUp"
+      @pointerenter="fabCollapsed = false"
+      @pointerleave="scheduleCollapse(400)"
+      @focus="fabCollapsed = false"
+      @blur="scheduleCollapse(400)"
+      @click.capture="onFabClickCapture"
       @click="show"
     >
       <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1449,6 +1616,22 @@ onBeforeUnmount(() => {
 .ai-fab {
   width: 3.5rem;
   height: 3.5rem;
+  /*
+   * 拖拽用 transform 定位（left/top 恒 0），只动 transform/opacity：
+   * 弹簧位移用于吸附回弹，透明度用于「收缩」态；reduced-motion 全局守卫
+   * 会把时长压到 0.01ms，自动退化成瞬移。
+   */
+  touch-action: none;
+  transition:
+    transform 260ms var(--ease-spring),
+    opacity 220ms var(--ease-spring);
+  will-change: transform;
+  /* 拖动时不要触发文本选择/长按菜单 */
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ai-fab.is-collapsed {
+  opacity: 0.55;
 }
 .ai-panel {
   /* ★ 不用 min()：Chrome 66（投影仪）不支持，整条宽度声明会被丢弃 → 面板宽度失控。
