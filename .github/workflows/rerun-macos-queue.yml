@@ -1,20 +1,19 @@
-# 自动重跑：macOS job 因排队超 15 分钟被 GitHub 取消时，重跑失败 job。
+# 自动重跑：release 里有 job 被「取消」且没有任何真实失败时，重跑失败 job。
 #
-# ## 为什么要它
+# ## 为什么需要它
 #
-# GitHub 对公开仓库的 macOS job 有一条硬规则：**排队超过 15 分钟自动取消**
-# （免费/低优先级账户排最后）。release 全量时如果 macOS 池满，两腿会整点被取消，
-# publish 随之 skipped，人工得手动 `gh run rerun --failed` 一次才能出包
-# （2026-12-01 release-v1.3.10 实测：23:53 入队 → 00:08 取消；rerun 后 6 分钟派发、3 分钟跑完）。
-#
-# workflow 内部防不住这条规则，只能**事后自动重跑**：本工作流监听 release 完成事件，
-# 仅当「失败原因是 macOS job 被 cancelled，且没有其他 failure」时重跑，最多 2 次
-# （run_attempt > 3 后不再介入，避免无限循环）。
+# job 被 cancelled 的两种常见来源都不是代码问题，重跑一次即可恢复：
+#   · macOS job 排队超过 15 分钟被 GitHub 自动取消（免费/低优先级账户排最后）
+#     —— 2026-12-01 release-v1.3.10 实测：23:53 入队 → 00:08 取消；rerun 后 6 分钟派发、3 分钟跑完。
+#   · job 撞到自身 timeout-minutes 被取消 —— **GitHub 对超时的结论标记就是 cancelled（不是 failure）**。
+#     2026-12-02 release-v1.3.11 实测：TV APK 在 Chaquopy pip 网络重试时跑满 25 分钟被 cancelled。
+# 早期本工作流只处理 macOS 排队取消，2026-12-02 泛化到任意 job（同一条「cancelled 且无 failure」判据）。
 #
 # ## 为什么判断条件这么严
 #
 # 真实编译失败也会让 run failure，自动重跑只会掩盖问题、白烧额度。
-# 所以必须同时满足：① 有 macOS job conclusion=cancelled；② 没有任何非 macOS 的 failure。
+# 所以必须同时满足：① 有 job conclusion=cancelled；② 没有任何 failure（cancelled/skipped 不算）。
+# 只有 skipped 的情况（上游 skip 链）不处理——publish 后的 `release: published` 那次 run 会补跑 sync。
 
 name: rerun-macos-queue
 
@@ -47,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: 判断是否 macOS 排队取消并重跑
+      - name: 判断是否可安全重跑（cancelled 且无 failure）
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -79,16 +78,16 @@ jobs:
           fi
 
           JOBS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")
-          MAC_CANCELLED=$(echo "$JOBS" | jq '[.jobs[] | select(.name|test("macOS")) | select(.conclusion=="cancelled")] | length')
-          MAC_FAILED=$(echo "$JOBS" | jq '[.jobs[] | select(.name|test("macOS")) | select(.conclusion=="failure")] | length')
-          OTHER_FAILED=$(echo "$JOBS" | jq '[.jobs[] | select(.conclusion=="failure") | select((.name|test("macOS"))|not)] | length')
-          echo "macOS cancelled=$MAC_CANCELLED macOS failed=$MAC_FAILED 其他 failure=$OTHER_FAILED"
+          CANCELLED=$(echo "$JOBS" | jq '[.jobs[] | select(.conclusion=="cancelled")] | length')
+          FAILED=$(echo "$JOBS" | jq '[.jobs[] | select(.conclusion=="failure")] | length')
+          echo "cancelled=$CANCELLED failure=$FAILED"
 
-          # 仅「macOS 排队被取消 + 没有真实失败」时重跑；否则只记录，交给人工
-          if [ "$MAC_CANCELLED" -gt 0 ] && [ "$MAC_FAILED" -eq 0 ] && [ "$OTHER_FAILED" -eq 0 ]; then
-            echo "→ 只有 macOS 排队被取消，触发 rerun --failed"
+          # 仅「有 cancelled 且没有任何 failure」时重跑：cancelled 的常见来源是
+          # job 超时 / 排队取消（都不是代码问题）；有 failure 则可能是真实问题，交人工。
+          if [ "$CANCELLED" -gt 0 ] && [ "$FAILED" -eq 0 ]; then
+            echo "→ 只有 cancelled、无真实失败，触发 rerun --failed"
             gh run rerun "$RUN_ID" --failed
             echo "已提交重跑（attempt $((ATTEMPT+1))）"
           else
-            echo "→ 存在真实失败或非排队原因，不自动重跑（请人工检查）"
+            echo "→ 存在真实失败或非取消原因，不自动重跑（请人工检查）"
           fi

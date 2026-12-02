@@ -41,7 +41,10 @@ jobs:
   tv:
     name: TV APK
     runs-on: ubuntu-latest
-    # 防止卡死烧满 6 小时默认上限（= 360 分钟额度）
+    # 防止卡死烧满 6 小时默认上限，同时给网络抖动留余量。
+    # 25 是正常 15–20 分钟 + 余量的有意值；撞线时 GitHub 标记为 cancelled（不是 failure），
+    # 由 rerun 兜底重跑（2026-12-02 release-v1.3.11 实测：pip 重试导致 25 分 14 秒被 cancelled，
+    # rerun 后正常。超时不调大是维护者裁决——兜底负责恢复）。
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
