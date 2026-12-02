@@ -200,7 +200,11 @@ describe('片库页层级与面包屑', () => {
 
   it('影片层有选集网格与立即播放（对齐详情页）', () => {
     expect(LIB_VIEW).toContain('立即播放')
-    expect(LIB_VIEW).toMatch(/v-for="f in activeGroup\.files"/)
+    // 2026-12-02 对齐点播详情：选集走分段（>100 集）+ max-h 内部滚动，
+    // 页面不再被整季铺开撑爆；数据源从 activeGroup.files 分页而来。
+    expect(LIB_VIEW).toMatch(/v-for="f in libEpSlice"/)
+    expect(LIB_VIEW).toContain('LIB_EP_PAGE_SIZE')
+    expect(LIB_VIEW).toContain('max-h-[52vh]')
   })
 })
 

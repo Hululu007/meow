@@ -2746,6 +2746,25 @@ html[data-legacy-css='1'] .hero-bg {
 }
 
 /*
+ * 详情类页面「氛围层」的底部渐隐（2026-12-02 用户截图：横竖屏填色区
+ * 都是一条硬边，宽屏下海报/简介被拦腰切断尤其突兀）。
+ *
+ * <p>用 mask 渐隐而不是再叠一层渐变遮罩：ambientStyle 本身已是径向渐变，
+ * 再叠一层会互相干扰；mask 直接把容器边缘羽化掉，横竖屏过渡一致。
+ *
+ * <p>min-h 跟着横屏海报走：竖屏海报 144px 高，46vh(~388px) 足够；
+ * 横屏海报 w-56(224px) → 2:3 高 336px，46vh(~331px) 盖不住 ——
+ * 加 26rem(416px) 下限，海报永远落在填色区内。
+ *
+ * <p>老内核 / TV 走 ambientStyle=null 的不渲染分支（useAmbient 内挡掉），
+ * 所以这里只需 -webkit- 前缀（Chromium 47+ 认）。
+ */
+.ambient-fade {
+  -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent 98%);
+  mask-image: linear-gradient(to bottom, #000 62%, transparent 98%);
+}
+
+/*
  * hero 的遮罩层。
  * Tailwind 的 bg-gradient-to-r 在 v4 里是 `linear-gradient(in oklab, ...)`，
  * Chromium 66 不认 oklab → 整条失效，文字会直接压在图上。

@@ -29,6 +29,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import { cleanIntro, cleanLine, pickVodName } from '@/utils/introText'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { isFnosAppWebView } from '@/compat/shell'
+import { useAmbient } from '@/composables/useAmbient'
 
 const route = useRoute()
 const router = useRouter()
@@ -44,96 +45,9 @@ const error = ref('')
 /** 拿不到详情时，用入口带来的片名转去搜索页（见 load()） */
 const fallbackTitle = ref('')
 
-/**
- * 详情页的“海报氛围色”（A5a/A5b，2026-11-18）。
- *
- * 做法：把海报缩到 16×16 取平均色，铺一层低透明度径向渐变在内容后面。
- * 为什么不让它压过文字：alpha 固定在 .34 并向下淡出，文字仍在底色上。
- *
- * ★ 必须走 proxyImage 的**同一个 URL** 并设 crossOrigin：
- *   源站图片没有 CORS 头，直连会让 canvas 被污染，getImageData 抛
- *   SecurityError；后端代理对 tauri.localhost 放行并下发 ACAO。
- * ★ TV / 老内核不启用：大面模糊与 canvas 采样在投影仪上没有收益。
- * ★ 任一环节失败都静默 —— 氛围色只是装饰，不能影响详情页可用性。
- */
-const ambientRgb = ref<[number, number, number] | null>(null)
-
-function ambientAllowed(): boolean {
-  if (typeof document === 'undefined') return false
-  const d = document.documentElement.dataset
-  return d.tv !== '1' && d.legacyCss !== '1'
-}
-
-async function sampleAmbient(url: string) {
-  if (!ambientAllowed()) return
-  const key = `meow.ambient:${url}`
-  try {
-    const cached = localStorage.getItem(key)
-    if (cached) {
-      const rgb = JSON.parse(cached)
-      if (Array.isArray(rgb) && rgb.length === 3) {
-        ambientRgb.value = rgb as [number, number, number]
-        return
-      }
-    }
-  } catch {
-    /* localStorage 不可用时继续采样 */
-  }
-  try {
-    const img = new Image()
-    img.crossOrigin = 'anonymous'
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve()
-      img.onerror = () => reject(new Error('poster load failed'))
-      img.src = proxyImage(url)
-    })
-    const canvas = document.createElement('canvas')
-    canvas.width = 16
-    canvas.height = 16
-    const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) return
-    ctx.drawImage(img, 0, 0, 16, 16)
-    const data = ctx.getImageData(0, 0, 16, 16).data
-    let r = 0
-    let g = 0
-    let b = 0
-    let n = 0
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3] < 128) continue
-      r += data[i]
-      g += data[i + 1]
-      b += data[i + 2]
-      n++
-    }
-    if (!n) return
-    const rgb: [number, number, number] = [Math.round(r / n), Math.round(g / n), Math.round(b / n)]
-    ambientRgb.value = rgb
-    try {
-      localStorage.setItem(key, JSON.stringify(rgb))
-    } catch {
-      /* 配额满不影响显示 */
-    }
-  } catch {
-    /* 采样失败：不显示氛围层 */
-  }
-}
-
-watch(
-  () => item.value?.vod_pic,
-  (pic) => {
-    ambientRgb.value = null
-    if (pic) void sampleAmbient(pic)
-  },
-  { immediate: true },
-)
-
-const ambientStyle = computed(() => {
-  const c = ambientRgb.value
-  if (!c) return null
-  return {
-    background: `radial-gradient(120% 90% at 50% 0%, rgba(${c[0]},${c[1]},${c[2]},0.34), rgba(0,0,0,0) 72%)`,
-  }
-})
+// 氛围色：海报平均色 → 顶部径向渐变（采样/缓存/降级都在组合式里，
+// 片库影片层共用同一套 —— 见 composables/useAmbient.ts）
+const ambientStyle = useAmbient(() => item.value?.vod_pic)
 
 /**
  * 这个条目来自哪个源（显示名，如「金牌」）。
@@ -835,13 +749,15 @@ onBeforeUnmount(() => {
 <template>
   <div class="mx-auto max-w-6xl px-6 py-6 max-sm:px-3 max-sm:py-4">
     <!--
-      海报氛围层：只在 PC/Web 生效（TV 与老内核由 ambientAllowed 挡掉）。
+      海报氛围层：只在 PC/Web 生效（TV 与老内核由 useAmbient 内部挡掉）。
       ★ 高度跟简介展开走（2026-11-30 用户反馈）：固定 46vh 时，简介一展开
         「收起简介」按钮就掉到填色区外，视觉上像是漏了一块。
+      ★ 底部渐隐（ambient-fade）+ min-h 26rem：横屏海报 336px 高会超出
+        46vh(~331px)，被填色区的硬边拦腰切断（2026-12-02 用户截图）。
     -->
     <div
       v-if="ambientStyle"
-      class="pointer-events-none fixed inset-x-0 top-0 -z-10 overflow-hidden"
+      class="ambient-fade pointer-events-none fixed inset-x-0 top-0 -z-10 min-h-[26rem] overflow-hidden"
       :class="descExpanded ? 'h-[88vh]' : 'h-[46vh]'"
       aria-hidden="true"
     >

@@ -22,6 +22,7 @@ import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { colsStyle, useCardCols } from '@/composables/useCardCols'
+import { useAmbient } from '@/composables/useAmbient'
 import MeTabs from '@/components/common/MeTabs.vue'
 import { useSwipeTabs } from '@/composables/useSwipeTabs'
 import { isLandscapeViewport } from '@/compat/deviceForm'
@@ -767,6 +768,33 @@ const boundPoster = computed(() => {
   return groupPosterOf(g)
 })
 
+/*
+ * 氛围层（2026-12-02 对齐点播详情）：海报平均色 + 模糊海报铺顶。
+ * 片库海报已经过 posterUrl 代理（同源），img 直接用，不要再包 proxyImage
+ * （双层代理必失败，见影片层 PosterImage 的注释）。
+ */
+const libAmbientPic = computed(() => (activeGroup.value ? bigGroupPosterOf(activeGroup.value) : ''))
+const libAmbientStyle = useAmbient(() => libAmbientPic.value)
+
+/*
+ * 选集分段（对齐点播详情，2026-12-02）：每 100 集一段。
+ * 真正让页面不被撑爆的是下面选集区的 max-h 内部滚动；分段是给
+ * 几百集的长剧用的 —— 免得滚容器里也滚不到头。
+ */
+const LIB_EP_PAGE_SIZE = 100
+const libEpPage = ref(0)
+const libEpPages = computed(() =>
+  Math.max(1, Math.ceil((activeGroup.value?.files.length || 0) / LIB_EP_PAGE_SIZE)),
+)
+const libEpSlice = computed(() => {
+  const files = activeGroup.value?.files || []
+  const start = libEpPage.value * LIB_EP_PAGE_SIZE
+  return files.slice(start, start + LIB_EP_PAGE_SIZE)
+})
+watch(activeGroup, () => {
+  libEpPage.value = 0
+})
+
 const scrapeBusy = ref(false)
 const scrapeMsg = ref('')
 const scrapeMsgOk = ref(true)
@@ -1410,6 +1438,24 @@ onBeforeUnmount(() => {
 
       <!-- ────────── 影片层：对齐详情页（海报 + 信息 + 选集）────────── -->
       <template v-else-if="activeGroup">
+        <!--
+          氛围层（2026-12-02 对齐点播详情）：模糊海报 + 平均色渐变铺顶，
+          底部渐隐（.ambient-fade）+ min-h 416px，横竖屏过渡一致。
+          片库海报已经过 posterUrl 代理，img 直接用，不要再包 proxyImage。
+        -->
+        <div
+          v-if="libAmbientStyle"
+          class="ambient-fade pointer-events-none fixed inset-x-0 top-0 -z-10 min-h-[26rem] overflow-hidden"
+          aria-hidden="true"
+        >
+          <img
+            v-if="libAmbientPic"
+            :src="libAmbientPic"
+            alt=""
+            class="h-full w-full scale-125 object-cover opacity-25 blur-3xl"
+          />
+          <div class="absolute inset-0" :style="libAmbientStyle" />
+        </div>
         <div class="mt-5 block sm:flex sm:flex-row sm:gap-6">
           <div class="w-full shrink-0 max-sm:float-left max-sm:mb-1 max-sm:mr-3.5 max-sm:w-24 sm:w-48">
             <div class="aspect-[2/3] overflow-hidden rounded-xl bg-elevated shadow-2xl max-sm:rounded-lg">
@@ -1428,7 +1474,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="min-w-0 flex-1">
-            <h2 class="text-2xl font-semibold tracking-tight max-sm:text-[20px]">{{ activeGroup.title }}</h2>
+            <h2 class="detail-title font-semibold">{{ activeGroup.title }}</h2>
             <div class="mt-2 text-sm text-ink-3 max-sm:mt-1 max-sm:text-[13px]">{{ groupMeta }}</div>
             <p class="mt-3 text-[11px] leading-relaxed text-ink-3">
               来自片库
@@ -1438,7 +1484,7 @@ onBeforeUnmount(() => {
             </p>
             <div class="mt-5 flex flex-wrap items-center gap-3 max-sm:mt-4 max-sm:clear-both max-sm:gap-2">
               <button
-                class="flex items-center gap-2 rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim max-sm:px-4 max-sm:py-2 max-sm:text-[13px]"
+                class="flex items-center gap-2 rounded-full bg-accent px-5 py-2.5 text-sm font-semibold text-on-accent transition hover:bg-accent-dim max-sm:px-4 max-sm:py-2 max-sm:text-[13px]"
                 @click="activeGroup.files[0] && playOrTranscode(activeGroup.files[0])"
               >
                 <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
@@ -1449,7 +1495,7 @@ onBeforeUnmount(() => {
 
               <!-- 刮削绑定操作：重新搜刮 + 解除绑定 -->
               <button
-                class="flex items-center gap-1.5 rounded-lg bg-card px-4 py-2.5 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]"
+                class="flex items-center gap-1.5 rounded-full bg-card px-4 py-2.5 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]"
                 :disabled="scrapeBusy"
                 :title="
                   boundPoster
@@ -1465,7 +1511,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 v-if="boundPoster"
-                class="flex items-center gap-1.5 rounded-lg px-4 py-2.5 text-sm text-ink-3 transition hover:bg-card-hover hover:text-hot disabled:opacity-40 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]"
+                class="flex items-center gap-1.5 rounded-full px-4 py-2.5 text-sm text-ink-3 transition hover:bg-card-hover hover:text-hot disabled:opacity-40 max-sm:px-3 max-sm:py-2 max-sm:text-[13px]"
                 :disabled="scrapeBusy"
                 title="移除这张海报的匹配，下次进目录重新搜"
                 @click="unbindActive"
@@ -1508,25 +1554,49 @@ onBeforeUnmount(() => {
           <h2 class="text-sm font-medium text-ink-2">选集</h2>
           <span class="text-[11px] text-ink-3">共 {{ activeGroup.files.length }} 集</span>
         </div>
-        <div class="mt-3 grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10">
+        <!-- 分段胶囊：>100 集才出现（对齐点播详情 2026-11-04 的做法） -->
+        <div v-if="libEpPages > 1" class="mt-3 flex flex-wrap items-center gap-1.5">
           <button
-            v-for="f in activeGroup.files"
-            :key="f.path"
-            class="relative truncate rounded-md px-2 py-2 text-center text-[13px] transition max-sm:py-2.5"
+            v-for="p in libEpPages"
+            :key="p"
+            class="rounded-full px-3 py-1 text-xs transition max-sm:py-1.5"
             :class="
-              activeEp === f.path
-                ? 'bg-accent/20 text-accent'
-                : 'bg-card text-ink-2 hover:bg-accent/20 hover:text-accent'
+              p - 1 === libEpPage
+                ? 'bg-accent font-medium text-on-accent'
+                : 'bg-card text-ink-2 hover:bg-card-hover hover:text-ink'
             "
-            :title="f.name + (looksHeavy(f.name) ? '（疑似大编码，播不了会自动转码）' : '') + ' — 长按/右键可下载'"
-            @click="((activeEp = f.path), playOrTranscode(f))"
-            @contextmenu.prevent="downloadFile(f)"
+            @click="libEpPage = p - 1"
           >
-            {{ episodeLabel(f) }}
-            <span v-if="transcoding[f.path]" class="mt-0.5 block truncate text-[10px] text-accent">
-              {{ transcoding[f.path] }}
-            </span>
+            {{ (p - 1) * LIB_EP_PAGE_SIZE + 1 }}-{{ Math.min(p * LIB_EP_PAGE_SIZE, activeGroup.files.length) }}
           </button>
+        </div>
+        <!--
+          选集区自己滚（2026-12-02 对齐点播详情）：原来整季铺开把页面撑到
+          几千像素 —— 77 集就是 8 行满宽磁贴，用户把"选集"当成了页面主体。
+          max-h 用视口比例，集数多少都不再影响上面海报/信息的占比。
+          ★ 不给 tabindex / data-tv-scroll：同 DetailView，加了会变成焦点停靠点。
+        -->
+        <div class="mt-3 max-h-[52vh] overflow-y-auto pb-2 pr-1">
+          <div class="grid grid-cols-4 gap-2 max-sm:gap-1.5 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10">
+            <button
+              v-for="f in libEpSlice"
+              :key="f.path"
+              class="relative truncate rounded-md px-2 py-2 text-center text-[13px] transition max-sm:px-1 max-sm:py-2 max-sm:text-[12px]"
+              :class="
+                activeEp === f.path
+                  ? 'bg-accent/20 text-accent'
+                  : 'bg-card text-ink-2 hover:bg-accent/20 hover:text-accent'
+              "
+              :title="f.name + (looksHeavy(f.name) ? '（疑似大编码，播不了会自动转码）' : '') + ' — 长按/右键可下载'"
+              @click="((activeEp = f.path), playOrTranscode(f))"
+              @contextmenu.prevent="downloadFile(f)"
+            >
+              {{ episodeLabel(f) }}
+              <span v-if="transcoding[f.path]" class="mt-0.5 block truncate text-[10px] text-accent">
+                {{ transcoding[f.path] }}
+              </span>
+            </button>
+          </div>
         </div>
       </template>
 
