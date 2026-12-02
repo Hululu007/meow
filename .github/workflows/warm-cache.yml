@@ -19,7 +19,7 @@ name: warm-cache
 on:
   workflow_dispatch:
   push:
-    branches: [warm-experiment-disabled]
+    branches: [main]
     paths:
       - 'client/apps/desktop/src-tauri/Cargo.toml'
       - 'client/apps/desktop/src-tauri/Cargo.lock'
