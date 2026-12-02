@@ -15,6 +15,8 @@ iPhone / iPad 现在有客户端了（IPA）。但官方只发布**未签名**�
 https://github.com/upchr/meow/releases/latest/download/Meow-unsigned.ipa
 ```
 
+没法复制 URL 时，直接点 [下载 IPA](https://github.com/upchr/meow/releases/latest/download/Meow-unsigned.ipa)。
+
 固定名始终指向最新版，不用换版本号。Releases 里同时有版本化的 `Meow-unsigned-*.ipa`；
 固定名暂时取不到时，复制版本化那条的下载地址。想先下载再导入也行，文件在同一页。
 

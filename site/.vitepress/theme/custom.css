@@ -204,6 +204,17 @@ body {
   }
 }
 
+/* 资产清单表：文件列最长，等宽文件名按内容比例分配必然挤成「>.apk」孤行，
+   这里按角色固定列宽（下载页下载与版本）。 */
+.mw-assets table {
+  table-layout: fixed;
+}
+
+.mw-assets th:nth-child(1),
+.mw-assets td:nth-child(1) {
+  width: 58%;
+}
+
 /* 窄屏表格可横向滚动 */
 @media (max-width: 640px) {
   .vp-doc table {

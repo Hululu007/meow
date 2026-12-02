@@ -8,12 +8,9 @@
 
 ### 方式一：应用中心手动安装（推荐）
 
-最快，也是不折腾时的默认做法。从 [Releases](https://github.com/upchr/meow/releases) 下载对应架构：
+最快，也是不折腾时的默认做法。按机器架构选一个（文件名里的版本随发布变化）：
 
-| 文件 | 架构 |
-|---|---|
-| `MeowTV_01_fnos_x86_<版本>.fpk` | x86_64 |
-| `MeowTV_01_fnos_arm_<版本>.fpk` | arm64 |
+<DownloadTable platform="fnos" />
 
 打开应用中心 → 左下角「手动安装」→ 选择存储空间 → 「从电脑上传」（文件已在 NAS 上就选「从 NAS 添加」）。
 

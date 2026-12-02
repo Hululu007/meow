@@ -13,6 +13,7 @@ import ImageZoom from './components/ImageZoom.vue'
 import BackToTop from './components/BackToTop.vue'
 import CapabilityGrid from './components/CapabilityGrid.vue'
 import DownloadsPanel from './components/DownloadsPanel.vue'
+import DownloadTable from './components/DownloadTable.vue'
 import NavVersion from './components/NavVersion.vue'
 import SearchTips from './components/SearchTips.vue'
 import ChangelogTools from './components/ChangelogTools.vue'
@@ -44,5 +45,6 @@ export default {
     app.component('HomePage', HomePage)
     app.component('CapabilityGrid', CapabilityGrid)
     app.component('DownloadsPanel', DownloadsPanel)
+    app.component('DownloadTable', DownloadTable)
   },
 } satisfies Theme

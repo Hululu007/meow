@@ -38,7 +38,7 @@ const platforms = [
     title: '遥控器优先',
     desc: '与移动端安卓同款 APK，交互切到遥控器；端内网关 + DexClassLoader，不依赖电脑也能跑 dex 源。',
     points: ['端内网关复用后端全部 /api 路由', '扫码推送后端与配置地址', '运行时模块按 ABI 匹配'],
-    code: 'meow-TV-x.y.z.apk',
+    code: 'MeowTV_02_tv_x.y.z.apk',
     href: withBase('/guide/tv.html'),
     action: '安装与扫码',
   },

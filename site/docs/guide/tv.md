@@ -12,7 +12,11 @@ iOS 有独立客户端（未签名 IPA，自签安装），见 [iPhone / iPad](/
 
 ## 装好它
 
-从 [Releases](https://github.com/upchr/meow/releases) 下载 `MeowTV_02_tv_<版本>.apk`，任选一种装法：
+电视、盒子、安卓手机都是同一个 APK：
+
+<DownloadTable platform="tv" />
+
+装法任选一种：
 
 | 方式 | 步骤 |
 |---|---|

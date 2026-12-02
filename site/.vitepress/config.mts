@@ -109,10 +109,11 @@ const guideSidebar = [
     text: '安装',
     items: [
       { text: 'Web / Docker', link: '/guide/web-docker' },
-      { text: 'PC 桌面端', link: '/guide/pc' },
-      { text: 'TV / 投影仪 / 手机', link: '/guide/tv' },
-      { text: 'iPhone / iPad', link: '/guide/ios' },
       { text: '飞牛 fnOS', link: '/guide/fnos' },
+      { text: 'PC 桌面端', link: '/guide/pc' },
+      { text: 'macOS 桌面端', link: '/guide/macos' },
+      { text: 'iPhone / iPad', link: '/guide/ios' },
+      { text: 'TV / 投影仪 / 手机', link: '/guide/tv' },
     ],
   },
   {
