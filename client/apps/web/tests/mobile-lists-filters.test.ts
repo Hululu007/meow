@@ -112,10 +112,13 @@ describe('片库页：面包屑折叠', () => {
     expect(view).toContain("'…'")
   })
 
-  it('片库挂同一条 MeTabs（方案 B：片库是「我的」页签之一）并支持右滑回收藏', () => {
+  it('片库挂同一条 MeTabs（方案 B：片库是「我的」页签之一）并支持右滑逐级返回', () => {
     expect(view).toContain('<MeTabs active="library" />')
     expect(view).toContain('useSwipeTabs(rootEl')
-    // 只在顶层目录右滑切页签，深层留给用户先退目录
-    expect(view).toContain('if (trail.value.length > 1) return')
+    // 2026-12-02 用户口径：右滑 = 逐级返回（影片层→目录层→上一级，走返回按钮
+    // 同一条 back() 路径），退到根层才切回「我的收藏」。原行为「深层右滑忽略」
+    // 被用户实测报为 bug（手势直接退出片库，没有逐级返回）。
+    expect(view).toContain('if (trail.value.length > 1 || activeGroup.value) {')
+    expect(view).toMatch(/onPrev[\s\S]{0,240}back\(\)/)
   })
 })

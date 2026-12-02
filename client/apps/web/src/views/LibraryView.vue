@@ -97,15 +97,23 @@ const crumb = computed(() => {
 /*
  * 页签与左右滑（2026-11-30，与「我的」共用一条 MeTabs）。
  *
- * 右滑 = 回「我的收藏」（顺序：历史 → 收藏 → 片库）。只在顶层目录生效：
- * 已经进了深两层目录时，右滑更可能是想退一级，直接切页签会让人找不回路径。
+ * 右滑 = 逐级返回（2026-12-02 用户口径）：影片层退回目录层、深层退一级，
+ * 与左上角「返回」按钮 / TV 返回键**同一条 back() 路径** —— 手势、按钮、
+ * 遥控器三个入口行为必须一致，不然用户不知道哪一下才算数。
+ * 退到根层（只剩片库本身）才切回「我的收藏」（顺序：历史 → 收藏 → 片库）。
+ *
+ * ★ 2026-12-02 之前的行为是「深层右滑直接忽略」，用户实测报：
+ *   手势返回直接退到进入片库前的页面，没有逐级返回 —— 即为本条修的。
  */
 const rootEl = ref<HTMLElement | null>(null)
 useSwipeTabs(rootEl, {
   // 页签是竖屏专属：横屏用顶栏进入，手势同步禁用
   enabled: () => !isLandscapeViewport(),
   onPrev: () => {
-    if (trail.value.length > 1) return
+    if (trail.value.length > 1 || activeGroup.value) {
+      back()
+      return
+    }
     void router.replace({ name: 'me', query: { tab: 'favorites' } })
   },
 })
