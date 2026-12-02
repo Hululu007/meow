@@ -34,7 +34,7 @@
 - 全部版本与历史资产：<https://github.com/upchr/meow/releases>
 
 打不开 GitHub 时：飞牛可以改走 [FnDepot 源](/guide/fnos)（Gitee 镜像只同步到旧版，
-新版本以 GitHub 源为准），Docker 直接拉镜像；Windows、TV 与 iOS 目前只有 GitHub 一个下载点，换网络或代理再试。
+新版本以 GitHub 源为准），Docker 直接拉镜像；Windows、macOS、TV 与 iOS 目前只有 GitHub 一个下载点，换网络或代理再试。
 
 ## 资产清单
 
@@ -57,18 +57,18 @@
 | `Meow-unsigned.ipa` | 同上 · 固定名，与上一条同一份（sha256 相同），始终指向最新 |
 | `MeowTV_04_win_setup_<版本>.exe` | Windows · 安装版（NSIS），带开始菜单与卸载，约 5.6MB |
 | `MeowTV_04_win_bare_<版本>.exe` | Windows · 免安装版，解压即用，约 25MB |
-| `MeowTV_05_macos_arm64_<版本>.dmg` | macOS Apple 芯片 · 未签名，右键打开，约 5.2MB |
-| `MeowTV_05_macos_x64_<版本>.dmg` | macOS Intel · 未签名，右键打开，约 5.2MB |
+| `MeowTV_05_macos_arm64_<版本>.dmg` | macOS Apple 芯片 · 未签名，右键打开，约 5.4MB |
+| `MeowTV_05_macos_x64_<版本>.dmg` | macOS Intel · 未签名，右键打开，约 5.5MB |
 | `packages.json` | 客户端「检查更新」读的清单，**不用手动下** |
-| `packages-macos-arm64.json` / `packages-macos-x64.json` | macOS 按架构分的插件清单，应用内自动取 |
-| `altstore-source.json` | 侧载商店源（AltStore / SideStore） |
+| `packages-macos-arm64.json` / `packages-macos-x64.json` | macOS 按架构分的插件清单，应用内自动取，**不用手动下** |
+| `altstore-source.json` | 侧载商店源（AltStore / SideStore / LiveContainer） |
 | `SHA256SUMS.txt` | 所有资产的校验和 |
 
 </div>
 
-> **文件名统一为 `MeowTV_0X_<平台>_..._<版本>.<ext>`**（1.3.9 起唯一名）：
+> **文件名统一为 `MeowTV_0X_<平台>_..._<版本>.<ext>`**（1.3.8 起唯一名）：
 > `MeowTV_01 fnOS` / `MeowTV_02 TV` / `MeowTV_03 iOS` / `MeowTV_04 Windows` / `MeowTV_05 macOS`，
-> 同时决定 Release 资产的排序。1.3.8 及以前是 `meow-setup-*` / `Meow-*-macos-*` 等旧名；
+> 同时决定 Release 资产的排序。1.3.7 及以前是 `meow-setup-*` / `Meow-*-macos-*` 等旧名；
 > 清单与在线更新会按版本自动指向正确文件，不需要手动换。
 
 运行时模块不是壳：只有要在电视上跑 Node / Python 源（或弹幕插件）时才装，

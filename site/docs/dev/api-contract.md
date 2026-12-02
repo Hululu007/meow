@@ -83,7 +83,7 @@ X-Meow-Token: <token>               （可选；写操作）
 Content-Type: application/json; charset=utf-8
 Access-Control-Allow-Origin: <请求的 Origin>      （无 Origin 时回 *）
 Access-Control-Allow-Methods: GET,POST,DELETE,OPTIONS
-Access-Control-Allow-Headers: Content-Type,Range,X-Meow-Token
+Access-Control-Allow-Headers: Content-Type,Range,X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal
 Access-Control-Expose-Headers: Content-Length,Content-Range,Accept-Ranges,X-Danmaku-*
 Cache-Control: no-store, no-cache, must-revalidate
 ```

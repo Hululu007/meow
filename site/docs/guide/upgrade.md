@@ -126,6 +126,10 @@ adb install -r MeowTV_02_tv_<版本>.apk
 | TV Python 运行时（.py 源） | 1.3.0 | Chaquopy 模块 APK ×3 ABI；旧壳更新中心没有该行 |
 | 运行时分层 `pyRuntimeAddr` | 1.3.0 | `.py` 优先 `pyRuntimeAddr`，未配回落 `jsRuntime`；老 pyrt 单地址部署不用动 |
 | iOS 端内 VLCKit 播放 / 后端地址可配 | 1.3.0 | MKV/HEVC 端内直解；「后端地址」可指向局域网后端 |
+| 新增 macOS 桌面端（arm64 / x64 dmg） | 1.3.8 | 插件按架构分 `packages-macos-*.json` |
+| mac 壳按架构读插件清单 | 1.3.9 | 1.3.8 的插件区为空，需手动导入 |
+| 资产统一 `MeowTV_0X` 唯一名 | 1.3.8 | 旧名（如 `meow-setup-*`）截止 1.3.7 |
+| 商店源 404 / 插件包结构 / 更新框等修复 | 1.3.10 | AltStore / SideStore 源恢复，TV 更新不再装错包 |
 
 更早的能力（端内网关、扫码推送）没有逐版本记录，判断依据以实际界面为准。
 完整对照见 [版本兼容矩阵](/reference/compatibility)。

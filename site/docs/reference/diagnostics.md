@@ -56,11 +56,21 @@ curl -s http://127.0.0.1:9979/api/health
 | 端 | 怎么拿 |
 |---|---|
 | **Web / Docker** | `docker compose logs -f apiserver`（加 `--tail 200`） |
-| **PC** | 插件详情里的日志；或 `%APPDATA%\com.meow.player\` 下的日志文件 |
+| **PC / macOS** | 插件详情里的日志；或 `%APPDATA%\com.meow.player\`（macOS 为 `~/Library/Application Support/com.meow.player/`）下的日志文件 |
 | **TV** | 设置 → 远程调试；或 `adb logcat --pid=$(adb shell pidof com.meow.tv)` |
 | **fnOS** | 应用中心 → 猫窝 → 日志 |
 
-日志是 2000 条环形缓冲，重启就清空。**出问题后尽快取**。
+面板里是 2000 条环形缓冲，重启就清空；落盘文件在 `data/logs/backend.log`（2 MB 轮转，留 2 份），重启后的现场去文件里看。
+
+## 链路与体检（1.3.5 / 1.3.8）
+
+除了日志，还有按证据查的两条路：
+
+- **链路 trace**：一次用户动作（搜索 → 源 → 线路 → 解析 → 拉流）的完整树，失败全留、成功采样。
+  AI 助手能读到它，识别「后端不可达」等故障并给出建议。
+- **体检与动作**：`meow_doctor` 一次给出后端可达 / 请求池 / 搜索池 / 内存 / 源健康 / 脚本运行时 / 转码 / 弹幕能力 / 日志 / 链路的 pass/fail；
+  `meow_logs` 按级别 / 模块 / 时间窗查日志；`meow_trace` 查链路；`meow_act` 执行可逆动作（危险动作需确认）。
+  通过 MCP 或设置页的 AI 助手调用，详见 [脚本与 AI 操作](/guide/automation)。
 
 ## 播放错误分八类
 

@@ -13,7 +13,7 @@
 |---|---|
 | 真机验收 | 截图、读 DOM/路由、点击/拖拽/输入、等待条件（投影仪没有 adb 也能遥控） |
 | 排障复现 | 读 console 错误、网络请求记录、弹幕与播放器状态 |
-| 自动化驱动 | 执行任意 JS、调用 10 个业务工具（搜索/播放/缓存/日志/诊断…） |
+| 自动化驱动 | 执行任意 JS、调用 12 个业务工具（搜索/播放/缓存/日志/诊断/链路…） |
 | 健康检查 | 应用版本、页面 URL、后端地址、插件状态、CDP 是否就绪 |
 
 ## 安全边界
@@ -90,8 +90,8 @@ curl -s -X POST http://127.0.0.1:9339/mcp \
 `tv_pointer` 合成鼠标 move/down/up/click（验证 hover/pointer 判据；不触发原生 `:hover`）；
 `tv_focus` 把焦点设到指定选择器（走 tv-nav，会画框并钉住）。
 
-两端共用 10 个业务工具：`meow_state`、`meow_logs`、`meow_diagnose`、`meow_search`、
-`meow_play`、`meow_sources`、`meow_library`、`meow_live`、`meow_danmaku`、`meow_cache`。
+两端共用 12 个业务工具：`meow_state`、`meow_logs`、`meow_diagnose`、`meow_search`、
+`meow_play`、`meow_sources`、`meow_library`、`meow_live`、`meow_danmaku`、`meow_cache`、`meow_doctor`、`meow_trace`。
 建议任何任务先调 `meow_state` 建立上下文。
 
 ## 给 AI 安装 Skill

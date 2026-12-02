@@ -69,13 +69,14 @@ class jar），要么把 `spider` 直接指向 class jar。
 | Android 手机 / 平板 | 同一个 APK，布局自动切竖屏 | ✅ 官方包 |
 | 飞牛 fnOS | 应用中心套件 | ✅ 官方包 |
 | NAS / 服务器 / Linux | Docker 四容器 + 浏览器 | ✅ 官方镜像（amd64 / arm64） |
-| macOS（Apple Silicon / Intel） | Docker 四容器 + 浏览器 | ⭕ 可用，无桌面应用 |
+| macOS（Apple Silicon / Intel） | 桌面端（Tauri 壳 + 插件，arm64 / x64 dmg） | ✅ 官方包（未签名，右键打开） |
+| macOS（也可 Docker） | Docker 容器组 + 浏览器 | ⭕ 不想装客户端时可用 |
 | iPhone / iPad | IPA（未签名，自签侧载）；也可 Safari | ✅ 官方包（未签名 IPA） |
 | 电视自带系统（Tizen / webOS） | — | ❌ 不支持 |
 
-⭕ = 功能完整（搜索、播放、弹幕、片库、直播、AI、转码），只是没有原生壳。
+⭕ = 功能完整（搜索、播放、弹幕、片库、直播、AI、转码），按所列方式使用。
 iOS 的 IPA **未签名**：官方不发签名包，用 Apple ID 自签侧载，步骤见 [iPhone / iPad](/guide/ios)。
-macOS 不发布原生包（没有官方验证条件）。启动步骤见 [Web / Docker](/guide/web-docker)，
+macOS 桌面端启动步骤见 [macOS 桌面端](/guide/macos)，Web 方式见 [Web / Docker](/guide/web-docker)，
 平台限制见 [已知限制 → 在 iPhone 和 iPad 上](/reference/limits#在-iphone-和-ipad-上)。
 
 ## 怎么判断自己能不能用
@@ -96,7 +97,7 @@ macOS 不发布原生包（没有官方验证条件）。启动步骤见 [Web / 
 
 ::: tip 版本号不齐不用管
 「应用 1.1.6 + 后端 1.1.5」这种组合是正常的。
-强行对齐会让每次改前端都要重发 31 MB 的后端包。
+强行对齐会让每次改前端都要重发几十 MB 的后端包（以 `packages.json` 的 `size` 为准）。
 :::
 
 ## 相关

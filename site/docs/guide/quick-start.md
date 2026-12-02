@@ -6,7 +6,7 @@
 
 | 你的情况 | 走这条 | 预计耗时 |
 |---|---|---|
-| 有 NAS / 服务器 / 常开的电脑 | [Web / Docker 四容器](/guide/web-docker) | 5 分钟 |
+| 有 NAS / 服务器 / 常开的电脑 | [Web / Docker](/guide/web-docker) | 5 分钟 |
 | 用飞牛 fnOS | [fnOS 套件](/guide/fnos) | 3 分钟 |
 | 只有 Windows 电脑 | [Windows 桌面端](/guide/pc) | 3 分钟 |
 | 只有 Mac（Apple 芯片 / Intel） | [macOS 桌面端](/guide/macos) | 3 分钟 |
@@ -24,7 +24,7 @@
 mkdir meow && cd meow
 curl -O https://upchr.github.io/meow/docker-compose.yml
 
-# 2. 起四个容器（web / apiserver / drpy / danmu_api），数据落在 ./data/
+# 2. 起容器组（web / apiserver / drpy / pyrt / danmu_api），数据落在 ./data/
 docker compose up -d
 
 # 3. 浏览器打开（NAS / 服务器部署时把 localhost 换成那台机器的 IP）
@@ -33,13 +33,14 @@ docker compose up -d
 
 想连构建文件与示例配置一起拿（或要改源码构建）：`git clone` 后进 `deploy/docker` 用仓库里的同名编排。两者容器相同，但**数据目录不同**——下载版在编排文件旁的 `./data`，仓库版在仓库根的 `data/`，切换时把数据目录搬过去即可。
 
-四个容器的分工：
+容器分工：
 
 | 容器 | 内容 | 默认端口 |
 |---|---|---|
 | `web` | nginx + 静态文件（不含 JVM） | 30010 |
 | `apiserver` | 后端（Java）+ 爬虫包 + ffmpeg（不含 nginx） | 30011，默认只绑本机 |
 | `drpy` | JS 源的运行时（跑 `.js` 源） | 30013 |
+| `pyrt` | Python 源运行时（`.py`） | 30014，默认只绑本机 |
 | `danmu_api` | 弹幕聚合（可选） | 30012，默认只绑本机 |
 
 **drpy 不建议省**：导入大型配置时，几百个 JS 源没有它会直接判「不可用」。
@@ -50,7 +51,7 @@ docker compose up -d
 
 ## 二、飞牛 fnOS
 
-1. 从 Releases 下载 `meow_<版本>_x86.fpk` / `_arm.fpk`，应用中心 → 手动安装上传；或通过 FnDepot 第三方商店安装（两条路见 [飞牛 fnOS](/guide/fnos)）。
+1. 从 Releases 下载 `MeowTV_01_fnos_x86_<版本>.fpk` / `MeowTV_01_fnos_arm_<版本>.fpk`，应用中心 → 手动安装上传；或通过 FnDepot 第三方商店安装（两条路见 [飞牛 fnOS](/guide/fnos)）。
 2. 装完从应用中心入口打开。
 3. 在设置页导入源包：设置 →「搜索与源」→「配置源」填地址 → 点「读取」→「确认导入」，详见 [导入源包](/guide/source-pack)。
 

@@ -50,7 +50,8 @@ Windows 桌面应用，Tauri 2 外壳 + 内嵌 Vue 前端 + 按需下载的 side
 | drpy 运行时 | 跑 `.js` 源，大型配置离不开 | 强烈建议 | 约 4 MB |
 | 弹幕聚合（`danmu-api`） | 弹幕源从 1 个变 20+ | 否 | 约 10 MB |
 | ffmpeg | 转码：片库和浏览器解不了的格式靠它 | 否 | 约 39 MB |
-| Node 运行时 | `danmu-api` 的依赖 | 装弹幕聚合前先装 | 约 30 MB |
+| Node 运行时 | `danmu-api` / `drpy` 的依赖 | 装弹幕聚合或 drpy 前先装 | 约 30 MB |
+| Python 运行时（`pyrt`） | 跑 `.py` 源 | 否 | 约 18 MB |
 
 弹幕聚合依赖 Node 运行时，官方清单不会自动级联：先装「Node 运行时」再装「弹幕聚合」（合计约 40 MB）。ffmpeg 是独立插件，装完自动接到后端，不用手动填路径。更多机制见 [插件与安装](/ecosystem/plugins)。
 

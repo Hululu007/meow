@@ -75,7 +75,7 @@ https://example.com/path/packages.json            → 直接用
 | `author` / `homepage` | | 作者与主页 |
 | `requires` | | 依赖的插件 id 数组，安装时级联下载 |
 | `hidden` | | `true` 时不在列表单独展示，只作为依赖被拉起 |
-| `platform` | ✅ | 发布插件时必填，如 `["windows-x64"]`；PC「本机插件」只列含 `windows-x64` 的条目，TV 运行时模块按 `android-<abi>` 硬匹配，缺失或不匹配一律不显示/不下发 |
+| `platform` | ✅ | 发布插件时必填，如 `["windows-x64"]`；PC「本机插件」只列含 `windows-x64` 的条目，macOS 壳按 `darwin-arm64` / `darwin-x64` 从 `packages-macos-<arch>.json` 取，TV 运行时模块按 `android-<abi>` 硬匹配，缺失或不匹配一律不显示/不下发 |
 | `api_version` | | manifest 结构版本，固定 `1` |
 | `min_app_version` | | 单个插件的最低应用版本 |
 | `lasttime` | | 更新日期 |

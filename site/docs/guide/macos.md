@@ -6,7 +6,8 @@ Mac 桌面应用，与 Windows 桌面端同构：Tauri 2 外壳 + 内嵌 Vue 前
 
 ## 装好它
 
-按本机芯片选一个：
+按本机芯片选一个。不确定时：终端执行 `uname -m`，输出 `arm64` 是 Apple 芯片、`x86_64` 是 Intel；
+或打开「关于本机」看「芯片」一行（Apple M 系列 / Intel）。
 
 <DownloadTable platform="macos" />
 
@@ -51,7 +52,8 @@ macOS 的插件按 **本机架构**分发（`packages-macos-arm64.json` / `packa
 | drpy 运行时 | 跑 `.js` 源，大型配置离不开 | 强烈建议 | 约 4 MB |
 | 弹幕聚合（`danmu-api`） | 弹幕源从 1 个变 20+ | 否 | 约 10 MB |
 | ffmpeg | 转码：片库和浏览器解不了的格式靠它 | 否 | 约 39 MB |
-| Node 运行时 | `danmu-api` 的依赖 | 装弹幕聚合前先装 | 约 30 MB |
+| Node 运行时 | `danmu-api` / `drpy` 的依赖 | 装弹幕聚合或 drpy 前先装 | 约 30 MB |
+| Python 运行时（`pyrt`） | 跑 `.py` 源 | 否 | 约 18 MB |
 
 :::
 

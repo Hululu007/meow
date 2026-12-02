@@ -628,7 +628,7 @@ client/apps/ios/
 | 签名材料 | `TV_KEYSTORE_B64` 等 4 个 secret | 未签名模式不需要；签名模式用 `IOS_CERT_P12_B64` / `IOS_PROFILE_B64` / `IOS_TEAM_ID` |
 | 构建 | `gradle assembleRelease` | `xcodebuild -sdk iphoneos`（未签名）/ `archive + exportArchive`（签名） |
 | 自检 | 包内 `assets/spider.jar` 可选、纯壳合法 | 包内 `Payload/Meow.app/Info.plist` 版本串、无源包文件 |
-| 产物 | `meow-TV-<ver>.apk` | `meow-iOS-<ver>-unsigned.ipa` / `meow-iOS-<ver>.ipa` |
+| 产物 | `MeowTV_02_tv_<ver>.apk` | `MeowTV_03_ios_<ver>.ipa`（发布名）/ `Meow-unsigned.ipa`（固定名） |
 | 上传 | `actions/upload-artifact` | 同上 |
 
 ### 6.2 未签名链（默认，先落地这一条）
@@ -806,7 +806,7 @@ TV 的接法在 `release.yml` 里是「`plan` 判定范围 → `tv` job 调 `_tv
 -          find dist -type f \( -name '*.apk' -o -name '*.exe' -o -name '*.zip' -o -name '*.fpk' \) -exec cp {} upload/ \; || true
 +          find dist -type f \( -name '*.apk' -o -name '*.exe' -o -name '*.zip' -o -name '*.fpk' -o -name '*.ipa' \) -exec cp {} upload/ \; || true
 @@
-             | `meow-TV-*.apk` | TV 空壳 |
+             | `MeowTV_02_tv_*.apk` | TV 空壳 |
 +            | `meow-iOS-*-unsigned.ipa` | iOS 空壳（未签名，需自行签名安装） |
 ```
 

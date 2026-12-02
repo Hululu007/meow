@@ -44,12 +44,12 @@ ABI 对应关系：
 
 | 设备 | ABI | 资产名 |
 |---|---|---|
-| 主流电视盒子 / 手机 | `arm64-v8a` | `tv-node-arm64-v8a-<node版本>.apk` |
-| 老设备 / 部分投影仪 | `armeabi-v7a` | `tv-node-armeabi-v7a-<node版本>.apk` |
-| 模拟器 / x86 盒子 | `x86_64` | `tv-node-x86_64-<node版本>.apk` |
+| 主流电视盒子 / 手机 | `arm64-v8a` | `MeowTV_02_tv_node_arm64_v8a_<node版本>.apk` |
+| 老设备 / 部分投影仪 | `armeabi-v7a` | `MeowTV_02_tv_node_armeabi_v7a_<node版本>.apk` |
+| 模拟器 / x86 盒子 | `x86_64` | `MeowTV_02_tv_node_x86_64_<node版本>.apk` |
 
-Python 运行时资产同名规则：`tv-python-<abi>-<版本>.apk`（`tv-python-arm64-v8a` /
-`tv-python-armeabi-v7a` / `tv-python-x86_64`，三个 ABI 与 Node 模块同构）。
+Python 运行时资产同名规则：`MeowTV_02_tv_python_<abi下划线>_<版本>.apk`（`arm64_v8a` /
+`armeabi_v7a` / `x86_64`，三个 ABI 与 Node 模块同构）。
 
 装错架构的模块会装不上，或装上后加载失败。
 
@@ -62,7 +62,7 @@ Python 运行时资产同名规则：`tv-python-<abi>-<版本>.apk`（`tv-python
   "display_name": "Node 运行时（模块）",
   "version": "18.20.4.300",
   "platform": ["android-arm64-v8a"],
-  "url": "tv-node-arm64-v8a-18.20.4.300.apk",
+  "url": "MeowTV_02_tv_node_arm64_v8a_18.20.4.310.apk",
   "sha256": "……",
   "size": 52116312
 }

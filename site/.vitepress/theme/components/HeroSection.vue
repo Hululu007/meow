@@ -70,7 +70,7 @@ onMounted(() => {
         <ul class="mw-hero-tags">
           <li><a :href="withBase('/guide/web-docker.html')">Web · Docker / fnOS</a></li>
           <li><a :href="withBase('/guide/pc.html')">PC · Windows / macOS</a></li>
-          <li><a :href="withBase('/guide/tv.html')">移动端 · 安卓 / 苹果</a></li>
+          <li><a :href="withBase('/guide/quick-start.html')">移动端 · 安卓 / 苹果</a></li>
           <li><a :href="withBase('/guide/tv.html')">TV · Android TV</a></li>
           <li class="mw-tag-muted">source-available</li>
         </ul>

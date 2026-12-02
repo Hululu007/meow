@@ -4,7 +4,7 @@
 
 ::: warning 计划不是承诺
 排序看两件事：公开 issue 里的实际反馈量，以及我们有没有设备能实测。
-没有官方验证条件的能力不会进发布计划：iOS 因此停在实验分支（只有自签环境能验），macOS 则直接不做。
+没有官方验证条件的能力不会进发布计划。
 :::
 
 ## 状态怎么读
@@ -25,45 +25,23 @@
 | Android TV / 盒子 / 投影仪 | ✅ | APK，Android 8.0+ |
 | Android 手机 / 平板 | ✅ | 同一个 APK，竖屏布局 |
 | 飞牛 fnOS | ✅ | 应用中心套件 |
-| NAS / 服务器 / Mac | ✅ | Docker 镜像 + 浏览器 |
+| NAS / 服务器 | ✅ | Docker 镜像 + 浏览器 |
+| macOS 桌面端 | ✅ | arm64 / x64 dmg（未签名，右键打开） |
 | iPhone / iPad | ✅ | 未签名 IPA（自签安装）；也可 Safari |
 | 电视自带系统（Tizen / webOS） | ⛔ | 不提供，见 [已知限制](/reference/limits) |
 
-## iPhone / iPad：IPA 已发布（未签名）
-
-**现在有两种用法**：
-
-- **IPA**（推荐）：随 1.2.22 发布 `Meow-unsigned-1.2.22.ipa`，端内自带 JVM 后端与弹幕聚合，
-  不连外部后端也能导源、搜索、播放。装法见 [iPhone / iPad](/guide/ios)。
-- **Safari**：不装 App，Safari 打开后端地址 →「分享 → 添加到主屏幕」。
-
-边界先讲清楚，免得期待错位：
-
-| 事项 | 结论 |
-|---|---|
-| 签名 | 官方不发签名包：用 Apple ID 自签，免费账号 **7 天**、付费开发者 1 年；不上架 App Store |
-| 端内跑源 | class 与 dex 都能导入（dex 由端内 dex2jar 转换）；带 `.so` 的 Guard 源加载不了 |
-| 转码 | ⛔ 端内没有 ffmpeg，片库转码不可用（MKV 已由端内 VLCKit 直解，不再依赖它） |
-| 格式 | MKV / HEVC 端内直解；FLV / 个别编码仍播不了 |
-| 本地片库 | 没有系统目录可选，用 WebDAV / SMB |
-| 更新 | 不进 `packages.json`：应用内检查更新弹框给 IPA 直链与侧载商店源，安装仍要重签 |
-
-**接下来**：把端内 JVM 的性能与兼容收口（解释器比 JIT 慢，搜索扇出多时明显），
-并补齐真机矩阵验证。相关条目见下方「接下来（按主题）」表。
-
 ## 接下来（按主题）
 
-| 主题 | 状态 | 进度 / 讨论 |
+> 之前这张表列的片库画质、坏线路秒切、片库直链与目录点选、drpy / md5 / 加密 jar 预判、
+> 转码回收等条目，已在 **1.2.22 / 1.2.23** 落地并关闭，逐条结论见 [更新日志](/reference/changelog)。
+> 下面只列**仍未做**的。
+
+| 主题 | 状态 | 说明 |
 |---|---|---|
-| 片库画质：4K HDR 与 10-bit 不再一律转码 | 🚧 | [#12](https://github.com/upchr/meow/issues/12) |
-| 起播与线路：坏线路秒切、按成功率排序 | 🚧 | [#16](https://github.com/upchr/meow/issues/16) |
-| 转码资源回收：退出播放后不再占 CPU | 🚧 | [#15](https://github.com/upchr/meow/issues/15) |
-| 源兼容：drpy 站点、jar md5 不匹配、加密 jar 预判 | 🚧 | [#13](https://github.com/upchr/meow/issues/13)、[#14](https://github.com/upchr/meow/issues/14)、[#10](https://github.com/upchr/meow/issues/10) |
-| 片库直链（`.strm` / 302 签名 URL）与盘搜定位 | 📋 | [#6](https://github.com/upchr/meow/issues/6) |
-| 片库添加门槛：目录点选与失败归因 | 📋 | [#5](https://github.com/upchr/meow/issues/5) |
-| TV / 手机外网访问与多用户登录 | 🧪 | [#4](https://github.com/upchr/meow/issues/4)、[公网部署与访问控制](/dev/public-deployment) |
-| Jellyfin 片库接入 | 📋 | [#8](https://github.com/upchr/meow/issues/8)（已回复确认要做） |
-| 飞牛网关统一身份 | 🧪 | [设计](/dev/fnos-gateway-auth) |
+| TV / 手机外网访问：登录与设备管理 | 🚧 | [#4](https://github.com/upchr/meow/issues/4) 仍 open；阻塞项是合入 auth v2。方案见 [公网部署与访问控制](/dev/public-deployment) |
+| Jellyfin 片库接入 | 📋 | [#8](https://github.com/upchr/meow/issues/8) 已回复「无强需求，暂不处理」；本地 / 远程 / 网盘目录挂载已覆盖主要场景 |
+| 端内 JVM 性能与兼容收口 | 📋 | 解释器比 JIT 慢，搜索扇出多时明显；缺真机矩阵验证，按 issue 反馈量排期 |
+| macOS universal dmg | 📋 | 可行：`lipo` 合并两份壳的 Mach-O（**合并后必须重签**，否则 arm64 拒绝启动）；插件仍按架构走 `packages-macos-<arch>.json`（jre / node / ffmpeg / pyrt 是原生二进制，不能合并），壳跑在哪台机器就拉哪份。CI 还能由 2 个 job 并为 1 个，缓解 macOS 并发池排队。签名公证未做，见 [dmg 落地方案](/dev/macos-dmg-plan) |
 
 ## 计划怎么定
 

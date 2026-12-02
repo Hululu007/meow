@@ -46,13 +46,16 @@ Web 端检查 `web` 容器能否连到 `apiserver`：页面能开但接口 503�
 
 能。
 
-- **Mac（含 Apple Silicon）**：没有桌面应用，本机用 Docker 起一套（镜像有 `linux/arm64`，原生跑），
-  浏览器开 `http://localhost:30010`；或者直接开家里 NAS 上已有的实例，Mac 上什么都不用装。
-- **iPhone / iPad**：有客户端了——`Meow-unsigned.ipa`（固定名，始终最新），**未签名**，要用 Apple ID 自签装一次，
-  步骤与边界见 [iPhone / iPad](/guide/ios)。不想签名就用 Safari 打开 `http://<后端 IP>:30010`，
-  「分享 → 添加到主屏幕」当 App 用。
+- **Mac（含 Apple Silicon）**：1.3.8 起有原生桌面端（`.dmg`，Apple 芯片 / Intel 各一份，未签名右键打开），
+  装法见 [macOS 桌面端](/guide/macos)。不想装客户端也能用 Docker 起一套（镜像有 `linux/arm64`，原生跑），
+  浏览器开 `http://localhost:30010`；或者开家里 NAS 上已有的实例。
+- **iPhone / iPad**：有客户端了——`Meow-unsigned.ipa`（固定名，始终最新），**未签名**，可以侧载：
+  用 LiveContainer / SideStore / Sideloadly 等工具装，免费 Apple ID 签名 7 天有效、过期重签；
+  也能从侧载商店源安装并收到更新提示。步骤与边界见 [iPhone / iPad](/guide/ios)。
+  不想侧载就用 Safari 打开 `http://<后端 IP>:30010`，「分享 → 添加到主屏幕」当 App 用。
 
-macOS 不打算做桌面应用（`.dmg`）；装不上、签名失败一类问题见 [iPhone / iPad](/guide/ios#出问题)，
+macOS 桌面端装不上、签名失败一类问题见 [macOS 桌面端](/guide/macos#出问题)；
+iPhone / iPad 的问题见 [iPhone / iPad](/guide/ios#出问题)，
 平台限制见 [已知限制](/reference/limits#在-iphone-和-ipad-上)。
 
 ## 源与配置
@@ -194,7 +197,7 @@ PC / TV 上优先尝试原生解码，Web 端受浏览器限制。
 
 ## 相关文档
 
-- 安装某端：[Web / Docker](/guide/web-docker)、[PC 桌面端](/guide/pc)、[TV / 投影仪 / 手机](/guide/tv)、[飞牛 fnOS](/guide/fnos)
+- 安装某端：[Web / Docker](/guide/web-docker)、[飞牛 fnOS](/guide/fnos)、[PC 桌面端](/guide/pc)、[macOS 桌面端](/guide/macos)、[iPhone / iPad](/guide/ios)、[TV / 投影仪 / 手机](/guide/tv)
 - 导入与编写源包：[导入源包](/guide/source-pack)、[源包与配置格式](/ecosystem/source-format)
 - 按证据查（日志、健康接口、错误类型）：[诊断手册](/reference/diagnostics)
 - 播放、弹幕与片库：[播放与弹幕](/guide/playback)、[片库与缓存](/guide/library)

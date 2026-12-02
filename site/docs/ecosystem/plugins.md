@@ -20,7 +20,8 @@ PC 版安装包只有壳（约 6 MB）。后端、drpy、弹幕、Node 运行时
 | `danmu-api` | `danmaku` | 弹幕多源聚合 | 否 |
 | `drpy` | `runtime` | Node 运行时，跑 `.js` / drpy 源 | 强烈建议 |
 | `ffmpeg` | `tool` | FFmpeg 转码器（约 39 MB），装后写 `policy.json` 的 `ffmpegPath` | 否 |
-| `node` | `tool` | Node 可执行文件，弹幕聚合依赖它 | 装弹幕聚合前先装它（官方清单不写级联，需要手动点一次） |
+| `pyrt` | `runtime` | Python 源运行时（约 18 MB） | 否 |
+| `node` | `tool` | Node 可执行文件，弹幕聚合 / drpy 依赖它 | 清单已声明 `requires: ["node"]`，会自动级联下载 |
 
 `apiserver` 与 `danmu-api` 的 id 是**应用内置识别**的：前端靠 `capability: "backend"`
 认后端，靠 `capability: "danmaku"` 认弹幕服务。其他 id 也能装、也能被启停，
@@ -95,7 +96,7 @@ PC 版安装包只有壳（约 6 MB）。后端、drpy、弹幕、Node 运行时
 - 版本比较用语义化版本，远端更高才显示「可升级」
 - `min_app_version` 不满足时拒绝安装并提示需要更高版本的应用
 
-不要为了「看起来整齐」强行对齐版本——每次改前端都重发约 31–32 MB 的后端包没有意义（体积以更新清单里的 `size` 为准）。
+不要为了「看起来整齐」强行对齐版本——每次改前端都重发几十 MB 的后端包没有意义（现约 46 MB，体积以更新清单里的 `size` 为准）。
 
 ## 从哪拿插件
 

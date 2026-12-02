@@ -78,11 +78,11 @@ schema，`bridge.ts` 的 `TOOL_IMPL` 暴露给外部 MCP。**后端不参与工�
 | `meow_live` | `/api/live` | 按 `groups[].channels` 统计（顶层没有 `channels` 字段，读错会永远"0 个频道"且与"上游全挂"无法区分）；`failed == tried` 说明上游当天全挂，不是应用问题 |
 | `meow_transcode` | `/api/transcode?action=list` | 转码任务清单：在跑/就绪/失败、失败码、空闲时长、ffmpeg 是否可用 |
 | `meow_trace` | `GET /api/trace` + 本地 `@/trace` | 一次用户动作的完整树（搜索→源→详情→线路→解析→拉流→起播）。本地与后端合并：本地有意图/设备，后端有代理与源站状态 |
-| `meow_doctor` | 上述端点组合 | 固定 9 项体检（后端/池/内存/源/运行时/转码/弹幕/日志/链路），一次给 pass/fail |
+| `meow_doctor` | 上述端点组合 | 固定 10 项体检（后端可达/请求池/搜索池/内存/源健康/脚本运行时/转码/弹幕能力/日志/链路），一次给 pass/fail |
 | `meow_act` | `@/actions/registry` | **唯一写工具**，只执行 danger=none 的可逆动作（换线/重试/切集）；confirm 级返回 needsConfirm 交用户 |
 
 **规模 15 个**（3 必用 + 6 常用 + 3 体验 + 3 观测/动作）。再多会稀释选择——模型在 20 个
-相近工具里挑，准确率明显下降。观测类三件套（trace/doctor）与执行只加这三个：
+相近工具里挑，准确率明显下降。观测类（trace / doctor / logs）与执行（act）按需加这几个：
 新增诊断能力优先**扩展**既有工具的输出，而不是继续加名字。两次破例：`meow_cache_start` 触发词明确（"帮我缓存/下载下来"）
 且描述与 `meow_cache` 互斥；`meow_logs` 补 `meow_state` 的信息缺口（原来那条"最近
 日志"全被 `GET /api/...` 噪音占据，真 error 早被挤出窗口）。
@@ -150,7 +150,7 @@ warn/error 才有信息——两种状态的正确采样完全不同，写死哪
 编排层的 schema 描述同样声明了这一点（`ai-orchestrate.test.ts` 有
 "写操作不由模型自主执行"与"meow_cache_start 只解析不下载"两条门禁）。
 
-### 2.7 对外 MCP：10 个工具已打通
+### 2.7 对外 MCP：业务工具已打通（PC / TV 各 12 个）
 
 > 这一节讲的是**业务工具桥**（`meow_*`，AI 助手与外部 MCP 共用同一批实现）。
 > 「怎么接进来、PC/TV 的端口与令牌、skill 怎么装」属于操作层，
@@ -163,8 +163,8 @@ warn/error 才有信息——两种状态的正确采样完全不同，写死哪
 ```
 
 壳不重写业务逻辑，只转发到页面里的 `window.__meowTool`（`bridge.ts`），唯一真源留在
-前端。PC 暴露 18 个 `pc_*`（UI 原语）+ **10 个 `meow_*`**；TV 17 个 `tv_*` + 10 个
-`meow_*`（两处与 bridge 一一对应，`mcp.rs` 的 match 分支逐个列出工具名、
+前端。PC 暴露 18 个 `pc_*`（UI 原语）+ **12 个 `meow_*`**；TV 17 个 `tv_*` + 12 个
+`meow_*`（语义工具共 15 个，对外桥只暴露其中 12 个：`meow_cache_start` 是写操作不进桥，`meow_act` / `meow_transcode` 仅在 bridge 层）（两处与 bridge 一一对应，`mcp.rs` 的 match 分支逐个列出工具名、
 `DebugServer.java` 的 `mcpTools()` 逐个注册）。`meow_cache_start` 是写操作不进外部桥；
 `meow_cache` 只暴露 `list`。
 
@@ -324,7 +324,7 @@ z-40 → **AI 面板 z-[60]** → 伪全屏 z-[100] → 居中弹窗 z-[120]。�
 否则"明明打了斜杠却没反应"）。设计要点：
 
 - **命令名用中文、参数是人类语言**（"庆余年 第3集"），工具名是给模型看的实现语义
-  （`meow_state` 用户手动调没有意义），所以不是把 11 个工具名搬上来
+  （`meow_state` 用户手动调没有意义），所以不是把 15 个工具名搬上来
 - `llmReady()` 为假时面板走不到编排，命令层是**没装模型的用户**用上诊断/日志的唯一
   路径——确定性、零 token、<1s
 - 执行仍调 `tools.ts`，**不写第二套实现**（否则必然与工具/意图分类漂移）
@@ -365,7 +365,7 @@ search → detail → play 三次网络往返，很容易超时；自动出声�
 
 ```
 src/ai/
-├── tools.ts        11 个语义工具（包装 src/api/，唯一真源）
+├── tools.ts        15 个语义工具（包装 src/api/，唯一真源）
 ├── orchestrate.ts  多轮编排 + 工具 schema（常量见 5.4）
 ├── summarize.ts    工具结果摘要化（MAX_RESULT_CHARS=2048 兜底截断）
 ├── llm.ts          OpenAI 兼容调用 + token/超时/重试策略

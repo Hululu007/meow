@@ -1,7 +1,12 @@
 # macOS 桌面端（dmg）落地：VM x86_64 全链路 + arm64 融入（设计稿）
 
-> 状态：**设计稿，未实施**。用户确认后再按 §六 编号点单执行。
->
+> ::: warning 本文是 2026-12-01 的实施前设计稿（历史快照）
+> macOS 桌面端 1.3.8 起已发布：arm64 / x64 双 dmg，插件按架构 packages-macos-{arm64,x64}.json，
+> CI 每架构一个 job（1.3.10 起壳与插件合并构建）。本文下方所有「未实施 / 做不了 / 文件名建议 /
+> 等点单」均为当时的规划，不代表现状；资产名、清单结构、runner 均已变化。
+> 现状以 [macOS 桌面端](/guide/macos) 与 [下载与版本](/reference/downloads) 为准。
+> :::
+> 
 > 目标：先用现有 Intel macOS 虚拟机（Reims-Go + macOS 26）把 **x86_64 的 app + dmg
 > 构建、安装、运行验证**整条链路打通；再把 arm64 / universal / 签名公证 / CI 并入。
 >

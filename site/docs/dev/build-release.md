@@ -7,7 +7,7 @@
 
 所有构建单元、链路入口、产物清单都在 `deploy/units.json`；加一个产物 = 只改这一个文件。
 
-它分四段：`chains` 三条链路入口（pc/tv/docker，各带 `runner` 与理由）；`plugins` 五个插件
+它分四段：`chains` 四条链路入口（pc / pc_macos / tv / docker，各带 `runner` 与理由）；`plugins` 五个插件
 （`apiserver`/`drpy` 为 required，其余失败不阻断；每个单元用 `chain` 声明归属：
 `plugins` 链建 4 个 PC 插件，`tv-node` 归 `tv-plugins` 链）；`index` 指向
 `server/build-release.ps1`（打 zip 并生成带 sha256 的 `packages.json`）；`version` 指向
@@ -67,8 +67,8 @@ unicorn/keystone 等），构建期按目标 CPU 平台裁剪到 15~16MB，规�
 `workflow_dispatch`（勾 docker）或 `build-push-docker.ps1`；dispatch 不建 Release
 （`publish` 要求 push）。
 
-**`release.yml` 的手动 dispatch** 按六条链勾选（`tv` / `pc` / `ios` / `plugins` /
-`docker` / `tv_plugins`，默认全 true；全不勾会被 `plan` 直接判错）。它**不**提供
+**`release.yml` 的手动 dispatch** 按八条链勾选（`tv` / `pc` / `ios` / `plugins` /
+`docker` / `tv_plugins` / `pc_macos` / `pc_macos_plugins`，其中后两项默认 false；全不勾会被 `plan` 直接判错）。它**不**提供
 `fpk`（走 `fpk.yml` 自己的 dispatch）和「建 Release」（只允许 tag 触发）。
 各子 CI 的 `version` 输入统一为「留空读 `client/package.json`」；`_ios` 传了 version
 时会覆盖 Info.plist 的 `CFBundleShortVersionString`。
@@ -95,7 +95,7 @@ CI 建 draft Release → 人工 Publish → release:published
 - **draft 不产生任何用户可见清单**，必须点 Publish：`sync-packages` 与 fpk 的
   `index-after-publish` 都只在 `release: published` 跑（前者跳过 `fpk-v*`）。
   四条链同构——tag → 构建 → draft → Publish → 写索引，**草稿阶段删掉不会留下索引**。
-- **清单只有 `packages.json`**：`SHA256SUMS.txt` 由 `publish` 给 Release
+- **清单：PC / TV 用 `packages.json`，macOS 按架构用 `packages-macos-arm64.json` / `packages-macos-x64.json`**：`SHA256SUMS.txt` 由 `publish` 给 Release
   资产算，`index.json` 只是本地产物的别名，不在 Release 流程里。
 - **资产名不能改**：客户端按常量 `packages.json` 找清单，改名等于让所有客户端看不到更新。
 - **全量 Release 会复制继承的插件资产**（`release-v*`）；单链发布不复制，url 仍指向旧

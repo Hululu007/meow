@@ -110,7 +110,7 @@ my-plugin.zip
 
 - 目标字段**已有非空值且不等于本插件地址**时跳过写入（尊重用户手填）
 - 目标文件不存在时创建
-- `key` 是顶层键，当前支持 `danmakuApi` 与 `jsRuntime`
+- `key` 是顶层键，当前支持 `danmakuApi`、`jsRuntime` 与 `pyRuntimeAddr`（Python 源运行时地址）
 
 ## 工具型插件
 

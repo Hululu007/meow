@@ -1,6 +1,6 @@
 # Web / Docker
 
-Web 形态把前后端拆成四个容器：nginx 静态前端、JVM 后端、drpy 运行时、可选的弹幕聚合服务。
+Web 形态把前后端拆成容器：nginx 静态前端、JVM 后端、drpy（`.js` 源）、pyrt（`.py` 源）与可选的弹幕聚合服务。
 一套栈同时服务浏览器、手机、TV 与桌面客户端——别的端可以直接连这里的后端。
 
 > 不确定装哪个？先看 [快速开始 · 路线选择](/guide/quick-start#路线选择)。
@@ -85,8 +85,8 @@ docker compose -f docker-compose.build.yml up -d --build   # 或：在本地把�
 ::: details 只想起一部分容器
 
 ```bash
-docker compose up -d                             # 四个都起
-docker compose up -d apiserver drpy danmu_api    # 只起后端，给 TV / 别的客户端
+docker compose up -d                             # 全部都起
+docker compose up -d apiserver drpy pyrt danmu_api  # 只起后端，给 TV / 别的客户端
 docker compose up -d web                         # 只起前端，连远端后端
 ```
 
@@ -114,11 +114,12 @@ PC / TV 的填写位置见 [PC 桌面端 · 改用别人的后端](/guide/pc) �
 
 ### 在 Mac 和 Linux 上
 
-没有 macOS / Linux 桌面应用，也不需要：浏览器打开 Web 版就是完整功能
-（搜索、播放、弹幕、片库、直播、AI、转码），与 Windows 桌面端共用同一套后端与源包。
+Mac 从 1.3.8 起有原生桌面端（`.dmg`，未签名右键打开），装法见 [macOS 桌面端](/guide/macos)。
+不想装客户端时，浏览器打开 Web 版同样是完整功能（搜索、播放、弹幕、片库、直播、AI、转码），
+与桌面端共用同一套后端与源包。Linux 没有桌面应用，走浏览器即可。
 
 镜像同时发布 `linux/amd64` 与 `linux/arm64`，Apple Silicon（M1–M4）与 Intel Mac 按本机架构自动选，不用 Rosetta。
-安装就用上面的最快路径；家里 NAS 已跑一套的话，Mac 上什么都不用装，浏览器开 `http://<那台机器的 IP>:30010`。
+家里 NAS 已跑一套的话，Mac 上什么都不用装，浏览器开 `http://<那台机器的 IP>:30010`。
 
 ### 在 iPhone 和 iPad 上
 

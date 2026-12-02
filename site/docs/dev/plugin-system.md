@@ -555,7 +555,7 @@ release 端点返回的是描述 release 的 JSON，清单是其中名为 `packa
   "meow-pc": {
     "display_name": "PC 安装包", "version": "1.2.3", "platform": ["windows-x64"],
     "size": 1234567, "sha256": "4e834009…",
-    "url": "https://github.com/upchr/meow/releases/download/release-v1.2.3/meow-setup-1.2.3.exe",
+    "url": "https://github.com/upchr/meow/releases/download/release-v1.2.3/MeowTV_04_win_setup_1.2.3.exe",
     "hidden": true
   },
   "apiserver": { "version": "1.1.6", "url": "apiserver-1.1.6.zip", "hidden": false }
