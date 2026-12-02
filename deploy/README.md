@@ -421,6 +421,12 @@ fnOS 索引按 Release 实际资产名写 url，新旧都能解析。）
    `release-v*` 也不带（模块是独立版本线，内容没变时只是把 150MB 再搬一遍；
    全量 Release 的自包含由「复制继承资产」保证，不重发也会从模块自己的 release 复制过来）。
 
+**一个版本 tag 只推一次（2026-12-02 补）**
+
+- `release.yml` 的 concurrency 是 `group: release-<ref>`：**同一个 tag 反复重推 = 同组互踩，后推的 run 会顶掉前推的**。1.3.8 那天改名迭代连推六次，前六个 run 全 cancelled；1.3.10 同样三连推全 cancelled。
+- 推错了要重来，**bump 新版本号再推**；只想验证链路，用 [§4.2 手动触发](#42-手动触发不动-git-历史)（dispatch 不建 Release），别反复重推同一 tag。
+- **发版窗口内不要 push main**：mac job 的 concurrency 组（`mac-<arch>`，_pc_macos.yml）是「1 running + 1 pending」语义，新请求会顶掉 pending 的那个——warm-cache 的预热腿与 release 的 mac 腿共用该组，窗口内推送会打断排队。
+
 ```bash
 # ① 只打版本标记（本地发完版常用）—— 零额度
 git tag v0.9.17 && git push origin v0.9.17

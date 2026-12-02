@@ -119,6 +119,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          # 与 _tv.yml 的 tv-apk 前缀区分：默认 key 不区分 workflow，两个 job
+          # 会互相 restore 对方的条目（同前缀下"最新条目来自别的 job"的竞争）。
+          cache-prefix: tv-modules
           cache-read-only: false
 
       - name: 还原签名材料

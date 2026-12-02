@@ -85,9 +85,12 @@ jobs:
           sdkmanager "platforms;android-34" "build-tools;34.0.0" > /dev/null
 
       # gradle 缓存：首次 3m44s，命中缓存后实测可到 1-2 分钟
+      # cache-prefix 与 _tv_plugins.yml 区分开（2026-12-02）：默认 key 不区分
+      # workflow，TV APK 与运行时模块会互相 restore 对方的条目（同前缀竞争）。
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          cache-prefix: tv-apk
           cache-read-only: false
 
       # Chaquopy 的 buildPython 要求与 target 同为 3.10；ubuntu-latest 自带的

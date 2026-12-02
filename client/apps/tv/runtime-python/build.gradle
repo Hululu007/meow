@@ -138,12 +138,19 @@ chaquopy {
                         : "python3"))
         pip {
             /*
-             * PyPI 直连在本机不稳（实测 SSLError: EOF occurred in violation of
-             * protocol），加国内镜像兜底。注意用 --extra-index-url 而不是
-             * --index-url：Chaquopy 自己的 Android wheel 仓库必须保留在
-             * index 列表里，否则 lxml/pycryptodome 这类 native 包找不到。
+             * tuna 镜像只在**非 CI** 加：本机（Windows/国内）PyPI 直连不稳
+             * （实测 SSLError: EOF），需要镜像兜底；而 GitHub 海外 runner 访问
+             * tuna 反而慢——pip 默认重试会把 buildPython 拖到撞 job 超时
+             * （2026-12-02 1.3.11 TV APK 25 分钟被 cancelled，取消前全是 pip Retrying）。
+             * 注意用 --extra-index-url 而不是 --index-url：Chaquopy 自己的 Android
+             * wheel 仓库必须保留在 index 列表里，否则 lxml/pycryptodome 这类
+             * native 包找不到。
              */
-            options "--extra-index-url", "https://pypi.tuna.tsinghua.edu.cn/simple"
+            if (System.getenv("CI") == null) {
+                options "--extra-index-url", "https://pypi.tuna.tsinghua.edu.cn/simple"
+            }
+            // 快速失败：网络真有问题时一次超时暴露，别让默认 15 次重试烧穿 job 预算
+            options "--retries", "1", "--timeout", "10"
             // 纯 Python：requests 一套（含 urllib3/certifi/charset_normalizer/idna）
             install "requests"
             /*
