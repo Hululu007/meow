@@ -189,7 +189,7 @@ import {
   type SyncStatus,
 } from '@/stores/sync'
 import { clearSearchHistory, listSearchHistory } from '@/stores/searchHistory'
-import { iosNotify, nativeInputText, tvInlineInput } from '@/api/nativeBridge'
+import { iosNotify, tvInlineInput } from '@/api/nativeBridge'
 import { qrSvg } from '@/utils/qr'
 import FpkUpgradePanel from '@/components/common/FpkUpgradePanel.vue'
 import UpdateCenter from '@/components/common/UpdateCenter.vue'
@@ -5554,6 +5554,23 @@ function onTvFocus() {
     return
   }
   if (el.closest('.app-header')) return
+  /*
+   * ★ 焦点落在右栏哪个分区，左键就回哪个分区（2026-12-02 用户要求）。
+   *
+   * 只靠"进入导航项时记 lastNavSec"会停在来时的项上：用户在右栏一路滚到
+   * 「播放」、焦点也过去了，lastNavSec 还指着他上次点过的「搜索与源」，
+   * 左键就跳错分类。按焦点所属 section 实时同步，左键出口才是"对应自己分类"。
+   *
+   * activeSec 一起同步：它是左栏的高亮条（aria-current）。滚动 spy 在
+   * "焦点滚动忽略窗口"里不更新，焦点走了十几个分区、高亮还停在 01，
+   * 用户看到"焦点在播放分区、左栏却亮着连接" —— 视觉和落点对不上。
+   */
+  const secEl = el.closest<HTMLElement>('section[data-sec]')
+  const sec = secEl?.dataset.sec
+  if (sec) {
+    lastNavSec.value = sec
+    activeSec.value = sec
+  }
   focusScrollIgnoreUntil = Date.now() + 260
   /*
    * 记下"开始忽略时的位置"，供 onScrollSpy 判定该不该继续忽略。
@@ -5657,18 +5674,19 @@ function buildSetIndex() {
  */
 const setHits = ref<SetHit[]>([])
 /**
- * TV 壳的设置搜索入口（2026-12-01 用户报「设置页搜索框 TV 无法聚焦」）。
+ * TV 就地输入的回车处理：只失焦，不做"提交"。
  *
- * <p>根因：搜索框是跨两栏的 grid 首行，右侧内容区和左导航都在它下面——
- * 从任何一侧按方向键，几何上都先命中更近的分区项，**永远走不到这个框**。
- * 顶栏搜索在 TV 上从来不是真 input，而是一个能聚焦的按钮（点了进搜索页）。
- * 这里对齐同一套：TV 上渲染成按钮，OK 弹原生输入框，输完写回 setQuery。
+ * <p>设置搜索是即时筛选（watch(setQuery) 实时出候选），没有提交动作；
+ * 而 TV 上 input 聚焦 = 输入态（壳把方向键交给 WebView 走光标），不失焦
+ * 就永远按不进候选列表。失焦后方向键恢复导航，↓ 直接进候选。
+ *
+ * <p>为什么不再用原生弹框（2026-12-02 用户点单）：这个框在页面顶部
+ * （y≈96），输入法从底部推起根本遮不住它；弹框白多一次「确定」，
+ * 还看不到页内实时候选。判据与全站输入框一致：上半屏就地、下半屏二弹。
  */
-function openSetSearch() {
-  const v = nativeInputText('搜索设置项', setQuery.value, false)
-  if (v === null) return // 取消 / 旧壳没有原生输入
-  setQuery.value = v.trim()
-  buildSetIndex()
+function onSetSearchEnter() {
+  const el = document.activeElement as HTMLElement | null
+  if (el && typeof el.blur === 'function') el.blur()
 }
 
 watch(setQuery, (q) => {
@@ -5689,6 +5707,20 @@ async function gotoSet(h: SetHit) {
   await scrollToSec(h.secId)
   await nextTick()
   h.el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  /*
+   * TV：把焦点落到目标项（2026-12-02 真机）。
+   * 只滚不聚焦时 `setQuery=''` 让候选消失、原来框在候选上 → 焦点整个丢了
+   * （实测 state.focus=null），下一次按键只能靠 lastFocusRect 猜位置。
+   * 「点候选」的语义就是"带我去这一项"，焦点必须跟过去。
+   */
+  if (isTvShell()) {
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    const focusable = 'button,input,textarea,select,a[href],[tabindex]'
+    const target = h.el.matches(focusable)
+      ? h.el
+      : (h.el.querySelector<HTMLElement>(focusable) || h.el)
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(target, true)
+  }
   // 用 Tailwind 类闪一下（本文件没有 <style> 块，不为这一处专门加全局样式）
   h.el.classList.add('ring-2', 'ring-accent', 'rounded-lg')
   window.setTimeout(() => h.el.classList.remove('ring-2', 'ring-accent', 'rounded-lg'), 1800)
@@ -5952,6 +5984,18 @@ function focusSettingsNavFirst(): boolean {
   const w = window as unknown as { __meowTvFocus?: (t: Element) => boolean }
   if (typeof w.__meowTvFocus !== 'function') return false
 
+  /*
+   * ★ 优先"焦点刚才所在分区"（lastNavSec），其次才是滚动高亮。
+   *
+   * 踩过（2026-12-02 真机）：从「14 维护」右键进右栏、一路按到最底，
+   * 返回键却落到「01 连接」。原因是 aria-current 由滚动 spy 维护，而连续
+   * 按方向键时 spy 被焦点滚动忽略窗口压着不更新 —— 高亮还停在旧分区。
+   * lastNavSec 随焦点所在 section 实时同步（见 onTvFocus），才是"对应自己
+   * 分类"的可靠来源。找不到对应导航项（分区没有导航入口）再退回高亮。
+   */
+  const byLast = nav.querySelector(`[data-tv-sec="${lastNavSec.value}"]`)
+  if (byLast && w.__meowTvFocus(byLast)) return true
+
   const cur = nav.querySelector('button.group[aria-current="true"]') as HTMLElement | null
   if (cur && w.__meowTvFocus(cur)) return true
 
@@ -6143,21 +6187,16 @@ onBeforeUnmount(() => {
             <path d="m20 20-3.5-3.5" />
           </svg>
           <!--
-            TV 壳渲染成按钮（对齐顶栏搜索的交互）：OK 弹原生输入框。
-            真 <input> 在几何选焦里永远走不到（见 openSetSearch 注释）。
+            TV 也渲染真 input（2026-12-02 用户点单）。
+            这个框在页面顶部（y≈96），输入法从底部推起遮不到它，按全站判据
+            应该就地输入；之前 TV 上渲染成按钮 + 原生弹框，多一步「确定」，
+            还看不到页内实时候选。
+            方向键可达性已实测：两栏标 data-tv-col 后，从「置顶」按 ↑ 就能
+            落到这一行（loose 兜底）。
+            data-tv-input-owner：tv-nav 只 click 不抢；click 走 tvInlineInput
+            （就地聚焦 + 原生补一次 showIme）。
           -->
-          <button
-            v-if="isTvShell()"
-            type="button"
-            class="w-full truncate bg-transparent text-left text-sm outline-none"
-            :class="setQuery ? 'text-ink' : 'text-ink-3'"
-            aria-label="搜索设置项"
-            @click="openSetSearch"
-          >
-            {{ setQuery || '搜索设置项（如 缓存 / 主题 / 弹幕）' }}
-          </button>
           <input
-            v-else
             v-model="setQuery"
             data-tv-input-owner
             type="text"
@@ -6166,6 +6205,7 @@ onBeforeUnmount(() => {
             aria-label="搜索设置项"
             @focus="buildSetIndex"
             @click="tvInlineInput"
+            @keyup.enter="onSetSearchEnter"
             @keydown.esc="setQuery = ''"
           />
           <button
@@ -6197,7 +6237,14 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- ── 左侧导航（宽屏时定高不滚） ── -->
+      <!--
+        ★ data-tv-col：TV 上下键只在同一列里竞争（tv-nav 的 colOf/move）。
+        没有它时，右栏滚到底再按 ↓ 会走"跨滚动区兜底"落进左栏，
+        左栏滚到底也会掉进右栏 —— 用户要的是「两栏各自上下，跨栏只能按左右键」。
+        右栏同理标 settings-content。
+      -->
       <aside
+        data-tv-col="settings-nav"
         class="wide:h-full wide:min-h-0 wide:overflow-y-auto"
         aria-label="设置分区导航"
       >
@@ -6282,6 +6329,7 @@ onBeforeUnmount(() => {
       <div
         ref="contentRef"
         :data-tv-left="'#set-nav-' + lastNavSec"
+        data-tv-col="settings-content"
         class="flex min-w-0 flex-col gap-3 wide:-ml-1 wide:h-full wide:min-h-0 wide:overflow-y-auto wide:px-1"
       >
     <!-- ══════════ 连接 ══════════ -->
@@ -8003,14 +8051,13 @@ onBeforeUnmount(() => {
       </div>
       <!-- iptv-org 国家快捷添加：国家码不好记（英国是 uk 不是 gb），点一下就加 -->
       <!--
-        ★ data-tv-col 不能去掉：tv-nav 的上下键有"只在同一纵向滚动区里找"
-        的隔离（见 tv-nav.js 的 regionMode）。展开区的网格在自己的
-        `overflow-y-auto` 容器里，是一个**不同的滚动区** → 从「更多国家」
-        按 ↓ 会直接把网格整块跳过、掉到下面的「保存」上（2026-11-11 实测）。
-        标成同一列后，上下键走列内几何选焦，能正常进网格、逐行上下走；
-        走到最后一行再按 ↓ 会按"列外"规则离开这块区域。
+        ★ 这里**不要**再标 data-tv-col（2026-12-02 改为整栏 settings-content 一列）。
+        原来这两块标 live-country 是为了让上下键跨过"不同滚动区"的隔离进网格；
+        但嵌套列会让焦点一旦进入就出不去（列内没有候选后只剩"列外"兜底，
+        而兜底只认识顶栏/搜索框，回不到下面的「播放」分区）。
+        外层整栏一列后，列内几何天然跨滚动区，网格逐行可达、出网格也能继续往下。
       -->
-      <div class="mt-2 flex flex-wrap items-center gap-1.5" data-tv-col="live-country">
+      <div class="mt-2 flex flex-wrap items-center gap-1.5">
         <span class="text-[11px] text-ink-3">快捷添加 iptv-org：</span>
         <button
           v-for="c in LIVE_COUNTRY_PRESETS"
@@ -8030,7 +8077,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <!-- 全部 250 个国家/地区：按需拉 countries.json，只在这个折叠区里渲染 -->
-      <div v-if="showAllCountries" class="mt-1.5 rounded-md bg-field p-2" data-tv-col="live-country">
+      <div v-if="showAllCountries" class="mt-1.5 rounded-md bg-field p-2">
         <p v-if="countriesBusy" class="text-[11px] text-ink-3">正在拉国家列表…</p>
         <p v-else-if="countriesMsg" class="text-[11px] text-warn">
           {{ countriesMsg }}

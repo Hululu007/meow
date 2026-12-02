@@ -509,6 +509,20 @@ public class TvBridge {
                     out[0] = et.getText().toString();
                     NativeInput.end();
                     done.countDown();
+                    /*
+                     * ★ 必须自己关框（2026-12-02 真机报障）。
+                     *
+                     * 踩过：回车只做了"回传 + 放行按键"，没 dismiss。JS 线程
+                     * 已经拿着值返回、页面输入框也写进去了，但对话框还留在
+                     * 屏幕上；而 NativeInput.end() 已让 dispatchKeyEvent 把
+                     * 方向键/OK 全部转给 tv-nav → 原生框拿不到任何按键，
+                     * 既聚焦不到「取消/确定」，也关不掉，只能按返回。
+                     * 用户视角就是「值已经进去了，弹框却卡死」。
+                     *
+                     * dismiss() 不触发 OnCancelListener，所以上面的回传要
+                     * 先做完再关。
+                     */
+                    dlg.dismiss();
                     return true;
                 });
             } catch (Throwable t) {

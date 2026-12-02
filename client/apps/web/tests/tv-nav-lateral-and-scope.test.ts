@@ -309,13 +309,15 @@ describe('弹框关闭后的焦点归还：fallback 优先', () => {
 })
 
 describe('返回落点：设置页回当前分区 / 片库回原按钮', () => {
-  it('设置页返回落到左侧菜单当前高亮项（不是第一项）', () => {
+  it('设置页返回落到焦点所在分区（不是第一项）', () => {
     /*
      * 用户原话（2026-10-30 第二次纠正）：「设置页 配置区的返回，聚焦从第一位
      * 置 调整到左侧菜单栏 竖条处（定位处）」。
-     * 左栏每项左侧有一根 active 竖条 = `aria-current="true"` 那一项。
-     * 原来固定取第一个 `button.group`，用户在「播放设置」按返回会跳回最上面的
-     * 「01 连接」，还得再按十几下才能回原位。
+     *
+     * 2026-12-02 再收紧：`aria-current` 由滚动 spy 维护，而连续按方向键时
+     * spy 被焦点滚动忽略窗口压着不更新（真机从「14 维护」按返回落到了
+     * 「01 连接」）。现在优先用 lastNavSec（焦点所在 section 实时同步），
+     * 其次 aria-current，最后才是第一项。
      */
     const src = readFileSync(
       join(REPO, 'client', 'apps', 'web', 'src', 'views', 'SettingsView.vue'),
@@ -323,13 +325,17 @@ describe('返回落点：设置页回当前分区 / 片库回原按钮', () => {
     )
     const at = src.indexOf('function focusSettingsNavFirst(')
     expect(at, '找不到 focusSettingsNavFirst').toBeGreaterThan(-1)
-    const body = src.slice(at, at + 900)
+    const body = src.slice(at, at + 1800)
+    expect(body, '没有按焦点所在分区取落点').toContain('lastNavSec.value')
     expect(body, '没有按当前高亮项取落点').toContain('aria-current="true"')
-    // 优先用当前项，兜底才是第一项
+    // 优先用焦点所在分区/当前项，兜底才是第一项
+    const lastAt = body.indexOf('lastNavSec.value')
     const curAt = body.indexOf('aria-current="true"')
     const firstAt = body.indexOf("nav.querySelector('button.group')")
+    expect(lastAt).toBeGreaterThan(-1)
     expect(curAt).toBeGreaterThan(-1)
     expect(firstAt).toBeGreaterThan(-1)
+    expect(lastAt, '先取第一项再取焦点分区 → 焦点分区永远轮不到').toBeLessThan(firstAt)
     expect(curAt, '先取第一项再取当前项 → 当前项永远轮不到').toBeLessThan(firstAt)
   })
 
