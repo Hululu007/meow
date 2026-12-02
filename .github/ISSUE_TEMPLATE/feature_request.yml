@@ -32,8 +32,10 @@ body:
       multiple: true
       options:
         - Windows PC
+        - macOS
         - Android TV / 投影仪
         - Android 手机 / 平板
+        - iOS / iPadOS
         - Web（Docker）
         - 飞牛 fnOS
         - 都要
@@ -55,7 +57,11 @@ body:
   - type: checkboxes
     id: confirm
     attributes:
-      label: 确认
+      label: 提交前确认（全部勾选才能提交）
       options:
+        - label: 我已看过「应用计划」，确认不是已在做或明确不做的
+          required: true
+        - label: 我已搜索现有 issue，确认不是重复请求
+          required: true
         - label: 这不是求源包 / 求配置 / 破解类需求（项目不提供内容源）
           required: true

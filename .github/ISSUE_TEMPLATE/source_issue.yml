@@ -1,6 +1,7 @@
 name: 源与站点
 description: 某个站点搜索为空、详情打不开、取不到播放地址（先确认不是客户端 bug）
 title: "[source] "
+labels: ["source"]
 body:
   - type: markdown
     attributes:
@@ -36,8 +37,10 @@ body:
       label: 在哪个端复现
       options:
         - Windows PC
+        - macOS
         - Android TV / 投影仪
         - Android 手机 / 平板
+        - iOS / iPadOS
         - Web（Docker）
         - 飞牛 fnOS
     validations:
@@ -63,7 +66,11 @@ body:
   - type: checkboxes
     id: confirm
     attributes:
-      label: 确认
+      label: 提交前确认（全部勾选才能提交）
       options:
+        - label: 我已确认同一配置在其它客户端（TVBox / Fongmi / 影视仓）也失效，或已在「其它客户端对比」说明差异
+          required: true
+        - label: 我已搜索现有 issue，确认不是重复问题
+          required: true
         - label: 内容已脱敏，不含源包 / ext / token / 真实域名
           required: true

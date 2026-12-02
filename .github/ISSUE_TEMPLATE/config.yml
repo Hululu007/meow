@@ -11,3 +11,9 @@ contact_links:
   - name: 应用计划（哪些在做、哪些不做）
     url: https://upchr.github.io/meow/reference/roadmap.html
     about: 提功能请求之前先看这里，避免和已在做的重复
+  - name: 使用问题 / 怎么配源 → 进交流群（QQ）
+    url: https://qm.qq.com/q/jSIVeE6uAw
+    about: 安装、部署、源包导入、怎么操作这类问题在群里问，别开 issue
+  - name: 讨论区（Discussions）
+    url: https://github.com/upchr/meow/discussions
+    about: 想讨论方案、贴使用体验、问「能不能做」这类开放话题
