@@ -3838,12 +3838,52 @@ function modRestart() {
   }
 }
 
-function modUninstall() {
+async function modUninstall() {
   const b = bridge()
   if (!b) return
+  /*
+   * 先走页面自己的确认框（TV 上可遥控），再拉起系统卸载。
+   *
+   * 2026-12-02 用户报障：直接 ACTION_DELETE 弹出的是 AOSP UninstallerActivity，
+   * 无触摸设备上按钮拿不到 D-pad 焦点 —— 遥控器怎么按都没反应，最后只能
+   * 恢复出厂设置。系统确认框我们改不了，所以：
+   *   1. 我们的确认框先把"要卸载什么、后果是什么"讲清楚（TV 可操作）；
+   *   2. 系统框点不动时，给一条能走通的手动路径（桌面长按图标）。
+   * node 模块已补 LAUNCHER（NodeInfoActivity），所以这条路径真的存在。
+   */
+  if (
+    !(await confirmDialog(
+      '卸载 Node 运行时？\n卸载后要在「设置 → 运行时」重新下载才能使用 Node 源；主应用其它功能不受影响。',
+      { danger: true, okText: '卸载' },
+    ))
+  )
+    return
   try {
-    b.moduleUninstall()
-    modMsg.value = '已打开系统卸载确认，用遥控器确认'
+    const raw = b.moduleUninstall()
+    let r: { ok?: boolean; error?: string } = {}
+    try {
+      r = raw ? JSON.parse(raw) : {}
+    } catch {
+      /* 老壳只返回空串，按成功处理 */
+    }
+    if (r.ok === false) {
+      modMsg.value = '无法打开系统卸载：' + (r.error || '未知原因')
+      return
+    }
+    modMsg.value =
+      '已打开系统卸载确认。若遥控器点不到「确定」，请回桌面/应用列表选中「猫窝 Node 运行时」长按卸载'
+    /*
+     * 系统卸载是异步的（用户还要在系统框里点确定，也可能先点了取消）。
+     * 轮询几次模块状态：卸完把「已启用 / 版本」刷成「未安装」，别让页面
+     * 停在旧状态——用户回到主界面看到「已启用」会以为没卸掉。
+     * 20 秒没等到就停（他可能去桌面长按了，回页面时 refreshModule 又会拉一次）。
+     */
+    let n = 0
+    const timer = window.setInterval(() => {
+      n++
+      refreshModule()
+      if (modState.value.installed === false || n >= 10) window.clearInterval(timer)
+    }, 2000)
   } catch (e) {
     modMsg.value = '卸载失败：' + String(e)
   }
