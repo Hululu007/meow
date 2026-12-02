@@ -773,6 +773,7 @@ function openSitePicker() {
 const PULL_TRIGGER = 56
 const pull = ref(0)
 let pullStart = 0
+let pullStartX = 0
 let pullActive = false
 
 function onPullStart(e: TouchEvent) {
@@ -780,13 +781,33 @@ function onPullStart(e: TouchEvent) {
   if (!window.matchMedia('(max-width: 639px)').matches) return
   if (window.scrollY > 0 || loading.value) return
   pullStart = e.touches[0]?.clientY ?? 0
+  pullStartX = e.touches[0]?.clientX ?? 0
   pullActive = pullStart > 0
 }
 
 function onPullMove(e: TouchEvent) {
   if (!pullActive) return
-  const dy = (e.touches[0]?.clientY ?? 0) - pullStart
-  if (dy <= 0) {
+  const t = e.touches[0]
+  if (!t) return
+  const dy = t.clientY - pullStart
+  const dx = t.clientX - pullStartX
+  /*
+   * ★ 起手的 scrollY 判据只对「起手那一刻」有效（2026-12-02）：
+   *   顶部起手 → 先上滑把页面滚下去（dy<0 不拦截）→ 再往回拖过起点时，
+   *   页面已不在顶部却仍会弹「下拉刷新」并 preventDefault 锁住滚动。
+   *   每次 move 都复查，页面一离开顶部就放弃这次手势。
+   */
+  if (window.scrollY > 0) {
+    pull.value = 0
+    pullActive = false
+    return
+  }
+  /*
+   * ★ 纵向明显优先才接管（2026-12-02）：分类胶囊是横滚容器，
+   *   斜着拖（横 40px / 竖抖 15px）会先满足 pull>6，把横滑吞掉。
+   *   1.2 与 useSwipeTabs 的方向判据同口径。
+   */
+  if (dy <= 0 || Math.abs(dy) <= Math.abs(dx) * 1.2) {
     pull.value = 0
     return
   }
