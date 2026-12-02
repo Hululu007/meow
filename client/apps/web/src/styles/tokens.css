@@ -1397,32 +1397,26 @@ body {
 }
 
 /**
- * macOS 无边框窗口圆角（2026-12-02）。
+ * macOS 窗口 chrome（2026-12-02 终版）。
  *
- * tauri.macos.conf.json 把主窗口改成 transparent + shadow —— 窗口层不再有
- * 不透明底色，四角圆角由这里画：根容器自带圆角 + 主题背景，四角透出桌面。
+ * 走系统窗口方案：tauri.macos.conf.json 开了 `decorations: true` +
+ * `titleBarStyle: "Overlay"` + `hiddenTitle` —— 圆角、阴影、红绿灯全部由
+ * macOS 系统绘制（和所有 mac 应用一致），内容仍延伸到标题栏区域。
  *
- * ★ 只认 `data-os='mac'`（壳侧 on_page_load 每次页面加载完成注入）：
- *   Windows / TV / Web / iOS / fpk 永不设这个属性，本段对它们零影响。
- *   不要改成 data-shell 门控 —— Windows 的窗口底色是深色写死的，亮色主题下
- *   根容器圆角会在四角漏出深色方块（漏光）。
- * ★ 半径 26px 对齐 macOS 26 (Tahoe) 的系统窗口圆角；hairline 模拟系统边线。
- * ★ 原生全屏（Ctrl+Cmd+F）时去掉圆角，否则屏幕四角露桌面；
- *   data-fullscreen 由壳侧窗口事件（Resized → is_fullscreen）维护。
+ * ★ 为什么不自己用 CSS 画圆角（试过，2026-12-02 一整天）：App 根容器里有
+ *   `fixed` 铺满的背景层/遮罩/伪全屏，fixed 逃逸父级 overflow 裁剪，
+ *   四角永远被盖成直角；要 CSS 圆角就得让每一层都遵守，漏一层就漏光。
+ *   系统窗口形状裁剪零遗漏。
+ *
+ * 这里只做两件配套事（只对 mac 生效，其他端 data-os 不设、零影响）：
+ *   1. 隐藏自绘红绿灯（系统已有一份，否则双份）
+ *   2. 顶栏左侧给系统红绿灯让位（默认位置 x=20、宽 ~52px）
  */
-html[data-os='mac'],
-html[data-os='mac'] body {
-  background: transparent;
+html[data-os='mac'] .window-controls {
+  display: none;
 }
-html[data-os='mac'] #app {
-  background: var(--color-base);
-  border-radius: 26px;
-  overflow: hidden;
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
-}
-html[data-os='mac'][data-fullscreen='1'] #app {
-  border-radius: 0;
-  box-shadow: none;
+html[data-os='mac'] .app-header {
+  padding-left: 86px;
 }
 
 /* 细滚动条 */
