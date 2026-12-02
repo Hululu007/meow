@@ -53,8 +53,17 @@ watch(
 let ro: ResizeObserver | null = null
 onMounted(() => {
   nextTick(syncThumb)
-  ro = new ResizeObserver(syncThumb)
-  if (trackEl.value) ro.observe(trackEl.value)
+  /*
+   * 老 WebView（Chromium < 64 / 部分安卓系统内核）没有 ResizeObserver：
+   * 跳过兜底重算（首次 nextTick 同步仍然生效）。
+   * ★ 不能让这里抛 TypeError 把整个「我的 / 片库」页拖白屏 ——
+   *   legacy-css 判定是按能力（color-mix 等），不是按版本号，
+   *   portrait 老内核不会走任何排除分支，必须自己兜。
+   */
+  if (typeof ResizeObserver === 'function') {
+    ro = new ResizeObserver(syncThumb)
+    if (trackEl.value) ro.observe(trackEl.value)
+  }
 })
 onBeforeUnmount(() => ro?.disconnect())
 </script>

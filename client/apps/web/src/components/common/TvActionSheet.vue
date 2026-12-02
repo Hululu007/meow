@@ -31,8 +31,10 @@ function onEscape(e: KeyboardEvent) {
 onMounted(() => document.addEventListener('keydown', onEscape))
 onBeforeUnmount(() => document.removeEventListener('keydown', onEscape))
 
+let closeGen = 0
 watch(tvMenuIsOpen, async (v) => {
   if (!v) return
+  closeGen++
   // 重开前清掉上一次拖拽的残留（甩出关掉时内联样式还挂在面板上）
   const el = panel.value
   if (el) {
@@ -110,11 +112,15 @@ function onDragEnd() {
   if (!el) return
   const dy = dragY.value
   if (dy > 96 || (vy > 0.35 && dy > 32)) {
-    // 甩出：沿松手方向滑出屏幕再关（速度继承手指，松手无缝）
+    // 甩出：沿松手方向滑出屏幕再关（速度继承手指，松手无缝）。
+    // ★ 带 代数守卫：200ms 内用户再按菜单键重开面板时，这里的老定时器
+    //   不能把新面板顺手关掉。
     suppressClick = true
+    const gen = closeGen
     el.style.transition = 'transform 200ms var(--ease-spring)'
     el.style.transform = `translateY(${el.offsetHeight + 24}px)`
     window.setTimeout(() => {
+      if (gen !== closeGen) return
       closeTvMenu()
       el.style.transition = ''
       el.style.transform = ''
