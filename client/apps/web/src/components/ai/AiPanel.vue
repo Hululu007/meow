@@ -404,9 +404,12 @@ function fabExpandedX(side: 'left' | 'right'): number {
   return side === 'left' ? FAB_EDGE : fabView.value.w - fabSize() - FAB_EDGE
 }
 
-/** 半圆态：一半探出屏幕 */
+/** 半圆态：只露一部分（不是正好一半 —— 半圆 + 一小截，对齐通知铃铛那种形状，
+ *  露出的宽度按球径的 72% 算：56px 球露 40px，图标完整可见） */
 function fabPeekX(side: 'left' | 'right'): number {
-  return side === 'left' ? -fabSize() / 2 : fabView.value.w - fabSize() / 2
+  const s = fabSize()
+  const peek = Math.min(s, Math.round(s * 0.72))
+  return side === 'left' ? -(s - peek) : fabView.value.w - peek
 }
 
 function clampFabY(y: number): number {
