@@ -189,7 +189,7 @@ import {
   type SyncStatus,
 } from '@/stores/sync'
 import { clearSearchHistory, listSearchHistory } from '@/stores/searchHistory'
-import { iosNotify, nativeInputText, tvInlineInput } from '@/api/nativeBridge'
+import { iosNotify, tvInlineInput } from '@/api/nativeBridge'
 import { qrSvg } from '@/utils/qr'
 import FpkUpgradePanel from '@/components/common/FpkUpgradePanel.vue'
 import UpdateCenter from '@/components/common/UpdateCenter.vue'
@@ -5606,18 +5606,19 @@ function buildSetIndex() {
  */
 const setHits = ref<SetHit[]>([])
 /**
- * TV 壳的设置搜索入口（2026-12-01 用户报「设置页搜索框 TV 无法聚焦」）。
+ * TV 就地输入的回车处理：只失焦，不做"提交"。
  *
- * <p>根因：搜索框是跨两栏的 grid 首行，右侧内容区和左导航都在它下面——
- * 从任何一侧按方向键，几何上都先命中更近的分区项，**永远走不到这个框**。
- * 顶栏搜索在 TV 上从来不是真 input，而是一个能聚焦的按钮（点了进搜索页）。
- * 这里对齐同一套：TV 上渲染成按钮，OK 弹原生输入框，输完写回 setQuery。
+ * <p>设置搜索是即时筛选（watch(setQuery) 实时出候选），没有提交动作；
+ * 而 TV 上 input 聚焦 = 输入态（壳把方向键交给 WebView 走光标），不失焦
+ * 就永远按不进候选列表。失焦后方向键恢复导航，↓ 直接进候选。
+ *
+ * <p>为什么不再用原生弹框（2026-12-02 用户点单）：这个框在页面顶部
+ * （y≈96），输入法从底部推起根本遮不住它；弹框白多一次「确定」，
+ * 还看不到页内实时候选。判据与全站输入框一致：上半屏就地、下半屏二弹。
  */
-function openSetSearch() {
-  const v = nativeInputText('搜索设置项', setQuery.value, false)
-  if (v === null) return // 取消 / 旧壳没有原生输入
-  setQuery.value = v.trim()
-  buildSetIndex()
+function onSetSearchEnter() {
+  const el = document.activeElement as HTMLElement | null
+  if (el && typeof el.blur === 'function') el.blur()
 }
 
 watch(setQuery, (q) => {
@@ -5638,6 +5639,20 @@ async function gotoSet(h: SetHit) {
   await scrollToSec(h.secId)
   await nextTick()
   h.el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  /*
+   * TV：把焦点落到目标项（2026-12-02 真机）。
+   * 只滚不聚焦时 `setQuery=''` 让候选消失、原来框在候选上 → 焦点整个丢了
+   * （实测 state.focus=null），下一次按键只能靠 lastFocusRect 猜位置。
+   * 「点候选」的语义就是"带我去这一项"，焦点必须跟过去。
+   */
+  if (isTvShell()) {
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    const focusable = 'button,input,textarea,select,a[href],[tabindex]'
+    const target = h.el.matches(focusable)
+      ? h.el
+      : (h.el.querySelector<HTMLElement>(focusable) || h.el)
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(target, true)
+  }
   // 用 Tailwind 类闪一下（本文件没有 <style> 块，不为这一处专门加全局样式）
   h.el.classList.add('ring-2', 'ring-accent', 'rounded-lg')
   window.setTimeout(() => h.el.classList.remove('ring-2', 'ring-accent', 'rounded-lg'), 1800)
@@ -6104,21 +6119,16 @@ onBeforeUnmount(() => {
             <path d="m20 20-3.5-3.5" />
           </svg>
           <!--
-            TV 壳渲染成按钮（对齐顶栏搜索的交互）：OK 弹原生输入框。
-            真 <input> 在几何选焦里永远走不到（见 openSetSearch 注释）。
+            TV 也渲染真 input（2026-12-02 用户点单）。
+            这个框在页面顶部（y≈96），输入法从底部推起遮不到它，按全站判据
+            应该就地输入；之前 TV 上渲染成按钮 + 原生弹框，多一步「确定」，
+            还看不到页内实时候选。
+            方向键可达性已实测：两栏标 data-tv-col 后，从「置顶」按 ↑ 就能
+            落到这一行（loose 兜底）。
+            data-tv-input-owner：tv-nav 只 click 不抢；click 走 tvInlineInput
+            （就地聚焦 + 原生补一次 showIme）。
           -->
-          <button
-            v-if="isTvShell()"
-            type="button"
-            class="w-full truncate bg-transparent text-left text-sm outline-none"
-            :class="setQuery ? 'text-ink' : 'text-ink-3'"
-            aria-label="搜索设置项"
-            @click="openSetSearch"
-          >
-            {{ setQuery || '搜索设置项（如 缓存 / 主题 / 弹幕）' }}
-          </button>
           <input
-            v-else
             v-model="setQuery"
             data-tv-input-owner
             type="text"
@@ -6127,6 +6137,7 @@ onBeforeUnmount(() => {
             aria-label="搜索设置项"
             @focus="buildSetIndex"
             @click="tvInlineInput"
+            @keyup.enter="onSetSearchEnter"
             @keydown.esc="setQuery = ''"
           />
           <button
