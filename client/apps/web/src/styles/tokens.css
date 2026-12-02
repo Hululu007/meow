@@ -1970,6 +1970,23 @@ html[data-shell='ios'] .cat-chips {
 }
 
 /*
+ * ═══ 大屏电视 / 投影：AI 悬浮球收起 ═════════════════════════════════
+ *
+ * 判据是**身份**（`html[data-shell='tv']`，老壳兜底 `data-tv='1'`），
+ * 不是尺寸 —— 投影/电视跑的就是 TV APK，MuMu 里调试的也是同一个壳；
+ * 反过来浏览器拉宽到 4K 也不该收起（那里鼠标能拖、悬浮球不挡焦点框）。
+ *
+ * 为什么收起：10-foot UI 全靠遥控器焦点框导航，悬浮球既不在焦点流里
+ * （`data-tv-skip`）又压在内容上；遥控器也没有"拖拽吸附"这种操作。
+ * ★ 收起不等于不能开：菜单键（KEYCODE_MENU → tvMenu 兜底）仍会调
+ *   `__meowAiOpen` 打开面板，顶栏入口也还在。
+ */
+html[data-shell='tv'] .ai-fab,
+html[data-tv='1'] .ai-fab {
+  display: none;
+}
+
+/*
  * ═══ 移动端（< 640px = Tailwind 的 sm 断点）══════════════════════════
  *
  * 这里只放"手机专属"的覆盖，统一用 `@media (max-width: 639px)`。

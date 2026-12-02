@@ -184,6 +184,17 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     expect(tokens).toMatch(/\.ai-fab \{\s*display: none;/)
   })
 
+  it('大屏电视/投影（身份判据 data-shell=tv）隐藏悬浮球，菜单键仍能唤起 AI', () => {
+    // 判据只认壳身份（老壳兜底 data-tv），不认视口宽度：浏览器拉宽到 4K 不该收起
+    expect(tokens).toMatch(
+      /html\[data-shell='tv'\] \.ai-fab,\s*html\[data-tv='1'\] \.ai-fab \{\s*display: none;/,
+    )
+    // 收起只是视觉隐藏：tvMenu 兜底仍要能打开面板，方向键导航也不收录这个 fixed 球
+    const ai = read('components/ai/AiPanel.vue')
+    expect(ai).toContain('__meowAiOpen')
+    expect(ai).toContain('data-tv-skip')
+  })
+
   it('<640 顶栏没有「…」菜单：入口全部由底栏 + 我的页承担（2026-11-30 方案 B）', () => {
     // 菜单只给 640–767（那段没有底部标签栏）；<640 撤掉，不留重复入口
     expect(header).toContain('relative md:hidden max-sm:hidden" data-more-menu')

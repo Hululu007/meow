@@ -363,7 +363,10 @@ const visible = computed(() => !props.hidden && !isPlay.value && !isLive.value)
  *   - 停手 600ms 后收缩到 scale(0.9) + 透明度 0.55，悬停 / 按下 / 聚焦即还原；
  *   - 位置存 localStorage（各壳同源共用）；窗口尺寸变化时继续贴原来的边。
  *
- * ★ 竖屏手机不显示（tokens.css 的 .ai-fab display:none，底栏已有 AI 入口）。
+ * ★ 竖屏手机、大屏电视/投影都不显示（tokens.css 按 `max-width:639px` 与
+ *   `data-shell='tv'` 隐藏）。手机底栏已有 AI 入口；TV 用遥控器菜单键唤起
+ *   （KEYCODE_MENU → tvMenu 兜底调 `__meowAiOpen`），悬浮球在 10-foot UI 上
+ *   既挡焦点框、又没法拖。
  * ★ 只动 transform/opacity；reduced-motion 的全局守卫会把它压成瞬移。
  * ★ 拖拽结束后那一次 click 必须吞掉，否则松手就弹出 AI 面板。
  */
@@ -1720,11 +1723,9 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 电视是 10-foot UI：按钮与面板都要放大一档 */
-html[data-tv='1'] .ai-fab {
-  width: 4.5rem;
-  height: 4.5rem;
-}
+/* 电视是 10-foot UI：面板放大一档。
+ * ★ 悬浮球在 TV 上是收起不显示的（tokens.css 按 data-shell='tv' 隐藏，
+ *   AI 由菜单键 / 顶栏入口打开），所以这里不再给 .ai-fab 设尺寸。 */
 /*
  * 命令列表：列表项本身就是遥控器落点，行高必须够（默认 1.5rem 的点击区
  * 在 10-foot 距离上太难瞄）。`/` 按钮同理放大，它是 TV 上唯一入口。
