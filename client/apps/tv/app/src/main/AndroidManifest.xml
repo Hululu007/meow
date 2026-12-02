@@ -5,6 +5,15 @@
     <!-- 装运行时模块 / 装自己的新版本都要它。缺了系统会直接拒绝：
      日志是 InstallStart: Requesting uid N needs to declare permission ... -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!--
+      卸载运行时模块（ACTION_DELETE / PackageInstaller.uninstall）必需。
+      Android 10+ 会检查调用方有没有它，缺了 **UninstallerActivity 直接拒绝退出**：
+         E UninstallerActivity: Uid N does not have
+             android.permission.REQUEST_DELETE_PACKAGES or ...DELETE_PACKAGES
+      用户看到的就是「点了卸载、提示已打开系统确认，但屏幕上什么都不出来」
+      （2026-12-02 用户报障，.77 上完整复现）。普通权限，安装时自动授予。
+    -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 投屏接收端：不拿 MulticastLock 收不到 SSDP M-SEARCH（WiFi 驱动会过滤多播） -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />

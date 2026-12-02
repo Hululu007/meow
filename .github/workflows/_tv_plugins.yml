@@ -155,7 +155,7 @@ jobs:
           path: |
             client/apps/tv/runtime-node/.deps
             release/runtime-node-*
-          key: tv-plugins-${{ inputs.node_version }}-${{ hashFiles('client/apps/tv/runtime-node/src/main/cpp/node_bridge.cpp', 'client/apps/tv/runtime-node/build.gradle', 'client/apps/tv/runtime-node/build-runtime-module.ps1', 'client/apps/tv/app/src/main/assets/node-payload-danmu.zip', 'client/apps/tv/app/src/main/assets/launch.js') }}
+          key: tv-plugins-${{ inputs.node_version }}-${{ hashFiles('client/apps/tv/runtime-node/src/main/cpp/node_bridge.cpp', 'client/apps/tv/runtime-node/src/main/AndroidManifest.xml', 'client/apps/tv/runtime-node/src/main/java/com/meow/runtime/node/NodeInfoActivity.java', 'client/apps/tv/runtime-node/build.gradle', 'client/apps/tv/runtime-node/build-runtime-module.ps1', 'client/apps/tv/app/src/main/assets/node-payload-danmu.zip', 'client/apps/tv/app/src/main/assets/launch.js') }}
 
       - name: 构建三个 ABI
         shell: bash
@@ -234,6 +234,13 @@ jobs:
             fi
             # 包内必须真的有对应 ABI 的 libnode.so，否则装上也是加载失败
             unzip -l "$apk" | grep -q "lib/$abi/libnode.so"               || { echo "::error::$apk 里没有 lib/$abi/libnode.so"; exit 1; }
+            # 必须有 LAUNCHER 入口（NodeInfoActivity）。没有它这个包在桌面 /
+            # 应用商店 / 应用列表里完全不可见，误装后用户找不到卸载入口
+            # （2026-12-02 用户报障：只能恢复出厂设置）。
+            AAPT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/34.0.0/aapt"
+            [ -x "$AAPT" ] || AAPT=aapt
+            "$AAPT" dump badging "$apk" | grep -q "launchable-activity: name='com.meow.runtime.node.NodeInfoActivity'" \
+              || { echo "::error::$apk 没有 NodeInfoActivity 的 LAUNCHER 入口"; exit 1; }
             echo "ok $abi $(du -h "$apk" | cut -f1) $(sha256sum "$apk" | cut -c1-12)"
           done
 

@@ -1,16 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  运行时模块 APK：不含任何 Activity/Service —— 它只是一份"带 .so 的代码包"，
-  由宿主通过 DexClassLoader 加载。装它只是为了拿到一个**只读**的 lib 路径
-  （Android 10+ 禁止从可写目录 dlopen）。
+  运行时模块 APK：只由宿主通过 DexClassLoader 加载 .so / class。
+  装它只是为了拿到一个**只读**的 lib 路径（Android 10+ 禁止从可写目录 dlopen）。
 
-  因此不需要 exported 组件，也不需要任何权限。
+  ★ NodeInfoActivity 必须保留（2026-12-02 用户报障）：
+  原来这个包一个组件都没有，装完后桌面/应用商店/应用列表都看不到它 ——
+  用户误装成"主应用"后找不到卸载入口，只能恢复出厂设置。
+  加 LAUNCHER 后：桌面和应用列表能看到「猫窝 Node 运行时」，
+  点进去还有「卸载此插件」按钮（与 python 模块的 ProbeActivity 同形态）。
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      本页「卸载此插件」要调 ACTION_DELETE 卸载自己。Android 10+ 校验调用方
+      是否有 REQUEST_DELETE_PACKAGES，缺了 UninstallerActivity 直接拒绝退出
+      （logcat: does not have ...REQUEST_DELETE_PACKAGES）。普通权限，安装即授予。
+    -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <application
         android:allowBackup="false"
         android:hasCode="true"
-        android:label="meow node runtime" />
+        android:label="猫窝 Node 运行时">
+
+        <activity
+            android:name=".NodeInfoActivity"
+            android:exported="true"
+            android:label="猫窝 Node 运行时">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+    </application>
 
 </manifest>
