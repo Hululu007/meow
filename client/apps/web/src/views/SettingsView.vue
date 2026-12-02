@@ -31,6 +31,7 @@ import {
   setLanDebug,
   setRuntimeBase,
   type SearchCacheStats,
+  getHealth,
 } from '@/api'
 import type {
   InstalledInfo,
@@ -3040,6 +3041,17 @@ async function doImportConfig() {
     cfgMsg.value = `已按「${cfgApplyLabel.value}」导入 ${r.sites}/${r.totalSites} 站${
       r.depot?.length ? `，另有 ${r.depot.length} 个多仓地址` : ''
     }`
+    // 源 jar 下载失败时后端会保留旧 jar（导入本身不报错），这里把原因带出来，
+    // 否则用户拿到「导入成功」却全站搜不到东西（2026-12-02 macOS 实测）。
+    try {
+      const h = await getHealth()
+      if (h?.spiderError) {
+        cfgMsgOk.value = false
+        cfgMsg.value += `；源 jar 未更新（仍用旧 jar）：${h.spiderError}`
+      }
+    } catch {
+      /* 健康检查失败不影响导入结果 */
+    }
     // 导入后旧配置已进备份，「恢复上一次」按钮要立刻可用
     cfgBackup.value = r.backup || { exists: false }
     // 站点表变了：立刻刷新，否则用户看到的还是旧列表

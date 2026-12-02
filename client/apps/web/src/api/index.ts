@@ -609,6 +609,24 @@ async function request<T>(
   return (await healthInflight) as T
 }
 
+/**
+ * 原始 `/api/health`（含 `spiderError` 等诊断字段）。
+ *
+ * <p>与 `/api/health/state`（站点健康）不同：这里问的是**后端自身**。
+ * 导入配置后用它判断「源 jar 是否真的换了」——换了 spider 地址但下载失败时，
+ * 后端会回退保留旧 jar，站点随新配置指向不存在的类 → 搜索/播放报
+ * 「缺少依赖类」。只读，不改变任何加载行为（2026-12-02 加）。
+ */
+export async function getHealth(): Promise<{
+  ok?: boolean
+  spiderJar?: boolean
+  /** 源 jar 装载失败原因；空串 = 正常 */
+  spiderError?: string
+  [key: string]: unknown
+}> {
+  return request('/api/health')
+}
+
 async function requestUncached<T>(
   path: string,
   options: { method?: string; body?: unknown; timeout?: number; keepalive?: boolean; retried?: boolean } = {},

@@ -2523,6 +2523,12 @@ public class ApiServer {
             o.put("implementedSites", siteCount());
             o.put("ext", implementedExtCount());
             o.put("spiderJar", spiderJar);
+            /*
+             * 源 jar 装载失败的原因（导入配置换了 spider 地址但下载失败时，会回退
+             * 保留旧 jar；站点指向新配置 → 类找不到 → 搜索/播放报"缺少依赖类"）。
+             * 空串 = 正常。只读字段，不改变 ok 判定与加载行为（2026-12-02 加）。
+             */
+            o.put("spiderError", core.Jars.lastError());
             o.put("configLoaded", configLoaded);
             o.put("danmakuApi", danmakuApiConfigured() ? "configured" : "builtin");
             /*
