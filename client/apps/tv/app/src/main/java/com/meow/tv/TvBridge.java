@@ -1883,13 +1883,35 @@ public class TvBridge {
         return moduleState();
     }
 
-    /** 卸载模块（系统会弹确认框；电视上用遥控确认）。 */
+    /** 卸载 Node 模块（系统会弹确认框；电视上用遥控确认）。 */
     @JavascriptInterface
     public String moduleUninstall() {
+        return uninstallPackage(com.meow.tv.runtime.RuntimeModuleCatalog.PACKAGE);
+    }
+
+    /**
+     * 卸载 Python 运行时模块（2026-12-02 补）。
+     *
+     * <p>原来设置页只有「下载并安装 / 检查更新」，没有卸载入口：误装之后
+     * 只能在桌面/系统设置里找。与 node 模块对齐，应用内也能卸。
+     */
+    @JavascriptInterface
+    public String pyModuleUninstall() {
+        return uninstallPackage(com.meow.tv.runtime.RuntimeModuleHost.PYTHON_PACKAGE);
+    }
+
+    /**
+     * 拉系统卸载界面。
+     *
+     * <p>★ Android 10+ 校验的是**调用方**的 REQUEST_DELETE_PACKAGES
+     * （app/src/main/AndroidManifest.xml 已声明）。缺了它 UninstallerActivity
+     * 会直接拒绝退出，用户看到的就是「点了卸载什么都没发生」（2026-12-02 报障）。
+     */
+    private String uninstallPackage(String pkg) {
         try {
             android.content.Intent i = new android.content.Intent(
                     android.content.Intent.ACTION_DELETE,
-                    android.net.Uri.parse("package:" + com.meow.tv.runtime.RuntimeModuleCatalog.PACKAGE));
+                    android.net.Uri.parse("package:" + pkg));
             i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(i);
             return "{\"ok\":true}";

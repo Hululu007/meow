@@ -212,6 +212,13 @@ jobs:
             unzip -l "$apk" | grep -q "lib/$abi/libpython3" || { echo "::error::$apk 里没有 lib/$abi/libpython3*"; exit 1; }
             # 必须有 Chaquopy 的 stdlib
             unzip -l "$apk" | grep -q "assets/chaquopy" || { echo "::error::$apk 里没有 assets/chaquopy"; exit 1; }
+            # 必须有 LAUNCHER 入口（ProbeActivity）。没有它这个包在桌面 /
+            # 应用商店 / 应用列表里完全不可见，误装后用户找不到卸载入口
+            # （2026-12-02 node 模块同款报障；python 本来有，加断言防回归）。
+            AAPT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}/build-tools/34.0.0/aapt"
+            [ -x "$AAPT" ] || AAPT=aapt
+            "$AAPT" dump badging "$apk" | grep -q "launchable-activity: name='com.meow.runtime.python.ProbeActivity'" \
+              || { echo "::error::$apk 没有 ProbeActivity 的 LAUNCHER 入口"; exit 1; }
             echo "ok $abi $(du -h "$apk" | cut -f1) $(sha256sum "$apk" | cut -c1-12)"
           done
 

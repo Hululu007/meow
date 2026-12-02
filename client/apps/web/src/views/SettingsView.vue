@@ -3805,6 +3805,52 @@ async function pyModInstall() {
   }
 }
 
+/**
+ * 卸载 Python 运行时（2026-12-02 补）。
+ *
+ * <p>原来应用内只有装、没有卸：误装后只能去桌面/系统设置找。
+ * 与 node 模块同一套流程：自己的确认框（TV 可遥控）→ 系统卸载框 →
+ * 轮询状态直到变「未安装」。
+ */
+async function pyModUninstall() {
+  const b = bridge()
+  if (!b) return
+  if (typeof b.pyModuleUninstall !== 'function') {
+    pyModMsg.value = '当前版本不支持在应用内卸载，请到桌面/应用列表卸载「猫窝 Python 运行时」'
+    return
+  }
+  if (
+    !(await confirmDialog(
+      '卸载 Python 运行时？\n卸载后 .py 源会提示需要安装；主应用其它功能不受影响。',
+      { danger: true, okText: '卸载' },
+    ))
+  )
+    return
+  try {
+    const raw = b.pyModuleUninstall()
+    let r: { ok?: boolean; error?: string } = {}
+    try {
+      r = raw ? JSON.parse(raw) : {}
+    } catch {
+      /* 老壳只返回空串，按成功处理 */
+    }
+    if (r.ok === false) {
+      pyModMsg.value = '无法打开系统卸载：' + (r.error || '未知原因')
+      return
+    }
+    pyModMsg.value =
+      '已打开系统卸载确认。若遥控器点不到「确定」，请回桌面/应用列表选中「猫窝 Python 运行时」长按卸载'
+    let n = 0
+    const timer = window.setInterval(() => {
+      n++
+      refreshPyModule()
+      if (pyModState.value.installed === false || n >= 10) window.clearInterval(timer)
+    }, 2000)
+  } catch (e) {
+    pyModMsg.value = '卸载失败：' + String(e)
+  }
+}
+
 function refreshModule() {
   const b = bridge()
   if (!b) return
@@ -7170,6 +7216,15 @@ onBeforeUnmount(() => {
             @click="pyModInstall()"
           >
             {{ pyModState.installed ? '检查更新' : '下载并安装' }}
+          </button>
+          <!-- 卸载（2026-12-02 补）：与 node 模块对齐，误装后不用去桌面找 -->
+          <button
+            v-if="pyModState.installed"
+            class="rounded-md bg-card px-3 py-1.5 text-xs font-medium text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+            :disabled="pyModBusy"
+            @click="pyModUninstall()"
+          >
+            卸载
           </button>
           <span v-if="pyModMsg" class="text-[11px] text-accent">{{ pyModMsg }}</span>
         </div>

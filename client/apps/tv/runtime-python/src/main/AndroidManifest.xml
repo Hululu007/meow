@@ -1,15 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  运行时模块 APK。ProbeActivity 既是启动探针，也是桌面/应用列表入口
+  （2026-12-02 起改成「说明 + 卸载」页，见该类注释）。
+
+  REQUEST_DELETE_PACKAGES：页面里的「卸载此插件」调 ACTION_DELETE 卸自己，
+  Android 10+ 校验调用方权限，缺了 UninstallerActivity 直接拒绝退出。
+  普通权限，安装即授予。
+-->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <application
-        android:label="Meow Python 运行时"
+        android:label="猫窝 Python 运行时"
         android:hasCode="true">
         <activity
             android:name=".ProbeActivity"
             android:exported="true"
-            android:label="Meow Python 运行时">
+            android:label="猫窝 Python 运行时">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
