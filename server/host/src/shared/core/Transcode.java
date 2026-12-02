@@ -557,6 +557,21 @@ public final class Transcode {
             return isExec(fromPolicy) ? fromPolicy : "";
         }
         String exe = isWindows() ? "ffmpeg.exe" : "ffmpeg";
+        /*
+         * 兄弟插件目录兜底（2026-12-02 macOS 实测）：PC/mac 的 ffmpeg 插件是
+         * apiserver 插件的**兄弟目录**（plugins/ffmpeg/ffmpeg），apiserver 进程
+         * cwd 就是 plugins/apiserver，`../ffmpeg/<exe>` 直接可达。
+         *
+         * 正常路径是插件安装时 manifest.inject 把绝对路径写进 policy.ffmpegPath，
+         * 但实测出现过 policy 里没有这一项的情形（安装注入没落地），此时整条
+         * 转码链被判死（前端报「当前后端没有 ffmpeg」）。这条兜底不依赖注入，
+         * 直接把"装在隔壁"的情形认出来。fpk/Docker 上没有该目录，无副作用。
+         */
+        File sibling = new File("../ffmpeg/" + exe).getAbsoluteFile();
+        if (isExec(sibling.getPath())) {
+            System.err.println("[transcode] ffmpeg found via sibling plugin dir: " + sibling.getPath());
+            return sibling.getPath();
+        }
         String path = System.getenv("PATH");
         if (path != null) {
             for (String dir : path.split(File.pathSeparator)) {

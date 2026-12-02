@@ -1188,6 +1188,31 @@ pub fn run() {
             apply_undecorated_frame(&handle);
             #[cfg(windows)]
             install_frame_mode_watcher(&handle);
+
+            /*
+             * macOS 无边框窗口圆角（2026-12-02）：
+             * tauri.macos.conf.json 开了 transparent + shadow，四角圆角由前端
+             * tokens.css 的 `html[data-os='mac']` 块画（根容器自带圆角背景）。
+             * 这里只负责把平台身份告诉页面 —— 判据是编译期常量，前端不用 UA。
+             * 原生全屏（Ctrl+Cmd+F）时去掉圆角，否则屏幕四角会露出桌面。
+             */
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.eval("document.documentElement.dataset.os='mac'");
+                    let wfs = w.clone();
+                    w.on_window_event(move |e| {
+                        if matches!(e, tauri::WindowEvent::Resized(_)) {
+                            let fs = wfs.is_fullscreen().unwrap_or(false);
+                            let _ = wfs.eval(&format!(
+                                "document.documentElement.dataset.fullscreen='{}'",
+                                if fs { "1" } else { "0" }
+                            ));
+                        }
+                    });
+                }
+            }
+
             let app_data = resolve_app_data(&handle);
             let root = resolve_plugins_root(&app_data);
             println!("[plugin] root = {}", root.display());

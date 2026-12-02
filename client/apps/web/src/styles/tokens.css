@@ -1396,6 +1396,29 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/**
+ * macOS 无边框窗口圆角（2026-12-02）。
+ *
+ * tauri.macos.conf.json 把主窗口改成 transparent + shadow —— 窗口层不再有
+ * 不透明底色，四角圆角由这里画：根容器自带圆角 + 主题背景，四角透出桌面。
+ * Windows 不设 data-os（B4 已有 DWM 系统圆角），这段不生效。
+ *
+ * 原生全屏（Ctrl+Cmd+F）时去掉圆角，否则屏幕四角会露出桌面；
+ * data-fullscreen 由壳侧窗口事件（Resized → is_fullscreen）维护。
+ */
+html[data-os='mac'],
+html[data-os='mac'] body {
+  background: transparent;
+}
+html[data-os='mac'] #app {
+  background: var(--color-base);
+  border-radius: 12px;
+  overflow: hidden;
+}
+html[data-os='mac'][data-fullscreen='1'] #app {
+  border-radius: 0;
+}
+
 /* 细滚动条 */
 * {
   scrollbar-width: thin;

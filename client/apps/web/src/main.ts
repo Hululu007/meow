@@ -43,6 +43,7 @@ import {
   SYNCED_PREF_KEYS,
   tauriInvoke,
 } from './api'
+import { currentPlatform } from './api/appUpdate'
 // 副作用导入：注册主题 → 原生的推送（TV 配置页色板 / PC 窗口底色）。
 // 不能等某个页面按需 import —— 首帧主题已经生效，晚加载会错过第一次 meow:theme。
 import './api/nativeBridge'
@@ -69,6 +70,23 @@ if (new URLSearchParams(location.search).get('tv') === '1') {
 
 // 诊断钩子必须在任何业务代码之前装：要捕获启动期的错误与请求
 installDiagnostics()
+
+/*
+ * macOS 无边框窗口圆角的平台标记（2026-12-02）。
+ *
+ * 壳侧（lib.rs）在窗口创建时注入一次 data-os；页面 reload（崩溃恢复/手动刷新）
+ * 后注入脚本丢失，这里按壳平台身份补一次，保证圆角不因刷新消失。
+ * 判据来自壳侧给的平台（currentPlatform），不做 UA 判断。
+ */
+if (isDesktop()) {
+  try {
+    if (currentPlatform().startsWith('darwin')) {
+      document.documentElement.dataset.os = 'mac'
+    }
+  } catch {
+    /* 平台未知按 Windows 处理（B4 已有 DWM 圆角） */
+  }
+}
 /*
  * iOS 真机排障：JS 异常 / 未处理的 Promise / 路由失败都上送宿主。
  * WKWebView 的控制台在端上拿不到，只能靠这条通道在「维护 → 日志」里看。
