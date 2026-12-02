@@ -331,13 +331,14 @@ function pickSite(key: string) {
         退出路径已经齐了：选中即 pickSite() 关菜单；磁贴外点击也关。
         TV 上还要靠返回键（App.vue 的 onTvBack 现在会先关可见弹层）。
       -->
-      <div
-        v-if="showSites"
-        ref="siteMenu"
-        data-tv-scope
-        class="glass-panel menu-enter absolute left-0 top-full mt-2 max-h-[70vh] w-64 origin-top-left overflow-y-auto rounded-panel p-1.5 max-sm:max-h-[60vh] max-sm:w-[15rem] max-sm:p-2"
-        @mouseleave="showSites = false"
-      >
+      <Transition name="dlg-fade">
+        <div
+          v-if="showSites"
+          ref="siteMenu"
+          data-tv-scope
+          class="glass-panel menu-enter absolute left-0 top-full mt-2 max-h-[70vh] w-64 origin-top-left overflow-y-auto rounded-panel p-1.5 max-sm:max-h-[60vh] max-sm:w-[15rem] max-sm:p-2"
+          @mouseleave="showSites = false"
+        >
         <button
           v-for="s in store.sortedSites"
           :key="s.key"
@@ -353,7 +354,8 @@ function pickSite(key: string) {
           <span class="flex-1 truncate">{{ s.name }}</span>
           <span v-if="s.ext" class="text-[10px] text-ink-3">ext</span>
         </button>
-      </div>
+        </div>
+      </Transition>
     </div>
 
     <!-- 直播：与点播并列，不做成"某个源里的一个分组" -->

@@ -17,6 +17,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { apiBase, backendIsLocal } from '@/api'
+import { haptic } from '@/utils/haptic'
 import CachePanel from '@/components/library/CachePanel.vue'
 import LibraryAddDialog from '@/components/library/LibraryAddDialog.vue'
 import PosterImage from '@/components/common/PosterImage.vue'
@@ -1596,7 +1597,7 @@ onBeforeUnmount(() => {
                   : 'bg-card text-ink-2 hover:bg-accent/20 hover:text-accent'
               "
               :title="f.name + (looksHeavy(f.name) ? '（疑似大编码，播不了会自动转码）' : '') + ' — 长按/右键可下载'"
-              @click="((activeEp = f.path), playOrTranscode(f))"
+              @click="((activeEp = f.path), haptic(8), playOrTranscode(f))"
               @contextmenu.prevent="downloadFile(f)"
             >
               {{ episodeLabel(f) }}

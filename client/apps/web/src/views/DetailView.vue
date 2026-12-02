@@ -1174,7 +1174,7 @@ onBeforeUnmount(() => {
                 :key="ep.name + ep.url"
                 class="relative rounded-md bg-card px-2 py-2 text-center text-[13px] text-ink-2 transition hover:bg-accent/20 hover:text-accent max-sm:px-1 max-sm:py-2 max-sm:text-[12px]"
                 :title="isNewEp(epRange.start + epIdx) ? `${ep.name} · 自上次看新增` : ep.name"
-                @click="play(ep)"
+                @click="haptic(8); play(ep)"
                 @focus="revealEpLabel"
               >
                 <!-- 长集名不截断：格子按最宽自适应；仍放不下时可横滚，聚焦自动居中 -->

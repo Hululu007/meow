@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { haptic } from '@/utils/haptic'
 
 /**
  * 「我的」三页签：观看历史 / 我的收藏 / 片库。
@@ -96,7 +97,7 @@ onBeforeUnmount(() => ro?.disconnect())
           ? 'font-medium text-on-accent'
           : 'text-ink-2 hover:text-ink'
       "
-      @click="router.replace({ name: 'me' })"
+      @click="haptic(8); router.replace({ name: 'me' })"
     >
       观看历史
     </button>
@@ -110,7 +111,7 @@ onBeforeUnmount(() => ro?.disconnect())
           ? 'font-medium text-on-accent'
           : 'text-ink-2 hover:text-ink'
       "
-      @click="router.replace({ name: 'me', query: { tab: 'favorites' } })"
+      @click="haptic(8); router.replace({ name: 'me', query: { tab: 'favorites' } })"
     >
       我的收藏
     </button>
@@ -124,7 +125,7 @@ onBeforeUnmount(() => ro?.disconnect())
           ? 'font-medium text-on-accent'
           : 'text-ink-2 hover:text-ink'
       "
-      @click="router.replace({ name: 'library' })"
+      @click="haptic(8); router.replace({ name: 'library' })"
     >
       片库
     </button>

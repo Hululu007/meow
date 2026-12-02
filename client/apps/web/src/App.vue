@@ -1205,7 +1205,9 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
       设置页都可能被通知到。播放页/直播页由 tryPromptUpdate 推迟，
       不在这两页弹（整屏是画面，模态会挡住内容）。
     -->
-    <UpdateDialog v-if="updateDialogOpen" @close="closeUpdateDialog()" />
+    <Transition name="dlg-fade">
+      <UpdateDialog v-if="updateDialogOpen" @close="closeUpdateDialog()" />
+    </Transition>
 
     <!-- 首次点 X 的一次性提示：Rust 的 window.__meowTrayHint 打开它 -->
     <TrayHintDialog v-if="trayHintOpen" @close="trayHintOpen = false" />
@@ -1279,7 +1281,11 @@ onBeforeUnmount(() => stopDesktopShortcuts?.())
           fullPath 才会重建。只按 path 的话组件被复用，sessionId/url/title
           还是上一场的，连投会一直播旧片（实测）。
         -->
-        <component :is="Component" :key="route.name === 'extPlay' ? route.fullPath : route.path" />
+        <component
+          :is="Component"
+          :key="route.name === 'extPlay' ? route.fullPath : route.path"
+          class="page-fade"
+        />
       </RouterView>
     </main>
 

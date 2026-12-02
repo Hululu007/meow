@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { haptic } from '@/utils/haptic'
 
 /**
  * 手机底部标签栏（< 640px，透明玻璃 + 中间 AI 凸起）。
@@ -110,7 +111,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <nav class="mobile-tabbar" :class="{ 'is-hidden': keyboardOpen }" aria-label="主导航">
+  <nav class="mobile-tabbar" :class="{ 'is-hidden': keyboardOpen }" aria-label="主导航" @click="haptic(8)">
     <RouterLink
       to="/"
       class="mtb-item"
@@ -295,6 +296,14 @@ onBeforeUnmount(() => {
 .mtb-item svg {
   width: 1.5rem;
   height: 1.5rem;
+  /* 选中态微弹跳 + 按压缩回（2026-12-02，iOS tab bar 手感）；transform-only */
+  transition: transform 220ms var(--ease-spring);
+}
+.mtb-item.is-on svg {
+  transform: scale(1.06);
+}
+.mtb-item:active svg {
+  transform: scale(0.9);
 }
 .mtb-item.is-on span {
   font-weight: 500;

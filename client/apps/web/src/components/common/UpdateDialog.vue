@@ -274,6 +274,13 @@ watch(phase, (v) => {
     之后再也不提示（踩过 skip=1.2.7 导致「检查更新永远已是最新」）。
     下载中 onDismiss 会自己拒绝，所以这里不用再判。
   -->
+  <!--
+    单根包装：本组件有两个根（主弹框 + iOS 二级指引），而 App.vue 用
+    <Transition name="dlg-fade"> 包它做离场 —— Vue 的 Transition 要求
+    单一根元素，否则只报警告、动画不生效（2026-12-02）。
+    包装层无样式，fixed 子元素不受影响。
+  -->
+  <div>
   <div
     class="fixed inset-0 z-[130] grid place-items-center bg-black/60 px-5 py-8"
     @click.self="onDismiss"
@@ -384,8 +391,11 @@ watch(phase, (v) => {
     iOS 二级指引：点上面「更新」后叠出，盖在通用弹框(z-130)之上(z-140)。
     关掉它只 emit close（收这一层），下面"发现新版本"弹框仍在。
   -->
-  <IosUpdateDialog
-    v-if="isIos && showIosGuide"
-    @close="showIosGuide = false"
-  />
+  <Transition name="dlg-fade">
+    <IosUpdateDialog
+      v-if="isIos && showIosGuide"
+      @close="showIosGuide = false"
+    />
+  </Transition>
+  </div>
 </template>

@@ -1656,6 +1656,56 @@ html[data-shell='ios'] .cat-chips {
   transform: scale(0.96);
 }
 
+/*
+ * 播放器控制栏按压反馈（2026-12-02）：iOS 播放器里点控件要有即时回应。
+ * 只动按钮、只动 transform；进度条拖动区（div）不受影响。
+ */
+.meow-ctrl-bar button {
+  transition: transform 160ms var(--ease-spring);
+}
+.meow-ctrl-bar button:active {
+  transform: scale(0.9);
+}
+
+/*
+ * 弹层离场（2026-12-02）：入场走 @starting-style（.dialog-enter / .menu-enter），
+ * 离场只有 Vue <Transition> 能感知「元素即将卸载」。玻璃层只动 opacity
+ * （transform 会破坏 backdrop 采样根）；非玻璃 sheet 可小幅位移。
+ * reduced-motion / legacy 的全局守卫会把时长压到 0.01ms，自动瞬切。
+ */
+.dlg-fade-leave-active {
+  transition: opacity 140ms var(--ease-spring);
+}
+.dlg-fade-leave-to {
+  opacity: 0;
+}
+.sheet-fade-leave-active {
+  transition:
+    opacity 160ms var(--ease-spring),
+    transform 180ms var(--ease-spring);
+}
+.sheet-fade-leave-to {
+  opacity: 0;
+  transform: translateY(10px) scale(0.98);
+}
+
+/*
+ * 路由切换淡入（2026-12-02）：只做入场、不做离场 —— 双页并存或 out-in
+ * 延迟挂载都会和 useReturnRestore 的滚动恢复抢时序。140ms 纯 opacity
+ * 足够把硬切变软，且不产生 containing block（只动 opacity）。
+ */
+@keyframes page-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.page-fade {
+  animation: page-in 140ms var(--ease-spring) both;
+}
+
 /* 骨架屏微光 */
 @keyframes shimmer {
   0% {

@@ -146,11 +146,12 @@ function onClickCapture(e: MouseEvent) {
 </script>
 
 <template>
-  <div
-    v-if="tvMenuIsOpen()"
-    class="fixed inset-0 z-[120] flex items-end justify-center bg-black/50 px-4 pb-6 sm:items-center sm:pb-0"
-    @click.self="closeTvMenu()"
-  >
+  <Transition name="dlg-fade">
+    <div
+      v-if="tvMenuIsOpen()"
+      class="fixed inset-0 z-[120] flex items-end justify-center bg-black/50 px-4 pb-6 sm:items-center sm:pb-0"
+      @click.self="closeTvMenu()"
+    >
     <!-- data-tv-scope：tv-nav 据此把焦点收窄到面板内，方向键不会跑到背景卡片上 -->
     <div
       ref="panel"
@@ -179,5 +180,6 @@ function onClickCapture(e: MouseEvent) {
         </button>
       </div>
     </div>
-  </div>
+    </div>
+  </Transition>
 </template>

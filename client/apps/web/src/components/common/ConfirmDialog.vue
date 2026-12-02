@@ -78,11 +78,12 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport :to="host">
-    <div
-      v-if="dialogState.open"
-      class="fixed inset-0 z-[140] grid place-items-center bg-black/55 px-5 py-8"
-      @click.self="cancel"
-    >
+    <Transition name="dlg-fade">
+      <div
+        v-if="dialogState.open"
+        class="fixed inset-0 z-[140] grid place-items-center bg-black/55 px-5 py-8"
+        @click.self="cancel"
+      >
       <!-- data-tv-scope：把遥控方向键收窄到弹框内（tv-nav 的几何选焦是全文档竞争） -->
       <div
         class="max-h-dialog glass-panel dialog-enter flex w-full max-w-[24rem] flex-col rounded-modal p-5"
@@ -109,7 +110,7 @@ onBeforeUnmount(() => {
             v-if="dialogState.kind === 'confirm'"
             ref="cancelBtn"
             type="button"
-            class="h-11 rounded-lg px-4 text-sm text-ink-2 transition hover:bg-card-hover focus:outline-none focus:ring-2 focus:ring-accent"
+            class="h-11 rounded-lg px-4 text-sm text-ink-2 transition hover:bg-card-hover active:scale-[0.97] focus:outline-none focus:ring-2 focus:ring-accent"
             :data-tv-first="true"
             @click="cancel"
           >
@@ -118,7 +119,7 @@ onBeforeUnmount(() => {
           <button
             ref="okBtn"
             type="button"
-            class="h-11 rounded-lg px-4 text-sm font-medium transition focus:outline-none focus:ring-2 focus:ring-accent"
+            class="h-11 rounded-lg px-4 text-sm font-medium transition active:scale-[0.97] focus:outline-none focus:ring-2 focus:ring-accent"
             :class="
               dialogState.danger
                 ? 'bg-hot text-on-hot hover:bg-hot/85'
@@ -131,6 +132,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-    </div>
+      </div>
+    </Transition>
   </Teleport>
 </template>
