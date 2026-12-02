@@ -95,7 +95,7 @@ onBeforeUnmount(() => {
   >
     <div
       data-tv-scope
-      class="glass-panel w-full max-w-[30rem] overflow-hidden rounded-modal"
+      class="glass-panel dialog-enter w-full max-w-[30rem] overflow-hidden rounded-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ios-guide-title"

@@ -252,7 +252,7 @@ function pickSite(key: string) {
 
 <template>
   <header
-    class="app-header sticky top-0 z-30 flex h-16 items-center gap-2 border-b border-line px-3 backdrop-blur-xl max-sm:gap-1.5 sm:gap-3 sm:px-6"
+    class="app-header sticky top-0 z-30 flex h-16 items-center gap-2 border-b border-line px-3 max-sm:border-b-0 max-sm:gap-1.5 sm:gap-3 sm:px-6"
     @pointerdown="beginWindowDrag"
     @dblclick="toggleMaximizeOnDblClick"
   >
@@ -310,7 +310,7 @@ function pickSite(key: string) {
         v-if="showSites"
         ref="siteMenu"
         data-tv-scope
-        class="glass-panel absolute left-0 top-full mt-2 max-h-[70vh] w-64 overflow-y-auto rounded-panel p-1.5 max-sm:max-h-[60vh] max-sm:w-[15rem] max-sm:p-2"
+        class="glass-panel menu-enter absolute left-0 top-full mt-2 max-h-[70vh] w-64 origin-top-left overflow-y-auto rounded-panel p-1.5 max-sm:max-h-[60vh] max-sm:w-[15rem] max-sm:p-2"
         @mouseleave="showSites = false"
       >
         <button

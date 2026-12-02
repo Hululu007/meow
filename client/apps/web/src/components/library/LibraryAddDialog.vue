@@ -659,7 +659,7 @@ onBeforeUnmount(() => {
         data-tv-scope
         role="dialog"
         aria-modal="true"
-        class="max-h-dialog-lg glass-panel flex w-full max-w-[34rem] flex-col overflow-hidden rounded-panel"
+        class="max-h-dialog-lg glass-panel dialog-enter flex w-full max-w-[34rem] flex-col overflow-hidden rounded-panel"
         @click="tvInputDelegate"
       >
       <div class="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">

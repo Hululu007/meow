@@ -501,10 +501,10 @@ onBeforeUnmount(() => {
           <PosterImage
             :src="it.vod_pic || ''"
             :alt="it.vod_name"
-            img-class="transition duration-300 group-hover:scale-105"
+            img-class="zoom-media"
           />
           <div
-            class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 transition group-hover:opacity-100"
+            class="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent zoom-fade"
           />
           <!--
             有更新：收藏之后源站的 remarks 变了。点进去即视为已读。

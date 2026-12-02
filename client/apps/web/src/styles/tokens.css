@@ -63,12 +63,14 @@
   /* 有壁纸时顶栏的蒙层色。必须每个主题给常量，不能用 color-mix：
      实测切主题时 color-mix 会保留上一次算出的值（详见 .app-header 注释） */
   --color-header-veil: rgb(18 20 29 / 0.76);
-  /* 吸顶横条（首页分类胶囊 / 设置分区胶囊）的蒙层色。
-     和手机底部标签栏（MobileTabBar：--color-card + 底色 0.78 + blur24
-     saturate180）是同一套玻璃，这里**只比标签栏再实一点点**（0.78→0.82）：
-     标签栏是浮在内容之上的独立岛，横条是与内容同屏滚动的带状面板，
-     透过去的海报会直接顶在胶囊字后面（用户口径「对齐 tabbar，略低一点点」）。
-     同样必须每个主题给常量，理由见上一行。 */
+  /*
+   * 玻璃弹层的蒙层色（.glass-panel：站点菜单 / 各弹窗）。
+   *
+   * ★ 吸顶横条（首页分类 / 设置分区 / 搜索框）**不再用它**：它们贴在顶栏
+   *   下面，必须与顶栏同一层纱（--color-header-veil）才不会在内容上显出
+   *   一道分界线（2026-12-02 用户截图）。这里仍保留给独立弹层，
+   *   同样必须每个主题给常量，不能用 color-mix（理由见 header-veil）。
+   */
   --color-strip-veil: rgb(18 20 29 / 0.82);
 
   /*
@@ -105,6 +107,23 @@
   --shadow-1: 0 1px 2px rgb(var(--shadow-rgb) / 0.12);
   --shadow-2: 0 4px 16px rgb(var(--shadow-rgb) / 0.18);
   --shadow-3: 0 12px 32px rgb(var(--shadow-rgb) / 0.28);
+
+  /*
+   * 玻璃材质三档（2026-12-02）。
+   *
+   * <p>原来 16 / 20 / 24 / 28 四个模糊半径散在多个文件里，「顶栏」和
+   * 「弹层」各用哪一档只能靠人记。收成三档后语义是**面越大越厚**
+   * （apple-design §12：structural chrome 比 chip 厚）：
+   *   thin    分类胶囊条 —— 带状、与内容同屏滚动
+   *   regular 顶栏 / 底栏 —— 常驻 chrome
+   *   thick   弹层 / 菜单 —— 独立一层，需要最强分离度
+   *
+   * <p>阴影不并进 token：每个面的底色与阴影是配对的，强行合并会让
+   * 浅色主题丢掉方向相反的层次（见 --color-card-sunken 的注释）。
+   */
+  --mat-thin: blur(16px) saturate(180%);
+  --mat-regular: blur(24px) saturate(180%);
+  --mat-thick: blur(28px) saturate(180%);
 
   /* 弹簧曲线：只用于 transform / opacity（低端 GPU 也能过） */
   --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -919,13 +938,33 @@ html[data-wallpaper='1'][data-mode='dark'][data-wp='3'] {
    * 纱和底色同色：滚到顶部背后就是页面底色，看起来仍是纯色；
    * 一旦有内容经过才露出模糊 —— 这正是要的效果。
    */
+  /*
+   * ★ 玻璃放在伪元素上，不要写在 .app-header 自身（2026-12-02 实测）：
+   *   Chromium 下**祖先一旦有 backdrop-filter，后代的 backdrop-filter 会
+   *   静默失效** —— 站点菜单是 header 的子节点，原来它自己的 blur(28px)
+   *   完全不生效（截图里海报边缘是锐的），把 header 的 filter 去掉才恢复。
+   *   伪元素与菜单是兄弟关系，菜单的玻璃才采样得到页面内容。
+   */
   .app-header {
+    background: transparent;
+  }
+  .app-header::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
     background: var(--color-header-veil);
+    -webkit-backdrop-filter: var(--mat-regular);
+    backdrop-filter: var(--mat-regular);
+    pointer-events: none;
   }
   /* 老内核（Chromium 66 投影仪/电视盒子）没有 backdrop-filter：
      0.76 的纱背后直接是海报，文字会压在海报上，这些端退回实底色。 */
   html[data-legacy-css='1'] .app-header {
     background: var(--color-base);
+  }
+  html[data-legacy-css='1'] .app-header::before {
+    display: none;
   }
 }
 
@@ -990,6 +1029,8 @@ html[data-shell='ios'] {
 html[data-shell='ios'] .app-header {
   height: calc(3.5rem + env(safe-area-inset-top));
   padding-top: env(safe-area-inset-top);
+  /* 与下面吸顶的分类/分区条拼成一块面板：中间那条 hairline 会把它切成两段 */
+  border-bottom-color: transparent;
 }
 html[data-shell='ios'] .has-tabbar {
   padding-bottom: var(--tabbar-h);
@@ -1484,9 +1525,11 @@ html[data-shell='ios'] .cat-chips {
   position: sticky;
   top: var(--header-h);
   z-index: 20;
-  background: var(--color-strip-veil);
-  -webkit-backdrop-filter: blur(16px) saturate(180%);
-  backdrop-filter: blur(16px) saturate(180%);
+  /* 与顶栏同一层纱：两条带子贴在一起时要看起来是**一块**面板，
+     0.82 vs 0.76 的差会在海报上显出一道分界线（2026-12-02 用户截图） */
+  background: var(--color-header-veil);
+  -webkit-backdrop-filter: var(--mat-regular);
+  backdrop-filter: var(--mat-regular);
 }
 @media (max-width: 639px) {
   .cat-chips[data-fade] {
@@ -1525,13 +1568,69 @@ html[data-shell='ios'] .cat-chips {
     box-shadow 0.25s ease;
   will-change: transform;
 }
-.poster-card:hover {
-  /* 2026-11-18：-6px/1.03 + 强调色描边偏「游戏启动器」手感，
-     收到 3px/1.015，阴影也退一档；保留一点上浮，不然网格像静态图。 */
-  transform: translateY(-3px) scale(1.015);
-  box-shadow:
-    0 14px 30px -14px rgb(0 0 0 / 0.62),
-    0 0 0 1px rgb(var(--color-accent-rgb) / 0.22);
+/*
+ * 位移/缩放类 hover 一律只给精确指针（2026-12-02）。
+ *
+ * <p>`@media (hover: hover)` 在手机上不成立，但 iOS/Android WebView 仍会在
+ * tap 后**保留 :hover 直到点别处** —— 海报卡会一直悬在半空、海报图一直
+ * 放大，看起来像"卡住了"。触摸端的反馈改用 :active（按下即出、松手即回）。
+ *
+ * <p>只包位移/阴影/缩放，不包纯颜色变化：颜色 sticky 只是色偏，不会让
+ * 布局看起来错位，为它加一层媒体查询不值得。
+ */
+@media (hover: hover) and (pointer: fine) {
+  .poster-card:hover {
+    /* 2026-11-18：-6px/1.03 + 强调色描边偏「游戏启动器」手感，
+       收到 3px/1.015，阴影也退一档；保留一点上浮，不然网格像静态图。 */
+    transform: translateY(-3px) scale(1.015);
+    box-shadow:
+      0 14px 30px -14px rgb(0 0 0 / 0.62),
+      0 0 0 1px rgb(var(--color-accent-rgb) / 0.22);
+  }
+}
+
+/*
+ * 海报图 hover 放大（替代模板里的 group-hover:scale-105）。
+ *
+ * <p>Tailwind 的 `group-hover:` 没有指针能力判断，触摸端同样会焊住。
+ * 统一收到这里：父级带 `group` 即可生效，且只在精确指针下放大。
+ */
+.zoom-media {
+  transition: transform 0.3s var(--ease-spring);
+}
+@media (hover: hover) and (pointer: fine) {
+  .group:hover .zoom-media {
+    transform: scale(1.05);
+  }
+}
+
+/*
+ * 悬停才显形的遮罩（播放按钮底、底部渐变）。
+ *
+ * <p>触摸端没有"移开"这个动作，:hover 会一直挂着 —— 卡片看起来像被选中。
+ * 触摸端干脆不显：点击本身就会打开/播放，这层只是鼠标端的可发现性提示。
+ */
+.zoom-fade {
+  opacity: 0;
+  transition: opacity 0.3s var(--ease-spring);
+}
+@media (hover: hover) and (pointer: fine) {
+  .group:hover .zoom-fade {
+    opacity: 1;
+  }
+}
+
+/* 可按压的圆形控件（AI 球 / 播放按钮）：hover 放大，按下回弹 */
+.press-lift {
+  transition: transform 160ms var(--ease-spring);
+}
+@media (hover: hover) and (pointer: fine) {
+  .press-lift:hover {
+    transform: scale(1.05);
+  }
+}
+.press-lift:active {
+  transform: scale(0.96);
 }
 
 /* 骨架屏微光 */
@@ -1624,13 +1723,18 @@ html[data-shell='ios'] .cat-chips {
       transform 0.12s cubic-bezier(0.2, 0.8, 0.2, 1),
       box-shadow 0.18s ease;
   }
-  .tile:hover {
-    background: var(--color-card-hover);
-    border-color: rgb(var(--color-accent-rgb) / 0.35);
-    box-shadow: 0 6px 18px -8px rgb(var(--color-accent-rgb) / 0.28);
-    transform: translateY(-1px);
+  /* 触摸端不认 hover：位移/阴影只给精确指针，触摸反馈交给 :active */
+  @media (hover: hover) and (pointer: fine) {
+    .tile:hover {
+      background: var(--color-card-hover);
+      border-color: rgb(var(--color-accent-rgb) / 0.35);
+      box-shadow: 0 6px 18px -8px rgb(var(--color-accent-rgb) / 0.28);
+      transform: translateY(-1px);
+    }
   }
   .tile:active {
+    background: var(--color-card-hover);
+    border-color: rgb(var(--color-accent-rgb) / 0.35);
     transform: translateY(0);
     transition-duration: 0.05s;
   }
@@ -2384,8 +2488,8 @@ html[data-style='graphite'][data-mode='light'] { --color-accent-rgb: 0 102 204; 
   background: var(--color-strip-veil);
   border: 1px solid var(--color-line-hover);
   box-shadow: var(--shadow-2);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: var(--mat-thick);
+  -webkit-backdrop-filter: var(--mat-thick);
 }
 
 /* 老内核：没有 backdrop-filter，底色再压实一档 */
@@ -2394,6 +2498,101 @@ html[data-legacy-css='1'] .glass-panel {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: none;
+}
+
+/*
+ * 系统「降低透明度」与「增强对比度」（2026-12-02）。
+ *
+ * <p>Apple 的三信号此前只做了一半：有 prefers-reduced-motion 与
+ * data-legacy-css（能力有无），缺「用户主动要求别透明」。做法不是把
+ * blur 调小（照样糊字），而是**退回实底 + 去掉 blur**，让文字对比度
+ * 不再取决于背后是什么画面。
+ *
+ * <p>`prefers-reduced-transparency` 目前只有 Safari/iOS 认，
+ * `prefers-contrast` Chrome 96+ / iOS 14.1+ 认；Chromium 66 两个都不认，
+ * 整块被忽略 —— 所以不需要 @supports 包，也不会伤到老端。
+ */
+@media (prefers-reduced-transparency: reduce) {
+  .glass-panel,
+  .app-header,
+  .cat-chips {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .glass-panel {
+    background: var(--color-elevated);
+  }
+  .app-header,
+  .cat-chips {
+    background: var(--color-base);
+  }
+  .app-header::before {
+    display: none;
+  }
+  /* 模板里的 bg-*/95 + backdrop-blur-xl 也一并收掉，否则底栏/操作条还是玻璃 */
+  .backdrop-blur,
+  .backdrop-blur-sm,
+  .backdrop-blur-md,
+  .backdrop-blur-lg,
+  .backdrop-blur-xl,
+  .backdrop-blur-2xl,
+  .backdrop-blur-3xl {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .glass-panel,
+  .app-header,
+  .cat-chips {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--color-base);
+    border-color: var(--color-ink-3);
+  }
+  .glass-panel {
+    background: var(--color-elevated);
+  }
+  .app-header::before {
+    display: none;
+  }
+}
+
+/*
+ * 弹层入场（2026-12-02）。
+ *
+ * <p>用 @starting-style 而不是 keyframes：keyframes 每次重放都从 0 开始，
+ * 快速连开两个弹层时第二下会看到"闪一下再出现"；starting-style 只在
+ * 元素第一次进入渲染时生效，重复打开是干净的。
+ *
+ * <p>只动 opacity，不动 transform：玻璃层的 backdrop-filter 采样根对
+ * 祖先 transform 敏感（见 .glass-panel 的 A7 约束），自身缩放也会让
+ * 模糊范围跟着抖。非玻璃的 sheet 才给位移。
+ *
+ * <p>Chrome 117+ / iOS 17.5+ 生效；老内核不认这个 at-rule，直接呈现
+ * 终态 —— 降级是"没有入场动画"，不是"不显示"。
+ */
+.dialog-enter {
+  transition: opacity 160ms var(--ease-spring);
+}
+.menu-enter {
+  transition: opacity 140ms var(--ease-spring);
+}
+.sheet-enter {
+  transition:
+    opacity 200ms var(--ease-spring),
+    transform 240ms var(--ease-spring);
+}
+@starting-style {
+  .dialog-enter,
+  .menu-enter {
+    opacity: 0;
+  }
+  .sheet-enter {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
 }
 
 /*
@@ -2420,8 +2619,10 @@ html[data-legacy-css='1'] .glass-panel {
  */
 .detail-title {
   font-size: var(--fs-display);
-  line-height: 1.15;
-  letter-spacing: -0.01em;
+  /* 28px 属于 display 档：负 tracking 让字距收紧，行高同步压到 1.1
+     （apple-design §15：大字号要负 tracking + 紧 leading，body 才放宽） */
+  line-height: 1.1;
+  letter-spacing: -0.02em;
   text-wrap: balance;
 }
 @media (max-width: 430px) {
@@ -2519,15 +2720,19 @@ html[data-mode='light'] {
   transform: scale(1.12);
   transition: opacity 0.3s ease;
 }
-.hero-card:hover .hero-bg {
-  opacity: 0.85;
+@media (hover: hover) and (pointer: fine) {
+  .hero-card:hover .hero-bg {
+    opacity: 0.85;
+  }
 }
 /* 浅色主题下亮纱已经压住背景，图只做淡淡一层底 */
 html[data-mode='light'] .hero-bg {
   opacity: 0.5;
 }
-html[data-mode='light'] .hero-card:hover .hero-bg {
-  opacity: 0.62;
+@media (hover: hover) and (pointer: fine) {
+  html[data-mode='light'] .hero-card:hover .hero-bg {
+    opacity: 0.62;
+  }
 }
 .hero-poster {
   box-shadow: var(--shadow-2);

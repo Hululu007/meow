@@ -6025,16 +6025,16 @@ onBeforeUnmount(() => {
       ★ 必须放在**页面容器**的直接子级：sticky 的可粘范围被最近的块级祖先
         （这里是页面容器，高度=整页）限制。原来它嵌在 <aside> 里，而 aside
         在窄屏只有胶囊这一行高 —— sticky 的可粘范围等于自身高度，滚一下就没了。
-      ★ 底色用 --color-strip-veil + 背景模糊（并补 180% 饱和），和手机底部标签栏
-        同一套玻璃：吸顶后紧贴顶栏下沿，视觉上是一条连续的面板；不吸顶时它就在
-        顶栏下面，看起来也是顶栏的一部分。蒙层比标签栏再实一点点（用户口径
-        「对齐 tabbar 透明度，略低一点点」）。
+      ★ 底色用 --color-header-veil + 背景模糊（并补 180% 饱和），与顶栏**同一层
+        纱、同一档模糊**：吸顶后紧贴顶栏下沿，视觉上是一块连续面板（2026-12-02
+        用户截图：原来 0.82 vs 0.76 的差在内容上显出一道分界线）。顶栏自己的
+        border-b 在手机上也已摘掉（见 AppHeader）。
       ★ z-20 < 顶栏 z-30，滚动时不会盖住顶栏。
     -->
     <nav
       ref="chipsEl"
       data-sticky-top
-      class="no-scrollbar sticky top-[var(--header-h)] z-20 -mx-4 flex gap-1.5 overflow-x-auto scroll-smooth border-b border-line/60 bg-[var(--color-strip-veil)] px-4 pb-2 pt-1 backdrop-blur-xl backdrop-saturate-[180%] max-sm:-mx-3 max-sm:gap-2 max-sm:px-3 wide:hidden"
+      class="no-scrollbar sticky top-[var(--header-h)] z-20 -mx-4 flex gap-1.5 overflow-x-auto scroll-smooth border-b border-line/60 bg-[var(--color-header-veil)] px-4 pb-2 pt-1 backdrop-blur-xl backdrop-saturate-[180%] max-sm:-mx-3 max-sm:gap-2 max-sm:px-3 wide:hidden"
       aria-label="设置分区"
     >
       <button

@@ -1313,7 +1313,7 @@ onBeforeUnmount(() => {
         ]"
         :key="t.id"
         type="button"
-        class="rounded-full border px-3.5 py-1.5 text-[13px] transition max-sm:py-2"
+        class="rounded-full border px-3.5 py-1.5 text-sm transition"
         :class="
           tab === t.id
             ? 'border-accent bg-accent font-medium text-on-accent'
@@ -1597,7 +1597,7 @@ onBeforeUnmount(() => {
                   </div>
                   <span class="poster-badge font-medium">目录</span>
                   <div
-                    class="absolute inset-0 grid place-items-center bg-field opacity-0 transition group-hover:opacity-100"
+                    class="absolute inset-0 grid place-items-center bg-field zoom-fade"
                   >
                     <span class="grid h-12 w-12 place-items-center rounded-full bg-accent/90 text-on-accent shadow-lg">
                       <svg class="ml-0.5 h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

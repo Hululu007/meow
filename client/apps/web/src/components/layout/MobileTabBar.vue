@@ -203,11 +203,41 @@ onBeforeUnmount(() => {
   box-shadow:
     0 14px 34px -18px rgba(0, 0, 0, 0.75),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  backdrop-filter: var(--mat-regular);
+  -webkit-backdrop-filter: var(--mat-regular);
   transition:
     opacity 0.18s ease,
     transform 0.18s ease;
+}
+
+/*
+ * 系统「降低透明度」：底栏退回实底，去掉 blur 与那层 78% 薄纱。
+ *
+ * <p>写在 scoped 块里而不是 tokens.css：scoped 选择器带 [data-v-*]，
+ * 全局的 .mobile-tabbar 覆盖不过它（实测特异性 0,2,0 vs 0,1,0）。
+ * 放在本规则之后即可同特异性覆盖，不需要 !important。
+ */
+@media (prefers-reduced-transparency: reduce) {
+  .mobile-tabbar {
+    background: var(--color-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .mobile-tabbar::before {
+    display: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .mobile-tabbar {
+    background: var(--color-base);
+    border-color: var(--color-ink-3);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .mobile-tabbar::before {
+    display: none;
+  }
 }
 
 /*

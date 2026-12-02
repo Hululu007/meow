@@ -63,7 +63,7 @@ function open() {
 
       <!-- hover 播放按钮 -->
       <div
-        class="absolute inset-0 grid place-items-center bg-field opacity-0 transition group-hover:opacity-100"
+        class="absolute inset-0 grid place-items-center bg-field zoom-fade"
       >
         <span class="grid h-12 w-12 place-items-center rounded-full bg-accent/90 text-on-accent shadow-lg">
           <svg class="ml-0.5 h-5 w-5" viewBox="0 0 24 24" fill="currentColor">

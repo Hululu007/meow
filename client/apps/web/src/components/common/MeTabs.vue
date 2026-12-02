@@ -34,7 +34,7 @@ const router = useRouter()
       type="button"
       role="tab"
       :aria-selected="props.active === 'history'"
-      class="flex-1 rounded-full py-2.5 text-sm transition"
+      class="flex-1 rounded-full py-1.5 text-sm transition"
       :class="
         props.active === 'history'
           ? 'bg-accent font-medium text-on-accent'
@@ -48,7 +48,7 @@ const router = useRouter()
       type="button"
       role="tab"
       :aria-selected="props.active === 'favorites'"
-      class="flex-1 rounded-full py-2.5 text-sm transition"
+      class="flex-1 rounded-full py-1.5 text-sm transition"
       :class="
         props.active === 'favorites'
           ? 'bg-accent font-medium text-on-accent'
@@ -62,7 +62,7 @@ const router = useRouter()
       type="button"
       role="tab"
       :aria-selected="props.active === 'library'"
-      class="flex-1 rounded-full py-2.5 text-sm transition"
+      class="flex-1 rounded-full py-1.5 text-sm transition"
       :class="
         props.active === 'library'
           ? 'bg-accent font-medium text-on-accent'

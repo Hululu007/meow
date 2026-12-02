@@ -1088,7 +1088,7 @@ onBeforeUnmount(() => {
     <!-- 悬浮按钮：收起态只有图标，不占版面。独立页里没有收起态，不出按钮 -->
     <button
       v-if="!props.inline && !open"
-      class="ai-fab fixed bottom-6 right-6 z-[60] grid place-items-center rounded-full bg-accent text-on-accent shadow-xl transition hover:scale-105"
+      class="ai-fab fixed bottom-6 right-6 z-[60] grid place-items-center rounded-full bg-accent text-on-accent shadow-xl transition press-lift"
       :title="'AI 助手（Ctrl+K）'"
       aria-label="打开 AI 助手"
       @click="show"

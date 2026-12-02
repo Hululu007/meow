@@ -80,7 +80,7 @@ onBeforeUnmount(() => {
     >
       <!-- data-tv-scope：把遥控方向键收窄到弹框内（tv-nav 的几何选焦是全文档竞争） -->
       <div
-        class="max-h-dialog glass-panel flex w-full max-w-[24rem] flex-col rounded-modal p-5"
+        class="max-h-dialog glass-panel dialog-enter flex w-full max-w-[24rem] flex-col rounded-modal p-5"
         role="dialog"
         aria-modal="true"
         data-tv-scope

@@ -8618,7 +8618,7 @@ defineExpose({
     >
       <div class="flex flex-col items-center gap-2">
         <button
-          class="pointer-events-auto grid h-16 w-16 place-items-center rounded-full bg-accent text-on-accent shadow-2xl transition hover:scale-105 hover:bg-accent-dim sm:h-20 sm:w-20"
+          class="pointer-events-auto grid h-16 w-16 place-items-center rounded-full bg-accent text-on-accent shadow-2xl transition press-lift hover:bg-accent-dim sm:h-20 sm:w-20"
           :aria-label="playing ? '暂停' : '播放'"
           @click.stop="onPauseOverlayClick"
           @dblclick.stop="onStageDblClick"

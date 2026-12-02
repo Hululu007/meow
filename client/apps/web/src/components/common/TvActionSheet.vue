@@ -50,7 +50,7 @@ watch(tvMenuIsOpen, async (v) => {
     <div
       ref="panel"
       data-tv-scope
-      class="w-full max-w-md overflow-hidden rounded-xl border border-line bg-elevated shadow-2xl"
+      class="sheet-enter w-full max-w-md overflow-hidden rounded-xl border border-line bg-elevated shadow-2xl"
       role="dialog"
       aria-label="卡片操作"
     >

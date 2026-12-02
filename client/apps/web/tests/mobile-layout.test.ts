@@ -148,7 +148,10 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     expect(tab).not.toContain('to="/library"')
     expect(tab).toContain('@media (max-width: 639px)')
     // 透明玻璃风：薄纱 token 底 + 背景模糊（底色走 token，不用 color-mix）
-    expect(tab).toContain('backdrop-filter: blur(')
+    // 2026-12-02：模糊量收进材质三档 --mat-*，组件只引 token；这里同时锁住
+    // 「组件确实用了 token」与「token 确实带 blur」，避免两边各改一半还绿。
+    expect(tab).toContain('backdrop-filter: var(--mat-regular)')
+    expect(tokens).toContain('--mat-regular: blur(24px) saturate(180%)')
     expect(tab).toContain('background: var(--color-card)')
     // 悬浮胶囊，不贴底（用户明确要求）
     expect(tab).toContain('left: 0.75rem')

@@ -883,7 +883,7 @@ onBeforeUnmount(() => {
         滚动时读起来是"顶栏下面多了一条搜索条"。
     -->
     <form
-      class="mx-auto flex max-w-2xl items-center gap-2 max-sm:sticky max-sm:top-[var(--header-h)] max-sm:z-20 max-sm:-mx-3 max-sm:max-w-none max-sm:border-b max-sm:border-line/60 max-sm:bg-[var(--color-header-veil)] max-sm:px-3 max-sm:py-2 max-sm:backdrop-blur-xl"
+      class="mx-auto flex max-w-2xl items-center gap-2 max-sm:sticky max-sm:top-[var(--header-h)] max-sm:z-20 max-sm:-mx-3 max-sm:max-w-none max-sm:border-b max-sm:border-line/60 max-sm:bg-[var(--color-header-veil)] max-sm:px-3 max-sm:py-2 max-sm:backdrop-blur-xl max-sm:backdrop-saturate-[180%]"
       @submit.prevent="submit"
     >
       <div class="relative flex-1">
@@ -996,7 +996,7 @@ onBeforeUnmount(() => {
           <button
             v-for="h in history.slice(0, 12)"
             :key="h"
-            class="group/chip flex items-center gap-1.5 rounded-full bg-card px-4 py-2.5 text-[15px] text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            class="group/chip flex items-center gap-1.5 rounded-full bg-card px-4 py-1.5 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
             @click="searchByName(h)"
           >
             {{ h }}
@@ -1226,7 +1226,7 @@ onBeforeUnmount(() => {
             @click="openHit(h)"
           >
             <div class="relative aspect-[2/3] overflow-hidden rounded-lg bg-elevated">
-              <PosterImage :src="h.vod_pic" :alt="h.vod_name" :priority="i < 12" img-class="transition duration-300 group-hover:scale-105" />
+              <PosterImage :src="h.vod_pic" :alt="h.vod_name" :priority="i < 12" img-class="zoom-media" />
               <!-- 一卡一源（2026-11-30 用户裁定：不做同名合并，保持每个源一张卡） -->
               <span
                 class="absolute left-1.5 top-1.5 max-w-[calc(100%-0.75rem)] truncate rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-accent backdrop-blur"

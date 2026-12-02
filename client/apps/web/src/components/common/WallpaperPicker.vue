@@ -326,7 +326,7 @@ const previewStyle = computed(() => ({
               <img
                 :src="w.thumb"
                 :alt="w.label"
-                class="h-full w-full object-cover transition group-hover:scale-105"
+                class="h-full w-full object-cover zoom-media"
                 :style="previewStyle"
                 loading="lazy"
               />

@@ -906,16 +906,17 @@ watch(
       ★ 只给 <640：TV 上 tv-nav 把**任何 position:sticky 祖先**当"钉住层"，
         左右键会进不去内容区（见 SearchView 的 tv-unstick 注释）——
         电视必须保持 static。PC 也不吸（桌面高度富裕，吸顶反而多一条横带）。
-      ★ 吸顶时底色用 --color-strip-veil + 背景模糊（并补 180% 饱和），紧贴顶栏
-        下沿成一条连续面板；它和底部标签栏是同一套玻璃，只是蒙层比标签栏再实
-        一点点（用户口径「对齐 tabbar 透明度，略低一点点」）。
+      ★ 吸顶时底色用 --color-header-veil + 背景模糊（并补 180% 饱和），与顶栏
+        **同一层纱、同一档模糊**（2026-12-02 用户截图：0.82 vs 0.76 的差在
+        海报上显出一道分界线，两条带子看起来是分开的）。现在贴上去就是一块面板，
+        顶栏自己的 border-b 在手机上也已摘掉（见 AppHeader）。
         `-my-3` 是给横向滚动条留白的负边距，吸顶后要归零，否则 top 会差 12px。
     -->
     <div
       v-if="classes.length"
       ref="chipsEl"
       :data-fade="chipsFadeAttr"
-      class="cat-chips no-scrollbar -mx-6 mb-3 flex gap-1.5 overflow-x-auto overflow-y-hidden px-6 py-3 -my-3 max-sm:sticky max-sm:top-[var(--header-h)] max-sm:z-20 max-sm:-mx-3 max-sm:my-0 max-sm:mb-2 max-sm:border-b max-sm:border-line/60 max-sm:bg-[var(--color-strip-veil)] max-sm:px-3 max-sm:py-2.5 max-sm:shadow-[0_6px_16px_-12px_rgba(0,0,0,0.55)] max-sm:backdrop-blur-xl max-sm:backdrop-saturate-[180%]"
+      class="cat-chips no-scrollbar -mx-6 mb-3 flex gap-1.5 overflow-x-auto overflow-y-hidden px-6 py-3 -my-3 max-sm:sticky max-sm:top-[var(--header-h)] max-sm:z-20 max-sm:-mx-3 max-sm:my-0 max-sm:mb-2 max-sm:border-b max-sm:border-line/60 max-sm:bg-[var(--color-header-veil)] max-sm:px-3 max-sm:py-2.5 max-sm:backdrop-blur-xl max-sm:backdrop-saturate-[180%]"
       @focusin="onChipFocus"
       @scroll="updateChipsFade"
       @wheel="onChipsWheel"
