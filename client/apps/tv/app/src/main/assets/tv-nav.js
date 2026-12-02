@@ -531,6 +531,19 @@
     return Array.prototype.slice.call(root.querySelectorAll(FOCUSABLE))
       .filter(visible)
       .filter(usable)
+      /*
+       * `data-tv-skip`：从遥控器导航里排除（触摸/鼠标仍可点）。
+       *
+       * 踩过（2026-12-02 搜索页）：右下角 fixed 的「AI 助手」悬浮按钮不属于
+       * 任何 data-tv-col。右栏滚到底按 ↓ 时，列内没候选 → 走"列外"兜底 →
+       * 命中这个悬浮按钮；再从它按 ↓ 就没有列上下文了 → 全量几何直接落到
+       * 左侧分类的最后一项（用户报「右侧结果区下键跳到左侧分类」）。
+       *
+       * 悬浮按钮是全局快捷入口（顶栏「AI」也能进），不该成为列表遍历的
+       * 一环。要从它身上按方向键时，currentFocus() 不在 items 里 → find()
+       * 走 nearestToLast 就近恢复，不会卡死。
+       */
+      .filter(function (el) { return !el.hasAttribute('data-tv-skip') })
   }
 
   /**
@@ -580,6 +593,11 @@
     if (!el) return
     el.classList.add('meow-tv-focus')
     lastFocused = el
+    /*
+     * 记几何位置，供元素被换掉后的"就近恢复"用（见 nearestToLast）。
+     * 放在 scrollIntoViewWithin 之前：先记用户看到的落点，滚动是它的副作用。
+     */
+    try { lastFocusRect = el.getBoundingClientRect() } catch (e) { lastFocusRect = null }
     scrollIntoViewWithin(el)
     current = all.indexOf(el)
     /*
@@ -844,6 +862,39 @@
     return host ? (host.getAttribute('data-tv-col') || '1') : ''
   }
 
+  /**
+   * 上一次焦点元素的几何位置（视口坐标）。
+   *
+   * <p>为什么需要：控件被 v-if 换掉（点「测试」后按钮变 loading、下拉选项
+   * 收起、某个开关整块重渲染）时，`lastFocused` 已脱离文档 → `currentFocus()`
+   * 返回 null → find() 退回"页面第一个/最后一个"，用户看到焦点突然飞到
+   * 最底部（向上/向左）或最顶部，滚动也跟着跳。铁律是**回到原位置附近**，
+   * 而不是页面边界。
+   *
+   * <p>只记位置不记元素：元素消失后引用不可用，坐标不会失效。
+   */
+  var lastFocusRect = null
+
+  /** 没有可用起点时，选"离上次焦点几何最近"的元素。 */
+  function nearestToLast(all) {
+    if (!lastFocusRect || !all.length) return null
+    var cx = lastFocusRect.left + lastFocusRect.width / 2
+    var cy = lastFocusRect.top + lastFocusRect.height / 2
+    var best = null
+    var bestD = Infinity
+    for (var i = 0; i < all.length; i++) {
+      var r = all[i].getBoundingClientRect()
+      var dx = (r.left + r.width / 2) - cx
+      var dy = (r.top + r.height / 2) - cy
+      var d = dx * dx + dy * dy
+      if (d < bestD) {
+        bestD = d
+        best = all[i]
+      }
+    }
+    return best
+  }
+
   /** 在给定方向上找"最近且在正确一侧"的元素 */
   function find(dir, includePinned, colMode) {
     // 一次按键内复用滚动区判断；第二次 find(dir, true) 会重新算，避免沿用旧布局。
@@ -868,7 +919,18 @@
       if (ae && ae !== document.body && all.indexOf(ae) >= 0) from = ae
     }
     if (!from) {
-      // 没有可用起点：上/左从末尾开始，下/右从开头开始，符合电视直觉
+      /*
+       * 没有可用起点。
+       *
+       * 常见来源：刚按过的按钮被 v-if 换成了 loading/收起态（下拉收起、
+       * 「测试连接」变「测试中…」），lastFocused 已脱离文档。
+       * 以前直接取页面两端（上/左=最后一个、下/右=第一个），用户看到
+       * 焦点和滚动一起飞到页面最底部/最顶部。有上次几何位置时就近恢复，
+       * 语义是"保持原位置"；真没有（首次进页面）才走两端兜底。
+       */
+      var near = nearestToLast(all)
+      if (near) return near
+      // 上/左从末尾开始，下/右从开头开始，符合电视直觉
       return dir === 'up' || dir === 'left' ? all[all.length - 1] : all[0]
     }
     /*
@@ -1549,7 +1611,8 @@
       el = ae && ae !== document.body && all.indexOf(ae) >= 0 ? ae : null
     }
     if (!el) {
-      el = all[0]
+      // 同 find()：优先回到上次焦点附近，别因为按钮被换掉就跳到页面第一个
+      el = nearestToLast(all) || all[0]
       if (!el) return false
       highlight(el)
       return true
@@ -2025,6 +2088,24 @@
        */
       var okMarked = currentFocus()
       /*
+       * ★ 焦点元素被卸载（v-if 换掉）→ 立即就近补回原位置。
+       *
+       * 不能只靠下面那个 `current` 索引分支：索引是上一次 items() 的位置，
+       * 元素被删后它可能恰好又指到一个**可见的**别的元素，于是条件不成立，
+       * 焦点框就真的没了（实测：删掉当前按钮后 400ms，屏上没有任何框）。
+       * 用户口径「保持到原位置」——这里按上次焦点的几何坐标找回最近的控件。
+       *
+       * 只在「没有任何焦点标记 且 上次焦点已脱离文档」时触发：
+       * 滚出视口的元素仍在文档里，走下面的原逻辑，不抢用户的位置。
+       */
+      if (!okMarked && lastFocused && !document.contains(lastFocused)) {
+        var near0 = nearestToLast(all)
+        if (near0 && visible(near0) && inViewport(near0)) {
+          highlight(near0)
+          return
+        }
+      }
+      /*
        * 焦点框「仍然有效」的判据要含视口：元素滚出屏幕后那道框会飘着
        * 或彻底看不见，但按方向键仍从屏幕外坐标算几何 —— 用户看到的是
        * "有个不该存在的框" + "方向键乱跳"。这里清掉它，让下一次按键
@@ -2032,8 +2113,19 @@
        */
       if (!(okMarked && visible(okMarked) && inViewport(okMarked))
           && (current >= all.length || (current >= 0 && !visible(all[current])))) {
+        /*
+         * 区分「滚出视口」和「被卸载」：前者等用户按键再重新落位，
+         * 后者（确认点击后按钮被 loading/收起态替换、下拉选项收起）要
+         * **立即就近补回原位置**——否则焦点框消失，下一次按键按两端兜底
+         * 落到页面最底部（2026-12-02 用户报「总会滚动到底部聚焦」）。
+         */
+        var replaced = !!(lastFocused && !document.contains(lastFocused))
         current = -1
         highlight(null)
+        if (replaced) {
+          var near = nearestToLast(all)
+          if (near && visible(near) && inViewport(near)) highlight(near)
+        }
       }
       /*
        * ★ 弹层开着而焦点框不在里面 → 搬进去。

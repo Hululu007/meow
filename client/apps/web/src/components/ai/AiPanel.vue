@@ -1086,8 +1086,15 @@ onBeforeUnmount(() => {
   -->
   <template v-if="props.inline || visible">
     <!-- 悬浮按钮：收起态只有图标，不占版面。独立页里没有收起态，不出按钮 -->
+    <!--
+      data-tv-skip：遥控器导航不收录这个 fixed 悬浮按钮（触摸/鼠标照常点）。
+      它是全局快捷入口（顶栏「AI」也能进），留在方向键遍历里会让两栏布局
+      滚到底时的"列外兜底"命中它，再从它按 ↓ 就跨到另一栏（见 tv-nav 的
+      items() 注释）。
+    -->
     <button
       v-if="!props.inline && !open"
+      data-tv-skip
       class="ai-fab fixed bottom-6 right-6 z-[60] grid place-items-center rounded-full bg-accent text-on-accent shadow-xl transition press-lift"
       :title="'AI 助手（Ctrl+K）'"
       aria-label="打开 AI 助手"
