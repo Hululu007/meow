@@ -1,5 +1,5 @@
-# Issue 入口分流：空白 issue 关掉，按模板进对应通道
-blank_issues_enabled: false
+# Issue 入口分流：保留模板引导，但允许空白 issue 兜底（不拦人）
+blank_issues_enabled: true
 
 contact_links:
   - name: 先查常见问题（装不上 / 白屏 / 站点全红）

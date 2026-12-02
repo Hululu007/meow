@@ -28,8 +28,6 @@ body:
         - 详情正常，但取不到播放地址
         - 能播但黑屏 / 没声音
         - 其它
-    validations:
-      required: true
 
   - type: dropdown
     id: client
@@ -43,18 +41,14 @@ body:
         - iOS / iPadOS
         - Web（Docker）
         - 飞牛 fnOS
-    validations:
-      required: true
 
   - type: textarea
     id: compare
     attributes:
       label: 其它客户端对比
-      description: 同一份配置在 TVBox / Fongmi / 影视仓里能不能用？只有这个站不行，还是这类站都不行？
+      description: 同一份配置在 TVBox / Fongmi / 影视仓里能不能用？只有这个站不行，还是这类站都不行？不确定可以留空
       placeholder: 同一配置在 Fongmi 里能搜到；猫窝 PC 搜索为空
       render: text
-    validations:
-      required: true
 
   - type: textarea
     id: logs
@@ -66,11 +60,8 @@ body:
   - type: checkboxes
     id: confirm
     attributes:
-      label: 提交前确认（全部勾选才能提交）
+      label: 提交前自查（可选，不强制勾选）
       options:
         - label: 我已确认同一配置在其它客户端（TVBox / Fongmi / 影视仓）也失效，或已在「其它客户端对比」说明差异
-          required: true
         - label: 我已搜索现有 issue，确认不是重复问题
-          required: true
         - label: 内容已脱敏，不含源包 / ext / token / 真实域名
-          required: true

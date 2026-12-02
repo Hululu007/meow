@@ -26,23 +26,19 @@ body:
         - iOS / iPadOS（IPA 侧载 / Safari）
         - Web（Docker 部署）
         - 飞牛 fnOS
-    validations:
-      required: true
 
   - type: input
     id: version
     attributes:
       label: 版本
-      description: 设置页底部或安装包名里的版本；插件问题写插件版本（应用与插件版本不必一致）
+      description: 设置页底部或安装包名里的版本；插件问题写插件版本。不知道可以留空
       placeholder: "1.2.21"
-    validations:
-      required: true
 
   - type: textarea
     id: steps
     attributes:
       label: 复现步骤
-      description: 从哪个页面开始、点了什么、稳定复现还是偶发
+      description: 从哪个页面开始、点了什么、稳定复现还是偶发。不会写也别卡住，把现象说清楚就行
       placeholder: |
         1. 打开「片库」
         2. 点「添加片库」，选 SMB
@@ -60,8 +56,6 @@ body:
         - 必现（每次都出现）
         - 偶发（时好时坏）
         - 只出现过一次
-    validations:
-      required: true
 
   - type: textarea
     id: expected
@@ -70,13 +64,11 @@ body:
       placeholder: |
         预期：测试连接通过
         实际：弹「连接失败」，后端日志见下
-    validations:
-      required: true
 
   - type: textarea
     id: health
     attributes:
-      label: /api/health 返回（后端相关问题必填）
+      label: /api/health 返回（后端相关问题方便的话贴上，拿不到可跳过）
       description: Web 用 `curl -s http://<IP>:30011/api/health`；PC 的端口可能顺延，见诊断手册
       render: json
 
@@ -90,15 +82,10 @@ body:
   - type: checkboxes
     id: confirm
     attributes:
-      label: 提交前确认（全部勾选才能提交）
+      label: 提交前自查（可选，不强制勾选）
       options:
         - label: 我已按「常见问题」的症状索引查过，没找到答案
-          required: true
         - label: 我已搜索现有 issue，确认不是重复问题
-          required: true
         - label: 我用的是最新版本，且问题在最新版仍存在
-          required: true
         - label: 这不是纯网络 / 源站问题（同一站点在其它客户端也失效请改用「源与站点」模板）
-          required: true
         - label: 内容已脱敏，不含源包 / 站点配置 / token / 真实域名
-          required: true
