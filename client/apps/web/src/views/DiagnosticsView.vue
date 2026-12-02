@@ -319,8 +319,13 @@ onMounted(() => {
     </p>
 
     <!-- 链路 -->
+    <!--
+      ★ data-tv-col：lg 下是「左列表 + 右详情」两栏，左列表还是独立滚动容器。
+      TV 上下键按"同一滚动区"隔离后，列表走到头会走跨区兜底落进右栏详情
+      （设置页同款问题）；左右键才是换栏。宽屏电视 1138px ≥ lg，这里会命中。
+    -->
     <div v-if="tab === 'trace'" class="grid gap-3 lg:grid-cols-[22rem_1fr]">
-      <div class="max-h-[70vh] overflow-auto rounded-lg border border-line bg-card">
+      <div data-tv-col="diag-list" class="max-h-[70vh] overflow-auto rounded-lg border border-line bg-card">
         <p v-if="loading" class="px-3 py-4 text-[11px] text-ink-3">读取中…</p>
         <p v-else-if="!traces.length" class="px-3 py-4 text-[11px] text-ink-3">
           还没有链路。去播放一集（或复现一次问题），这里会出现完整过程。
@@ -347,7 +352,7 @@ onMounted(() => {
         </button>
       </div>
 
-      <div class="min-w-0 rounded-lg border border-line bg-card p-3">
+      <div data-tv-col="diag-detail" class="min-w-0 rounded-lg border border-line bg-card p-3">
         <p v-if="!active" class="text-[11px] text-ink-3">左侧选一条链路。</p>
         <template v-else>
           <div class="mb-2 flex flex-wrap items-center gap-2 text-[11px]">

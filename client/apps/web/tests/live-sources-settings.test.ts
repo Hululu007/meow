@@ -120,11 +120,16 @@ describe('设置页直播源：编辑 / 测试 / 恢复内置', () => {
     )
   })
 
-  it('展开的国家网格能被遥控器走进（同一 data-tv-col）', () => {
-    // tv-nav 上下键只在同一纵向滚动区里找；网格在自己的 overflow 容器里，
-    // 不标同一列就从「更多国家」按↓直接跳过整块网格（2026-11-11 实机）
-    const n = (S.match(/data-tv-col="live-country"/g) || []).length
-    expect(n, '快捷行与展开区都要标同一列').toBe(2)
+  it('直播国家网格能被遥控器走进（由右栏整列覆盖）', () => {
+    /*
+     * 2026-12-02 改：不再给这两块标嵌套的 live-country 列。
+     * 嵌套列虽然能把焦点带进网格，但列内走到头之后只剩"列外"兜底
+     * （只认识顶栏/搜索框），回不到下面的「播放」分区 —— 进得去出不来。
+     * 现在右栏整体是一列（settings-content），列内几何天然跨滚动区：
+     * 网格逐行可达，出网格还能继续往下。
+     */
+    expect(S, '右栏没有整列标记').toContain('data-tv-col="settings-content"')
+    expect(S, '不该再有嵌套的 live-country 列').not.toContain('data-tv-col="live-country"')
   })
 
   it('网格格子不设 disabled（否则二维选焦斜跳，↓ 离开同一列）', () => {

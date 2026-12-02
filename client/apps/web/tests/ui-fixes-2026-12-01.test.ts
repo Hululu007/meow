@@ -49,15 +49,19 @@ describe('直播页：返回位置/动作对齐点播 + TV 横屏不渲染底栏
   })
 })
 
-describe('设置页搜索：TV 上渲染成按钮（对齐顶栏），OK 弹原生输入', () => {
-  it('TV 分支是 button + nativeInputText，Web 仍是真 input', () => {
-    expect(settings).toContain('function openSetSearch()')
-    expect(settings).toContain("nativeInputText('搜索设置项'")
-    expect(settings).toContain('v-if="isTvShell()"')
-    expect(settings).toContain('@click="openSetSearch"')
-    // 非 TV 保留原来的就地输入
-    expect(settings).toContain('v-else')
+describe('设置页搜索：TV 与 Web 同为就地输入（2026-12-02 改）', () => {
+  it('不再有 TV 专用按钮分支；真 input + tvInlineInput + 回车失焦', () => {
+    /*
+     * 2026-12-01 曾把 TV 渲染成按钮 + 原生弹框（当时两栏没有列隔离，
+     * 真 input 在几何选焦里走不到）。2026-12-02 两栏标了 data-tv-col 后
+     * 方向键能到这一行，而框在页面顶部不会被输入法遮 —— 按全站输入框判据
+     * 改成就地输入，省掉多一次「确定」并保留页内实时候选。
+     */
+    expect(settings).not.toContain('function openSetSearch()')
+    expect(settings).not.toContain('@click="openSetSearch"')
     expect(settings).toContain('@click="tvInlineInput"')
+    expect(settings).toContain('@keyup.enter="onSetSearchEnter"')
+    expect(settings).toContain('data-tv-input-owner')
   })
 })
 

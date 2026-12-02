@@ -146,10 +146,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
                 {{ shortUrl(e.url) }}
               </span>
               <span
-                v-if="e.url === current"
+                v-if="e.active"
                 class="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] text-accent"
               >
-                当前
+                使用中
+              </span>
+              <span
+                v-else-if="e.url === current"
+                class="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] text-accent"
+              >
+                已填
               </span>
             </span>
             <span class="flex flex-wrap items-center gap-x-2 text-[11px] text-ink-3">

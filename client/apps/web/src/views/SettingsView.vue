@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router'
 import TilePanel from '@/components/common/TilePanel.vue'
 import TileSelect from '@/components/common/TileSelect.vue'
 import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
-import AboutDialog from '@/components/common/AboutDialog.vue'
 import { useCardCols } from '@/composables/useCardCols'
 import WallpaperPicker from '@/components/common/WallpaperPicker.vue'
 import { THEME_MODES, THEME_STYLES, resolveMode } from '@/stores/theme'
@@ -80,6 +79,7 @@ import {
   getLastConfigImport,
   importConfig,
   probeConfigDepot,
+  removeConfigSite,
   removeLiveSource,
   resetBuiltinLives,
   restoreConfigBackup,
@@ -189,7 +189,7 @@ import {
   type SyncStatus,
 } from '@/stores/sync'
 import { clearSearchHistory, listSearchHistory } from '@/stores/searchHistory'
-import { iosNotify, nativeInputText, tvInlineInput } from '@/api/nativeBridge'
+import { iosNotify, tvInlineInput } from '@/api/nativeBridge'
 import { qrSvg } from '@/utils/qr'
 import FpkUpgradePanel from '@/components/common/FpkUpgradePanel.vue'
 import UpdateCenter from '@/components/common/UpdateCenter.vue'
@@ -1612,7 +1612,7 @@ function clearLocalCache() {
   }
 }
 
-/** 「维护」区只保留重置/诊断/关于，不再混入连接与存储动作 */
+/** 「维护」区只保留重置/诊断，不再混入连接与存储动作；关于已单独成区 */
 const maintTiles = computed<TileAction[]>(() => [
   {
     key: 'resetprefs',
@@ -1628,19 +1628,14 @@ const maintTiles = computed<TileAction[]>(() => [
     value: '诊断',
     onClick: () => void router.push({ name: 'logs' }),
   },
-  {
-    key: 'about',
-    label: '关于',
-    hint: '版本历史与项目主页',
-    value: `v${appVersion.value}`,
-    // 2026-11-18 用户口径：点「关于」先弹框（版本历史可滚 + GitHub 图标跳转），
-    // 不再直接开浏览器 —— TV 上原来只能"复制链接"，等于没入口。
-    onClick: () => (showAbout.value = true),
-  },
 ])
 
+const PROJECT_URL = 'https://github.com/upchr/meow'
+const GUIDE_URL = 'https://upchr.github.io/meow/guide'
+const CHANGELOG_URL = 'https://upchr.github.io/meow/reference/changelog.html'
+
 /**
- * 打开项目主页。
+ * 打开站外链接（项目主页 / 教程 / 更新日志）。
  *
  * ★ TV 上**不能**用 `window.open`：TV 的 WebView 没开多窗口支持，
  *   `window.open(url, '_blank')` 会被 Chromium 直接丢弃，连 JS 都不报错 ——
@@ -1649,21 +1644,42 @@ const maintTiles = computed<TileAction[]>(() => [
  * ★ TV 上也不该弹外部浏览器：多数电视没有浏览器；有的话会把用户弹到
  *   应用外，而遥控器没有任务切换入口，等于回不来。
  *
+ * ★ 桌面端（Tauri/WebView2）同样不支持 `_blank`，必须走壳命令
+ *   `desktop_open_url` 交给系统默认浏览器（issue #22 实测）。
+ *
  * 所以按平台分流：
- *   · TV    → 复制链接 + 在按钮上提示（想让别人看就用手机）
- *   · PC/Web → 正常新标签打开
+ *   · TV      → 复制链接 + 在按钮上提示（想让别人看就用手机）
+ *   · 桌面端  → 壳命令开系统浏览器；失败兜底复制
+ *   · Web     → 正常新标签打开
  */
-function openProjectPage() {
-  const url = 'https://github.com/upchr/meow'
+async function openExternal(url: string, what: string) {
   if (tvMode) {
     void copyText(url).then((ok) => {
-      backupMsg.value = ok
-        ? `已复制项目地址，可在手机上打开：${url}`
-        : `项目地址：${url}`
+      backupMsg.value = ok ? `已复制${what}，可在手机上打开：${url}` : `${what}：${url}`
     })
     return
   }
+  if (desktop) {
+    try {
+      await tauriInvoke('desktop_open_url', { url })
+      return
+    } catch {
+      const ok = await copyText(url)
+      backupMsg.value = ok ? `已复制${what}：${url}` : `${what}：${url}`
+      return
+    }
+  }
   window.open(url, '_blank', 'noopener')
+}
+
+function openProjectPage() {
+  void openExternal(PROJECT_URL, '项目地址')
+}
+function openGuide() {
+  void openExternal(GUIDE_URL, '教程地址')
+}
+function openChangelog() {
+  void openExternal(CHANGELOG_URL, '更新日志地址')
 }
 
 /** 复制文本；剪贴板不可用（非 https / 老内核）时返回 false，由调用方兜底显示。 */
@@ -1727,8 +1743,6 @@ async function clearSearchCacheNow() {
 }
 
 const showSites = ref(false)
-/** 「关于」弹框：版本历史 + 项目主页（版本历史是运行时拉的，见 api/changelog.ts） */
-const showAbout = ref(false)
 const extCount = computed(() => store.sites.filter((s) => s.ext).length)
 /**
  * 统计"当前会被聚合跳过"的源。
@@ -1818,20 +1832,6 @@ function closeSites() {
 }
 
 /**
- * 关闭「关于」弹框（点遮罩 / 返回按钮 / Escape 都走这里）。
- *
- * 焦点交还：tv-nav 的 `__meowTvScopeClosed()` 能记住遥控器打开时的触发元素；
- * 鼠标点开时没有 enterOpener，交还到左导航也算合理（弹框是临时查看）。
- */
-function closeAbout() {
-  showAbout.value = false
-  const w = window as unknown as {
-    __meowTvScopeClosed?: (fallbackSelector?: string) => boolean
-  }
-  if (typeof w.__meowTvScopeClosed === 'function') w.__meowTvScopeClosed()
-}
-
-/**
  * Escape 关弹层：App.vue 的 onTvBack 就是靠派发 Escape 让组件自己关的。
  *
  * ★ 连接弹层也必须在这里处理。
@@ -1844,10 +1844,6 @@ function onSitesKey(e: KeyboardEvent) {
   // 扫码弹层（2026-11-04 补）：没有 Escape 接收端时 BACK 被 App 吞掉、弹层不关
   if (scanDialog.open) {
     scanDialog.open = false
-    return
-  }
-  if (showAbout.value) {
-    closeAbout()
     return
   }
   if (showSites.value) {
@@ -2045,6 +2041,8 @@ async function probeSelected() {
 
 /** 正在切换停用状态的站点 key */
 const healthBusy = ref('')
+/** 正在从配置里移除的站点 key（与停用分开，避免按钮互相串状态） */
+const removeSiteBusy = ref('')
 const healthMsg = ref('')
 /** 消息语义：true=成功（绿），false=失败/需注意（黄） */
 const healthMsgOk = ref(true)
@@ -2178,6 +2176,36 @@ async function toggleSiteDisabled(s: Site) {
     healthMsg.value = `操作失败：${e?.message || String(e)}`
   } finally {
     healthBusy.value = ''
+  }
+}
+
+/**
+ * 从当前配置里移除一个站点（issue #22）。
+ *
+ * 内置站不在 config.sites.json 里，后端会回 404；这里把错误原文显示出来，
+ * 不假装成功。移除前后端会先备份，可用「恢复上一次配置」撤回。
+ */
+async function removeSite(s: Site) {
+  const name = s.name || s.key
+  if (
+    !(await confirmDialog(
+      `从当前配置移除「${name}」？\n\n会先备份当前配置，可用「恢复上一次配置」撤回；内置站（如豆瓣）不能删。`,
+      { danger: true },
+    ))
+  )
+    return
+  removeSiteBusy.value = s.key
+  healthMsg.value = ''
+  try {
+    const r = await removeConfigSite(s.key)
+    healthMsgOk.value = true
+    healthMsg.value = `已移除「${name}」${r.removed && r.removed > 1 ? `（${r.removed} 条配置）` : ''}`
+    await Promise.all([store.refreshSites(), loadHealthDetail(), refreshPendingSites()])
+  } catch (e: any) {
+    healthMsgOk.value = false
+    healthMsg.value = `移除失败：${e?.message || String(e)}`
+  } finally {
+    removeSiteBusy.value = ''
   }
 }
 
@@ -2420,10 +2448,11 @@ const cfgJars = ref<NonNullable<ConfigImportResult['jars']>>([])
 /**
  * 导入分两步：先预览（后端 dryRun，只算不写），看清会加什么/丢什么，再确认。
  *
- * 默认**追加**：替换会整表换掉，用户点错一个仓自己加的站就全没了，
- * 而回滚只有一层 .bak。破坏性动作必须主动选。
+ * 默认**切换（替换）**：与 CatVod / Fongmi / 影视仓 一致——导入一份配置就是
+ * 换到这个源。旧配置自动备份一层，可从「恢复」撤回。
+ * 「并入（追加）」是高级用法：保留当前站点与顶层 jar，只把新站点并进来。
  */
-const importMode = ref<ImportMode>('merge')
+const importMode = ref<ImportMode>('replace')
 /** 追加模式下同 key 冲突：留现有的（保守）/ 用导入的 / 两个都要 */
 const importConflict = ref<ImportConflict>('keep')
 /**
@@ -2434,6 +2463,11 @@ const importConflict = ref<ImportConflict>('keep')
  * dex 包，不覆盖就永远 ClassNotFoundException（实测）。
  */
 const cfgReplaceSpider = ref(false)
+/**
+ * replace 模式：连 parses / rules / hosts / doh / headers / ads / proxy / flags
+ * 一起换成这份配置里的。默认关（保护手改）；lives 永远不会被它冲掉。
+ */
+const cfgReplaceTables = ref(false)
 /** 给 TileSelect 用（设置页禁止原生 select，深色主题下它会弹白底系统菜单） */
 const conflictOptions = [
   { value: 'keep', label: '保留现有的', hint: '导入的同名站被忽略' },
@@ -2448,6 +2482,13 @@ const cfgPreview = ref<{
   existing: number
   /** 内置基线条数（替换删不掉的那批） */
   builtin: number
+  /** 这份配置里 py / js 站点数（提示 pyrt / drpy 运行时） */
+  pySites: number
+  jsSites: number
+  /** 配置自带的顶层 spider 与本地是否相同（空串 = 没有） */
+  importedSpider: string
+  localSpider: string
+  spiderSame: boolean
   skipped: ConfigSkippedSite[]
   /** 读取时的策略那份（老后端可能只有它） */
   diff: ConfigImportDiff
@@ -2460,6 +2501,21 @@ const cfgPreview = ref<{
   readMode: ImportMode
   readConflict: ImportConflict
 } | null>(null)
+
+/**
+ * 「并入」是否被顶层 jar 冲突挡住。
+ *
+ * 两边都有顶层 spider 且不同时，并入只会保留本地 jar，新配置里依赖自己 jar
+ * 的站会加载失败。勾了「覆盖顶层 spider」就不再挡（此时本来就要换 jar）。
+ */
+const mergeBlocked = computed(() => {
+  const p = cfgPreview.value
+  if (!p) return false
+  return !!p.importedSpider && !!p.localSpider && !p.spiderSame && !cfgReplaceSpider.value
+})
+watch(mergeBlocked, (blocked) => {
+  if (blocked && importMode.value === 'merge') importMode.value = 'replace'
+})
 
 const EMPTY_IMPORT_DIFF: ConfigImportDiff = {
   toAdd: [],
@@ -2506,9 +2562,9 @@ const cfgPlanStale = computed(() => {
  * 得自己记住刚才选的是什么——写进按钮就不用了。
  */
 const cfgApplyLabel = computed(() => {
-  if (importMode.value === 'replace') return '替换整表'
+  if (importMode.value === 'replace') return '切换到此配置'
   const c = conflictOptions.find((o) => o.value === importConflict.value)
-  return `追加 · ${c?.label ?? '保留现有的'}`
+  return `并入 · ${c?.label ?? '保留现有的'}`
 })
 
 // ---------------------------------------------------------------- 直播源
@@ -2629,6 +2685,8 @@ async function openImportHistory() {
  */
 async function pickImportHistory(url: string) {
   historyOpen.value = false
+  // 历史 = 切回之前用过的整份配置；并入会把两份揉在一起，不是「回滚到那条」
+  importMode.value = 'replace'
   cfgUrl.value = url
   onCfgUrlInput()
   await doPreviewImport()
@@ -2685,6 +2743,8 @@ async function probeDepot() {
 async function importDepotEntry(e: DepotEntry) {
   // 缓存里"直接导入索引"生成的条目没有探测数据（ok=undefined），一样允许切
   if (e.ok === false) return
+  // 切仓 = 换整份配置，必须走 replace；并入会把旧仓站点留下，看起来像没切
+  importMode.value = 'replace'
   cfgUrl.value = e.url
   await doPreviewImport()
 }
@@ -2907,6 +2967,11 @@ async function doPreviewImport() {
       sites: r.sites || 0,
       existing: r.existingSites ?? r.totalSites ?? 0,
       builtin: r.builtinSites || 0,
+      pySites: r.pySites || 0,
+      jsSites: r.jsSites || 0,
+      importedSpider: r.importedSpider || '',
+      localSpider: r.localSpider || '',
+      spiderSame: !!r.spiderSame,
       skipped: r.skipped || [],
       diff: r.diff || {
         toAdd: [],
@@ -3002,6 +3067,7 @@ async function doImportConfig() {
       mode: importMode.value,
       onConflict: importConflict.value,
       replaceSpider: cfgReplaceSpider.value,
+      replaceTables: importMode.value === 'replace' && cfgReplaceTables.value,
       background: true,
     })
     if (!started.ok) {
@@ -5238,6 +5304,7 @@ function onWordsChanged() {
 //   ⑦ WebDAV  —— 多端同步
 //   ⑧ AI      —— AI 配置
 //   ⑨ 维护    —— 备份 / 日志 / 重置 / 远程调试
+//   ⑩ 关于    —— 版本 / 版本历史 / 项目主页（不是维护动作，2026-12-02 单独成区）
 const NAV_ITEMS = [
   { id: 'conn', label: '连接' },
   { id: 'plugin', label: '本机插件', desktopOnly: true },
@@ -5256,6 +5323,7 @@ const NAV_ITEMS = [
   { id: 'net', label: '网络与加速' },
   { id: 'update', label: '更新' },
   { id: 'maint', label: '维护' },
+  { id: 'about', label: '关于' },
 ] as const
 
 const navItems = computed(() =>
@@ -5486,6 +5554,23 @@ function onTvFocus() {
     return
   }
   if (el.closest('.app-header')) return
+  /*
+   * ★ 焦点落在右栏哪个分区，左键就回哪个分区（2026-12-02 用户要求）。
+   *
+   * 只靠"进入导航项时记 lastNavSec"会停在来时的项上：用户在右栏一路滚到
+   * 「播放」、焦点也过去了，lastNavSec 还指着他上次点过的「搜索与源」，
+   * 左键就跳错分类。按焦点所属 section 实时同步，左键出口才是"对应自己分类"。
+   *
+   * activeSec 一起同步：它是左栏的高亮条（aria-current）。滚动 spy 在
+   * "焦点滚动忽略窗口"里不更新，焦点走了十几个分区、高亮还停在 01，
+   * 用户看到"焦点在播放分区、左栏却亮着连接" —— 视觉和落点对不上。
+   */
+  const secEl = el.closest<HTMLElement>('section[data-sec]')
+  const sec = secEl?.dataset.sec
+  if (sec) {
+    lastNavSec.value = sec
+    activeSec.value = sec
+  }
   focusScrollIgnoreUntil = Date.now() + 260
   /*
    * 记下"开始忽略时的位置"，供 onScrollSpy 判定该不该继续忽略。
@@ -5589,18 +5674,19 @@ function buildSetIndex() {
  */
 const setHits = ref<SetHit[]>([])
 /**
- * TV 壳的设置搜索入口（2026-12-01 用户报「设置页搜索框 TV 无法聚焦」）。
+ * TV 就地输入的回车处理：只失焦，不做"提交"。
  *
- * <p>根因：搜索框是跨两栏的 grid 首行，右侧内容区和左导航都在它下面——
- * 从任何一侧按方向键，几何上都先命中更近的分区项，**永远走不到这个框**。
- * 顶栏搜索在 TV 上从来不是真 input，而是一个能聚焦的按钮（点了进搜索页）。
- * 这里对齐同一套：TV 上渲染成按钮，OK 弹原生输入框，输完写回 setQuery。
+ * <p>设置搜索是即时筛选（watch(setQuery) 实时出候选），没有提交动作；
+ * 而 TV 上 input 聚焦 = 输入态（壳把方向键交给 WebView 走光标），不失焦
+ * 就永远按不进候选列表。失焦后方向键恢复导航，↓ 直接进候选。
+ *
+ * <p>为什么不再用原生弹框（2026-12-02 用户点单）：这个框在页面顶部
+ * （y≈96），输入法从底部推起根本遮不住它；弹框白多一次「确定」，
+ * 还看不到页内实时候选。判据与全站输入框一致：上半屏就地、下半屏二弹。
  */
-function openSetSearch() {
-  const v = nativeInputText('搜索设置项', setQuery.value, false)
-  if (v === null) return // 取消 / 旧壳没有原生输入
-  setQuery.value = v.trim()
-  buildSetIndex()
+function onSetSearchEnter() {
+  const el = document.activeElement as HTMLElement | null
+  if (el && typeof el.blur === 'function') el.blur()
 }
 
 watch(setQuery, (q) => {
@@ -5621,6 +5707,20 @@ async function gotoSet(h: SetHit) {
   await scrollToSec(h.secId)
   await nextTick()
   h.el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  /*
+   * TV：把焦点落到目标项（2026-12-02 真机）。
+   * 只滚不聚焦时 `setQuery=''` 让候选消失、原来框在候选上 → 焦点整个丢了
+   * （实测 state.focus=null），下一次按键只能靠 lastFocusRect 猜位置。
+   * 「点候选」的语义就是"带我去这一项"，焦点必须跟过去。
+   */
+  if (isTvShell()) {
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    const focusable = 'button,input,textarea,select,a[href],[tabindex]'
+    const target = h.el.matches(focusable)
+      ? h.el
+      : (h.el.querySelector<HTMLElement>(focusable) || h.el)
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(target, true)
+  }
   // 用 Tailwind 类闪一下（本文件没有 <style> 块，不为这一处专门加全局样式）
   h.el.classList.add('ring-2', 'ring-accent', 'rounded-lg')
   window.setTimeout(() => h.el.classList.remove('ring-2', 'ring-accent', 'rounded-lg'), 1800)
@@ -5884,6 +5984,18 @@ function focusSettingsNavFirst(): boolean {
   const w = window as unknown as { __meowTvFocus?: (t: Element) => boolean }
   if (typeof w.__meowTvFocus !== 'function') return false
 
+  /*
+   * ★ 优先"焦点刚才所在分区"（lastNavSec），其次才是滚动高亮。
+   *
+   * 踩过（2026-12-02 真机）：从「14 维护」右键进右栏、一路按到最底，
+   * 返回键却落到「01 连接」。原因是 aria-current 由滚动 spy 维护，而连续
+   * 按方向键时 spy 被焦点滚动忽略窗口压着不更新 —— 高亮还停在旧分区。
+   * lastNavSec 随焦点所在 section 实时同步（见 onTvFocus），才是"对应自己
+   * 分类"的可靠来源。找不到对应导航项（分区没有导航入口）再退回高亮。
+   */
+  const byLast = nav.querySelector(`[data-tv-sec="${lastNavSec.value}"]`)
+  if (byLast && w.__meowTvFocus(byLast)) return true
+
   const cur = nav.querySelector('button.group[aria-current="true"]') as HTMLElement | null
   if (cur && w.__meowTvFocus(cur)) return true
 
@@ -6075,21 +6187,16 @@ onBeforeUnmount(() => {
             <path d="m20 20-3.5-3.5" />
           </svg>
           <!--
-            TV 壳渲染成按钮（对齐顶栏搜索的交互）：OK 弹原生输入框。
-            真 <input> 在几何选焦里永远走不到（见 openSetSearch 注释）。
+            TV 也渲染真 input（2026-12-02 用户点单）。
+            这个框在页面顶部（y≈96），输入法从底部推起遮不到它，按全站判据
+            应该就地输入；之前 TV 上渲染成按钮 + 原生弹框，多一步「确定」，
+            还看不到页内实时候选。
+            方向键可达性已实测：两栏标 data-tv-col 后，从「置顶」按 ↑ 就能
+            落到这一行（loose 兜底）。
+            data-tv-input-owner：tv-nav 只 click 不抢；click 走 tvInlineInput
+            （就地聚焦 + 原生补一次 showIme）。
           -->
-          <button
-            v-if="isTvShell()"
-            type="button"
-            class="w-full truncate bg-transparent text-left text-sm outline-none"
-            :class="setQuery ? 'text-ink' : 'text-ink-3'"
-            aria-label="搜索设置项"
-            @click="openSetSearch"
-          >
-            {{ setQuery || '搜索设置项（如 缓存 / 主题 / 弹幕）' }}
-          </button>
           <input
-            v-else
             v-model="setQuery"
             data-tv-input-owner
             type="text"
@@ -6098,6 +6205,7 @@ onBeforeUnmount(() => {
             aria-label="搜索设置项"
             @focus="buildSetIndex"
             @click="tvInlineInput"
+            @keyup.enter="onSetSearchEnter"
             @keydown.esc="setQuery = ''"
           />
           <button
@@ -6129,7 +6237,14 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- ── 左侧导航（宽屏时定高不滚） ── -->
+      <!--
+        ★ data-tv-col：TV 上下键只在同一列里竞争（tv-nav 的 colOf/move）。
+        没有它时，右栏滚到底再按 ↓ 会走"跨滚动区兜底"落进左栏，
+        左栏滚到底也会掉进右栏 —— 用户要的是「两栏各自上下，跨栏只能按左右键」。
+        右栏同理标 settings-content。
+      -->
       <aside
+        data-tv-col="settings-nav"
         class="wide:h-full wide:min-h-0 wide:overflow-y-auto"
         aria-label="设置分区导航"
       >
@@ -6214,6 +6329,7 @@ onBeforeUnmount(() => {
       <div
         ref="contentRef"
         :data-tv-left="'#set-nav-' + lastNavSec"
+        data-tv-col="settings-content"
         class="flex min-w-0 flex-col gap-3 wide:-ml-1 wide:h-full wide:min-h-0 wide:overflow-y-auto wide:px-1"
       >
     <!-- ══════════ 连接 ══════════ -->
@@ -7115,7 +7231,9 @@ onBeforeUnmount(() => {
       <!-- ── 源配置 ── -->
       <div class="set-sub">
         <span class="font-medium text-ink-2">配置源</span>
-        <span>导入别人维护的配置，一次拿到几百个站</span>
+        <span>
+          读取后可「切换」（换整份配置）或「并入」（保留现有站点）；多个点播源在首页左上角站点名切换
+        </span>
       </div>
       <div class="flex flex-wrap items-center gap-2.5">
         <span class="w-16 shrink-0 text-xs text-ink-3">配置地址</span>
@@ -7143,6 +7261,7 @@ onBeforeUnmount(() => {
             <circle cx="12" cy="12" r="9" />
             <path d="M12 7v5l3 2" />
           </svg>
+          <span>历史</span>
         </button>
         <button
           class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
@@ -7225,36 +7344,70 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <p class="mt-0.5 break-all text-[11px] text-ink-3">{{ cfgPreview.url }}</p>
+        <!-- 运行包 / 站点构成：并入是否安全、还缺什么运行时，先摊开说 -->
+        <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
+          <template v-if="cfgPreview.importedSpider">
+            运行包：
+            <span :class="cfgPreview.spiderSame ? 'text-ok' : 'text-warn'">
+              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同（并入只保留本地 jar）' }}
+            </span>
+          </template>
+          <template v-else>运行包：这份配置没有顶层 jar（沿用本地）</template>
+          <template v-if="cfgPreview.pySites || cfgPreview.jsSites">
+            ；站点构成：<span class="text-ink-2">py {{ cfgPreview.pySites }} / js {{ cfgPreview.jsSites }}</span>
+            （分别需要 pyrt / drpy 运行时）
+          </template>
+        </p>
 
         <!-- ⓶ 这次怎么并 -->
         <div class="mt-2 border-t border-line pt-2">
-          <!-- 默认追加。替换是破坏性动作，必须用户自己选 -->
+          <!-- 默认「切换（替换）」：与 CatVod / Fongmi / 影视仓 的换源语义一致。
+               「并入」是高级用法，只在想保留当前站点时选。 -->
           <div class="flex flex-wrap items-center gap-2.5 text-xs">
             <span class="w-16 shrink-0 text-ink-3">导入方式</span>
             <div class="seg-group flex rounded-md border border-line">
               <button
                 class="px-3 py-1 transition"
-                :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
-                @click="importMode = 'merge'"
-              >
-                追加（推荐）
-              </button>
-              <button
-                class="px-3 py-1 transition"
-                :class="importMode === 'replace' ? 'bg-warn text-on-warn' : 'bg-field text-ink-2 hover:bg-card-hover'"
+                :class="importMode === 'replace' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
                 @click="importMode = 'replace'"
               >
-                替换
+                切换（替换）
+              </button>
+              <button
+                class="px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-40"
+                :class="importMode === 'merge' ? 'bg-card-hover text-ink' : 'bg-field text-ink-2 hover:bg-card-hover'"
+                :disabled="mergeBlocked"
+                :title="mergeBlocked ? '两份配置的顶层 jar 不同：并入会保留本地 jar，新配置依赖自己 jar 的站会失效。要合并请先勾选覆盖 jar，或改用切换' : ''"
+                @click="importMode = 'merge'"
+              >
+                并入（追加）
               </button>
             </div>
             <span class="text-[11px] text-ink-3">
               {{
                 importMode === 'merge'
-                  ? '保留现有站点，只把新的并进来'
-                  : '整表换掉，现有站点会全部消失（可从备份撤销一次）'
+                  ? '保留当前站点与顶层 jar，只把新站点并进来'
+                  : '整包切换：站点表换成这份；旧配置自动备份，可撤销一次'
               }}
             </span>
           </div>
+          <p
+            v-if="importMode === 'merge'"
+            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
+          >
+            {{
+              cfgReplaceSpider
+                ? '已勾选覆盖顶层 jar：本次会改用这份配置的 jar；换回原配置要重新导入'
+                : '并入不会更换顶层 jar；新配置若自带不同的顶层 jar，依赖它的站点会加载失败。要换运行包请用「切换（替换）」'
+            }}
+          </p>
+          <p
+            v-if="mergeBlocked"
+            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
+          >
+            这份配置自带不同的顶层 jar，已禁用「并入」。想保留现有站点，请先勾选下方
+            「覆盖顶层 spider」；否则请用「切换（替换）」。
+          </p>
           <div
             v-if="importMode === 'merge'"
             class="mt-2 flex flex-wrap items-center gap-2.5 text-xs"
@@ -7291,6 +7444,21 @@ onBeforeUnmount(() => {
             </label>
             <span class="text-[11px] text-ink-3">
               从全量版迁移/装源包时勾选；平时不要勾，会冲掉你手改的 jar 地址
+            </span>
+          </div>
+          <!-- 切换整包：解析/规则等表默认保留本地，只有明确换解析器时才整表替换 -->
+          <div v-if="importMode === 'replace'" class="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
+            <span class="w-16 shrink-0 text-ink-3">附加表</span>
+            <label class="flex items-center gap-2 text-ink-2">
+              <input
+                v-model="cfgReplaceTables"
+                type="checkbox"
+                class="h-3.5 w-3.5 accent-[var(--color-accent)]"
+              />
+              <span>同时替换解析 / 规则 / hosts / DoH 等表</span>
+            </label>
+            <span class="text-[11px] text-ink-3">
+              默认保留本地手改；只有换到另一套解析器配置时才勾。直播源不受影响
             </span>
           </div>
         </div>
@@ -7539,7 +7707,8 @@ onBeforeUnmount(() => {
           {{ showSites ? '收起站点' : `站点明细（${store.sites.length}）` }}
         </button>
         <span class="text-[11px] text-ink-3">
-          逐个看/停用源、批量处理失效源
+          逐个看/停用源、批量处理失效源。<span class="text-ink-2">只能停用，不能删除</span>；
+          要彻底去掉某个站，请在源配置里删掉后重新导入（选「替换」）
         </span>
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -7882,14 +8051,13 @@ onBeforeUnmount(() => {
       </div>
       <!-- iptv-org 国家快捷添加：国家码不好记（英国是 uk 不是 gb），点一下就加 -->
       <!--
-        ★ data-tv-col 不能去掉：tv-nav 的上下键有"只在同一纵向滚动区里找"
-        的隔离（见 tv-nav.js 的 regionMode）。展开区的网格在自己的
-        `overflow-y-auto` 容器里，是一个**不同的滚动区** → 从「更多国家」
-        按 ↓ 会直接把网格整块跳过、掉到下面的「保存」上（2026-11-11 实测）。
-        标成同一列后，上下键走列内几何选焦，能正常进网格、逐行上下走；
-        走到最后一行再按 ↓ 会按"列外"规则离开这块区域。
+        ★ 这里**不要**再标 data-tv-col（2026-12-02 改为整栏 settings-content 一列）。
+        原来这两块标 live-country 是为了让上下键跨过"不同滚动区"的隔离进网格；
+        但嵌套列会让焦点一旦进入就出不去（列内没有候选后只剩"列外"兜底，
+        而兜底只认识顶栏/搜索框，回不到下面的「播放」分区）。
+        外层整栏一列后，列内几何天然跨滚动区，网格逐行可达、出网格也能继续往下。
       -->
-      <div class="mt-2 flex flex-wrap items-center gap-1.5" data-tv-col="live-country">
+      <div class="mt-2 flex flex-wrap items-center gap-1.5">
         <span class="text-[11px] text-ink-3">快捷添加 iptv-org：</span>
         <button
           v-for="c in LIVE_COUNTRY_PRESETS"
@@ -7909,7 +8077,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <!-- 全部 250 个国家/地区：按需拉 countries.json，只在这个折叠区里渲染 -->
-      <div v-if="showAllCountries" class="mt-1.5 rounded-md bg-field p-2" data-tv-col="live-country">
+      <div v-if="showAllCountries" class="mt-1.5 rounded-md bg-field p-2">
         <p v-if="countriesBusy" class="text-[11px] text-ink-3">正在拉国家列表…</p>
         <p v-else-if="countriesMsg" class="text-[11px] text-warn">
           {{ countriesMsg }}
@@ -9338,16 +9506,47 @@ onBeforeUnmount(() => {
       </template>
       </section>
 
+      <!-- ══════════ 关于 ══════════
+        2026-12-02 用户口径：从「维护」里拆出来单独成区。
+        关于不改任何数据，不属于维护动作；找版本/项目主页不该翻到维护区。 -->
+      <section data-sec="about" class="set-card shrink-0">
+        <template v-if="visitedSec('about')">
+          <div class="set-head">
+            <h2 class="set-title">关于</h2>
+            <span class="set-hint">版本 · 教程指南 · 版本历史 · 项目主页</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2.5 text-xs">
+            <span class="text-ink-3">当前版本</span>
+            <span class="font-medium text-ink">v{{ appVersion }}</span>
+            <span class="flex-1" />
+            <button
+              class="rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+              @click="openGuide"
+            >
+              教程指南
+            </button>
+            <button
+              class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim"
+              @click="openChangelog"
+            >
+              版本历史
+            </button>
+            <button
+              class="rounded-md bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+              @click="openProjectPage"
+            >
+              项目主页
+            </button>
+          </div>
+          <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
+            教程与版本历史在文档站（upchr.github.io/meow），项目主页与源码仓库在
+            github.com/upchr/meow。桌面端用系统浏览器打开。
+          </p>
+        </template>
+      </section>
+
       </div><!-- /右侧内容 -->
     </div><!-- /两栏网格 -->
-
-    <!-- 「关于」：版本历史（运行时拉）+ 项目主页。Teleport 在组件内部，见 AboutDialog -->
-    <AboutDialog
-      v-if="showAbout"
-      :version="appVersion"
-      @close="closeAbout()"
-      @open-project="openProjectPage()"
-    />
 
     <!-- 导入历史（回填之前用过的配置地址）。Teleport 在组件内部 -->
     <SourceHistoryDialog
@@ -9603,6 +9802,14 @@ onBeforeUnmount(() => {
               @click="toggleSiteDisabled(s)"
             >
               {{ healthBusy === s.key ? '…' : s.health?.disabled ? '恢复' : '停用' }}
+            </button>
+            <button
+              class="shrink-0 rounded px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-hot/15 hover:text-hot disabled:opacity-40"
+              :disabled="removeSiteBusy === s.key"
+              title="从当前配置里移除这个站（会先备份，可用「恢复上一次配置」撤回；内置站不能删）"
+              @click="removeSite(s)"
+            >
+              {{ removeSiteBusy === s.key ? '…' : '移除' }}
             </button>
           </li>
         </ul>

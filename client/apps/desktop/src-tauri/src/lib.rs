@@ -252,6 +252,34 @@ fn desktop_window_minimize(app: tauri::AppHandle) -> Result<(), String> {
     w.minimize().map_err(|e| format!("最小化失败: {e}"))
 }
 
+/// 用系统默认浏览器打开链接。
+///
+/// ★ 不能靠页面里的 `window.open(url, '_blank')`：Tauri 的 WebView2 没有
+///   多窗口支持，`_blank` 会被直接丢弃且不报错 —— 用户看到的就是「点了没反应」
+///   （issue #22 反馈）。这里交给系统 shell 打开默认浏览器。
+///
+/// 只接受 http(s)、不带空白/控制字符，且作为**单个参数**传给 explorer/open，
+/// 不经过 cmd/sh，所以不存在命令拼接。
+#[tauri::command]
+fn desktop_open_url(url: String) -> Result<(), String> {
+    let u = url.trim();
+    let ok = (u.starts_with("https://") || u.starts_with("http://"))
+        && u.len() <= 2048
+        && !u.chars().any(|c| c.is_control() || c.is_whitespace());
+    if !ok {
+        return Err("只允许打开 http(s) 链接".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    let spawned = std::process::Command::new("explorer").arg(u).spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = std::process::Command::new("open").arg(u).spawn();
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let spawned = std::process::Command::new("xdg-open").arg(u).spawn();
+    spawned
+        .map(|_| ())
+        .map_err(|e| format!("打开浏览器失败: {e}"))
+}
+
 /// 最大化/还原，返回切换后的状态（绿点图标要跟着变）。
 #[tauri::command]
 fn desktop_window_toggle_maximize(app: tauri::AppHandle) -> Result<bool, String> {
@@ -1343,6 +1371,7 @@ pub fn run() {
             desktop_window_start_resize,
             desktop_window_toggle_fullscreen,
             desktop_window_reset_zoom,
+            desktop_open_url,
             desktop_restart_backend,
             boot_info,
             mcp_status,

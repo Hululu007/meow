@@ -92,6 +92,22 @@ function exitSelect() {
   selected.value = new Set()
 }
 
+/**
+ * TV 返回键：管理模式下先退管理模式，不要直接退出收藏页。
+ *
+ * <p>踩过同款（搜索页 2026-11-04）：页面内的"子状态"没有返回钩子时，
+ * 壳的 BACK 直接 goBack() —— 用户想退出多选，结果整页被退掉，选中状态
+ * 也一起没了。约定见 App.vue 的 onTvBack：`__meowTvPageBack` 返回 true
+ * 表示这次返回被页面吃掉。
+ *
+ * <p>非管理模式返回 false，交给壳走默认路径（退出页面）。
+ */
+function handleTvBackHere(): boolean {
+  if (!selectMode.value) return false
+  exitSelect()
+  return true
+}
+
 async function removeSelected() {
   const n = selected.value.size
   if (!n) return
@@ -374,9 +390,21 @@ onMounted(() => {
   })
 })
 onMounted(() => window.addEventListener('meow:favorites-synced', onRemoteSynced))
+onMounted(() => {
+  /*
+   * 注册页面级返回钩子（管理模式下吃返回）。App 的 watch(route.path) 早于
+   * 本组件 onMounted，必须回头通知它重算接管者（与 SearchView 同一约定）。
+   */
+  ;(window as unknown as { __meowTvPageBack?: () => boolean }).__meowTvPageBack =
+    handleTvBackHere
+  window.dispatchEvent(new Event('meow:tv-pageback'))
+})
 onBeforeUnmount(() => {
   offMenu?.()
   window.removeEventListener('meow:favorites-synced', onRemoteSynced)
+  const w = window as unknown as { __meowTvPageBack?: () => boolean }
+  if (w.__meowTvPageBack === handleTvBackHere) w.__meowTvPageBack = undefined
+  window.dispatchEvent(new Event('meow:tv-pageback'))
 })
 </script>
 
