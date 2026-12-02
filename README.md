@@ -124,26 +124,6 @@ meow/
 
 ---
 
-## 参考项目
-
-以下项目只作协议、契约与交互参考，不作为运行时依赖：
-
-| 项目 | 参考了什么 |
-|---|---|
-| [Fongmi/TV](https://github.com/Fongmi/TV) | TV 端契约：`/config.json` 九字段、`spider;md5` 语义、`ParseJob` 五种解析、`Site` 三态开关 |
-| [Fongmi/CatVodSpider](https://github.com/Fongmi/CatVodSpider) | spider jar 的 class 结构与 `Class.forName` 动态加载模型 |
-| [huangxd-/danmu_api](https://github.com/huangxd-/danmu_api) | 弹幕聚合协议、`SOURCE_ORDER`、两段式（候选 JSON → XML） |
-| [motao123/webtv](https://github.com/motao123/webtv) | Android 客户端的源管理、直播、drpy 支持机制对照 |
-| [xyoye/DanDanPlayForAndroid](https://github.com/xyoye/DanDanPlayForAndroid) | 弹幕轨道调度与密度控制的交互参考 |
-| [l429609201/misaka_danmu_server](https://github.com/l429609201/misaka_danmu_server) | 弹幕服务协议差异对比 |
-| [LibreSpark/LibreTV](https://github.com/LibreSpark/LibreTV) | 选线规则、季数感知相关性过滤、SSRF 归一化的思路（自己重写） |
-| [MoonTechLab/LunaTV](https://github.com/MoonTechLab/LunaTV) | 用户态存储接口化的思路（自己重写） |
-| [orion-lib/OrionTV](https://github.com/orion-lib/OrionTV) | TV 返回键三层语义、长按连发、控制条显示时屏蔽方向键 |
-
-> 这些项目只在私有开发环境作为只读参考，公开库不包含其源码。
-
----
-
 ## 启动方式
 
 > 启动后需要在设置页导入你自己的源配置；本项目不自带任何源。
@@ -228,6 +208,34 @@ cd client && pnpm install && pnpm dev                 # → localhost:5173
 ```
 
 Vite 已把 `/api` 代理到 `127.0.0.1:9979`，浏览器里没有跨域问题。
+
+---
+
+## 参考项目
+
+以下项目只作协议、契约与交互参考，不作为运行时依赖：
+
+| 项目 | 参考了什么 |
+|---|---|
+| [Fongmi/TV](https://github.com/Fongmi/TV) | TV 端契约：`/config.json` 九字段、`spider;md5` 语义、`ParseJob` 五种解析、`Site` 三态开关 |
+| [Fongmi/CatVodSpider](https://github.com/Fongmi/CatVodSpider) | spider jar 的 class 结构与 `Class.forName` 动态加载模型 |
+| [huangxd-/danmu_api](https://github.com/huangxd-/danmu_api) | 弹幕聚合协议、`SOURCE_ORDER`、两段式（候选 JSON → XML） |
+| [motao123/webtv](https://github.com/motao123/webtv) | Android 客户端的源管理、直播、drpy 支持机制对照 |
+| [xyoye/DanDanPlayForAndroid](https://github.com/xyoye/DanDanPlayForAndroid) | 弹幕轨道调度与密度控制的交互参考 |
+| [l429609201/misaka_danmu_server](https://github.com/l429609201/misaka_danmu_server) | 弹幕服务协议差异对比 |
+| [LibreSpark/LibreTV](https://github.com/LibreSpark/LibreTV) | 选线规则、季数感知相关性过滤、SSRF 归一化的思路（自己重写） |
+| [MoonTechLab/LunaTV](https://github.com/MoonTechLab/LunaTV) | 用户态存储接口化的思路（自己重写） |
+| [orion-lib/OrionTV](https://github.com/orion-lib/OrionTV) | TV 返回键三层语义、长按连发、控制条显示时屏蔽方向键 |
+
+> 这些项目只在私有开发环境作为只读参考，公开库不包含其源码。
+
+---
+
+## 生态友链
+
+| 项目 | 说明 |
+|---|---|
+| [youhunwl/TVAPP](https://github.com/youhunwl/TVAPP) | Android TV 电视盒子应用资源集合，涵盖影视、直播、K歌、工具、游戏等 APK，附 TVBox/影视仓接口配置源 |
 
 ---
 
