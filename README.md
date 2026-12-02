@@ -242,7 +242,7 @@ Vite 已把 `/api` 代理到 `127.0.0.1:9979`，浏览器里没有跨域问题�
 
 ## 交流群
 
-使用问题、部署与源包导入都在群里聊。扫码加入 **猫窝 MeowTV**（QQ 群号：93217947）：
+使用问题、Bug反馈 可以扫码加入 猫窝 MeowTV（QQ 群：93217947），也可以[点击链接加入群聊](https://qm.qq.com/q/jSIVeE6uAw)：
 
 <p align="center">
   <img src="docs/qq-group.png" width="300" alt="猫窝 MeowTV QQ 群二维码（群号 93217947）" />
