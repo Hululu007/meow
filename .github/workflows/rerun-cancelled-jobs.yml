@@ -15,7 +15,7 @@
 # 所以必须同时满足：① 有 job conclusion=cancelled；② 没有任何 failure（cancelled/skipped 不算）。
 # 只有 skipped 的情况（上游 skip 链）不处理——publish 后的 `release: published` 那次 run 会补跑 sync。
 
-name: rerun-macos-queue
+name: rerun-cancelled-jobs
 
 on:
   workflow_run:
@@ -36,7 +36,7 @@ permissions:
 # 同一个 run 只允许一个重跑实例：多次 workflow_run 事件（如连续 push/tag）
 # 同时到达时，避免对同一 run 并发提交两次 rerun。
 concurrency:
-  group: rerun-macos-${{ github.event.workflow_run.id || inputs.run_id }}
+  group: rerun-cancelled-${{ github.event.workflow_run.id || inputs.run_id }}
   cancel-in-progress: false
 
 jobs:
