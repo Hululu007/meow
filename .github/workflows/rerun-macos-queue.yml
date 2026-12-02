@@ -34,6 +34,12 @@ permissions:
   contents: read
   actions: write
 
+# 同一个 run 只允许一个重跑实例：多次 workflow_run 事件（如连续 push/tag）
+# 同时到达时，避免对同一 run 并发提交两次 rerun。
+concurrency:
+  group: rerun-macos-${{ github.event.workflow_run.id || inputs.run_id }}
+  cancel-in-progress: false
+
 jobs:
   rerun:
     # 手动触发时无条件跑；自动触发只处理 failure
@@ -62,6 +68,10 @@ jobs:
           # 自动触发时只处理 failure；手动触发放行
           if [ -z "$INPUT_RUN_ID" ] && [ "$CONCL" != "failure" ]; then
             echo "不是 failure，跳过"; exit 0
+          fi
+          # 手动指定了一个已成功的 run：明确说清楚，别落到下面的"真实失败"文案
+          if [ "$CONCL" = "success" ]; then
+            echo "run 已成功，无需处理"; exit 0
           fi
           # 最多重跑 2 次（attempt 1 失败 → 重跑到 2；2 失败 → 重跑到 3；3 失败不再动）
           if [ "$ATTEMPT" -ge 3 ]; then
