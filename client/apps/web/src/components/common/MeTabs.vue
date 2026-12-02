@@ -13,10 +13,11 @@ import { haptic } from '@/utils/haptic'
  * <p><b>为什么是共用组件</b>：/me（MeView）和 /library（LibraryView）都要
  * 显示同一条 —— 三个分区在哪都可见，点击/横滑切换后的状态跟着 URL 走。
  *
- * <p><b>导航语义</b>：三段都是同层切换，一律 `router.replace`。
- * 历史 ↔ 收藏是同一个路由的 query；片库是独立路由（它的目录层级要写进 URL，
- * 内嵌会把 `?tab=` 抹掉，见 MeView 顶部注释）。用 replace 不压返回栈，
- * 左右滑几次也不会让返回键要按很多下。
+ * <p><b>导航语义</b>：历史 ↔ 收藏是同路由 query 切换，用 `router.replace`（不压栈）；
+ * 片库是**独立路由**（目录层级要写进 URL，内嵌会把 `?tab=` 抹掉），进片库用
+ * `router.push` 压一条历史 —— 否则手机竖屏的系统手势返回会跳过「我的」直接
+ * 退到进入前的页面（2026-12-02 反馈）。片库内部的目录层同样 push（见 LibraryView
+ * 的 open()），手势返回因此逐级回退。
  *
  * <p>组件不持有状态：active 由调用方给（MeView 传自己的分区，
  * LibraryView 恒传 'library'）。
@@ -125,7 +126,7 @@ onBeforeUnmount(() => ro?.disconnect())
           ? 'font-medium text-on-accent'
           : 'text-ink-2 hover:text-ink'
       "
-      @click="haptic(8); router.replace({ name: 'library' })"
+      @click="haptic(8); router.push({ name: 'library' })"
     >
       片库
     </button>

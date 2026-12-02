@@ -284,8 +284,8 @@ async function loadRoot() {
   }
 }
 
-/** 进入某目录（lib + 相对路径）。 */
-async function open(lib: string, path: string, name: string) {
+/** 进入某目录（lib + 相对路径）。hist=false 只用于深链重建，不再压历史。 */
+async function open(lib: string, path: string, name: string, hist = true) {
   loading.value = true
   error.value = ''
   activeGroup.value = null
@@ -318,8 +318,13 @@ async function open(lib: string, path: string, name: string) {
     void doScrapeDirs(lib, `${lib}|${path}`, r.dirs || [], ancestors)
     // TV 壳：上一轮存的海报副本先接上，后端这次要是拉不到图也不至于全灰
     restoreMirror(Object.keys(posters.value))
-    // 地址栏带上位置，刷新/后退能回到同一目录
-    router.replace({ query: { lib, path } })
+    // 地址栏带上位置，刷新/后退能回到同一目录。
+    // ★ 用 push 压一条历史（2026-12-02）：手机竖屏的系统手势返回=浏览器历史
+    //   后退，此前全链路只用 replace，整个片库在历史栈里只占一条 → 手势一次
+    //   直接退出到进入前的页面。push 之后系统返回先弹回上一层目录 query，
+    //   由 route.query 的 watch 翻译成「逐级返回」。深链重建传 hist=false。
+    if (hist) router.push({ query: { lib, path } })
+    else router.replace({ query: { lib, path } })
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -1075,6 +1080,40 @@ function back() {
   popTrail()
 }
 
+/**
+ * 浏览器/系统手势返回（hash 路由后退）→ 片库内逐级返回。
+ *
+ * <p>open() 现在用 `router.push` 压历史，所以手势返回会先把 URL 弹回上一层
+ * 目录的 query；这里按 query 把 trail 截断到对应层并重载，而不是整页退出。
+ * 幂等：push/replace 后自身触发的 watch 目标 == trail 尾（或都为空），直接
+ * return；深链重建（onMounted）也不受影响。
+ *
+ * <p>影片层（activeGroup）不单独占历史：回到目录层时让位即可——与 back()
+ * 的「返回=回到目录列表」一致。
+ */
+watch(
+  () => [String(route.query.lib || ''), String(route.query.path || '')] as const,
+  ([lib, path]) => {
+    const cur = trail.value[trail.value.length - 1]
+    const same = cur ? cur.lib === lib && cur.path === path : !lib && !path
+    if (same) return
+    activeGroup.value = null
+    if (!lib && !path) {
+      // 后退到片库根（没有 lib/path）
+      trail.value = []
+      dirs.value = []
+      groups.value = []
+      void loadRoot()
+      return
+    }
+    const idx = trail.value.findIndex((t) => t.lib === lib && t.path === path)
+    // 目标不在 trail 里（异常 query / 外部链接）：交给 onMounted 逻辑，不动作
+    if (idx < 0) return
+    trail.value = trail.value.slice(0, idx + 1)
+    void openReplace(lib, path, trail.value[idx].name)
+  },
+)
+
 /** 退到上一层目录（地址栏同步，openReplace 不再压栈）。 */
 function popTrail() {
   const next = trail.value.slice(0, -1)
@@ -1309,7 +1348,8 @@ onMounted(async () => {
       acc = acc ? `${acc}/${s}` : s
       const name = s
       if (acc === path) {
-        await open(lib, acc, name)
+        // 深链重建：不再压历史（这条 query 就是当前地址）
+        await open(lib, acc, name, false)
       } else {
         trail.value = [...trail.value, { lib, path: acc, name }]
       }

@@ -202,7 +202,9 @@ describe('移动端导航：底部标签栏 + 顶栏搜索展开', () => {
     const me = read('views/MeView.vue')
     expect(me).toContain('<MeTabs')
     const meTabs = read('components/common/MeTabs.vue')
-    expect(meTabs).toContain("router.replace({ name: 'library' })")
+    // 片库是独立路由，必须 push（压一条历史）：手机系统手势返回才能回到「我的」
+    // 而不是跳过它直接退到进入前的页面（2026-12-02 反馈）；历史/收藏仍 replace
+    expect(meTabs).toContain("router.push({ name: 'library' })")
     expect(meTabs).toContain('片库')
     expect(meTabs).not.toContain("name: 'settings'")
     // 片库页挂同一条页签（active=library），横滑/点击都能回历史/收藏

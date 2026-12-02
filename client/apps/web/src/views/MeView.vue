@@ -59,7 +59,10 @@ const rootEl = ref<HTMLElement | null>(null)
 
 function goTab(next: 'history' | 'favorites' | 'library') {
   if (next === 'library') {
-    void router.replace({ name: 'library' })
+    // ★ push 而非 replace（2026-12-02）：片库是独立路由，从「我的」进去要压一条
+    //   历史，否则手机竖屏手势返回会跳过「我的」直接退到进入前的页面。
+    //   history/favorites 是同页 tab，仍用 replace（tab 切换不压历史）。
+    void router.push({ name: 'library' })
     return
   }
   void router.replace(next === 'favorites' ? { name: 'me', query: { tab: 'favorites' } } : { name: 'me' })
