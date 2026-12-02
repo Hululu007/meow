@@ -41,8 +41,9 @@ const sources = walk(SRC)
 
 describe('① 判据单一来源：散判信号只允许出现在 compat/', () => {
   const rules: Array<[string, RegExp]> = [
-    // 区分 UA 字面量 MeowTV 与桥对象 meowTv：只禁前者
-    ['UA 判断', /MeowTV/],
+    // 区分 UA 字面量 MeowTV 与桥对象 meowTv：只禁前者。
+    // 资产名前缀（MeowTV_0X_*）不是 UA 判断——MeowTV 后跟词字符（_数字）的不算
+    ['UA 判断', /MeowTV(?!\w)/],
     ['指针媒体查询', /matchMedia\(\s*['"]\(pointer/],
     ['裸视口宽度阈值', /innerWidth\s*>=/],
     ['裸视口高度阈值', /innerHeight\s*</],

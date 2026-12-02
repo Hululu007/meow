@@ -37,7 +37,10 @@ describe('① 官方清单：插件条目必须可见', () => {
     const sv = read('client', 'apps', 'web', 'src', 'views', 'SettingsView.vue')
     const at = sv.indexOf('const availablePlugins')
     const block = sv.slice(at, at + 900)
-    expect(block).toContain("e.platform.includes('windows-x64')")
+    // 平台过滤收口成 updPlatform（PC=windows-x64 / macOS 壳=darwin-arm64|x64），
+    // 断言按动态判据锁，不再写死 windows-x64（macOS 链路后改的）
+    expect(block).toContain('Array.isArray(e.platform)')
+    expect(block).toContain('e.platform.includes(updPlatform.value)')
   })
 })
 
