@@ -7,6 +7,8 @@
   ·
   <a href="https://github.com/upchr/meow/releases">下载</a>
   ·
+  <a href="#交流群">交流群</a>
+  ·
   <a href="docs/00-目录索引.md">技术文档</a>
 </p>
 
@@ -235,6 +237,16 @@ Vite 已把 `/api` 代理到 `127.0.0.1:9979`，浏览器里没有跨域问题�
 **不允许任何商业使用**。这不是 OSI 认可的开源许可证，属于「源码可见」（source-available）。
 
 本项目不提供任何内容源，用户自行承担合规责任。
+
+---
+
+## 交流群
+
+使用问题、部署与源包导入都在群里聊。扫码加入 **猫窝 MeowTV**（QQ 群号：93217947）：
+
+<p align="center">
+  <img src="docs/qq-group.png" width="300" alt="猫窝 MeowTV QQ 群二维码（群号 93217947）" />
+</p>
 
 ---
 
