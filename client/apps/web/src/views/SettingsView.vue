@@ -79,6 +79,7 @@ import {
   getLastConfigImport,
   importConfig,
   probeConfigDepot,
+  removeConfigSite,
   removeLiveSource,
   resetBuiltinLives,
   restoreConfigBackup,
@@ -2040,6 +2041,8 @@ async function probeSelected() {
 
 /** 正在切换停用状态的站点 key */
 const healthBusy = ref('')
+/** 正在从配置里移除的站点 key（与停用分开，避免按钮互相串状态） */
+const removeSiteBusy = ref('')
 const healthMsg = ref('')
 /** 消息语义：true=成功（绿），false=失败/需注意（黄） */
 const healthMsgOk = ref(true)
@@ -2173,6 +2176,36 @@ async function toggleSiteDisabled(s: Site) {
     healthMsg.value = `操作失败：${e?.message || String(e)}`
   } finally {
     healthBusy.value = ''
+  }
+}
+
+/**
+ * 从当前配置里移除一个站点（issue #22）。
+ *
+ * 内置站不在 config.sites.json 里，后端会回 404；这里把错误原文显示出来，
+ * 不假装成功。移除前后端会先备份，可用「恢复上一次配置」撤回。
+ */
+async function removeSite(s: Site) {
+  const name = s.name || s.key
+  if (
+    !(await confirmDialog(
+      `从当前配置移除「${name}」？\n\n会先备份当前配置，可用「恢复上一次配置」撤回；内置站（如豆瓣）不能删。`,
+      { danger: true },
+    ))
+  )
+    return
+  removeSiteBusy.value = s.key
+  healthMsg.value = ''
+  try {
+    const r = await removeConfigSite(s.key)
+    healthMsgOk.value = true
+    healthMsg.value = `已移除「${name}」${r.removed && r.removed > 1 ? `（${r.removed} 条配置）` : ''}`
+    await Promise.all([store.refreshSites(), loadHealthDetail(), refreshPendingSites()])
+  } catch (e: any) {
+    healthMsgOk.value = false
+    healthMsg.value = `移除失败：${e?.message || String(e)}`
+  } finally {
+    removeSiteBusy.value = ''
   }
 }
 
@@ -2430,6 +2463,11 @@ const importConflict = ref<ImportConflict>('keep')
  * dex 包，不覆盖就永远 ClassNotFoundException（实测）。
  */
 const cfgReplaceSpider = ref(false)
+/**
+ * replace 模式：连 parses / rules / hosts / doh / headers / ads / proxy / flags
+ * 一起换成这份配置里的。默认关（保护手改）；lives 永远不会被它冲掉。
+ */
+const cfgReplaceTables = ref(false)
 /** 给 TileSelect 用（设置页禁止原生 select，深色主题下它会弹白底系统菜单） */
 const conflictOptions = [
   { value: 'keep', label: '保留现有的', hint: '导入的同名站被忽略' },
@@ -2444,6 +2482,13 @@ const cfgPreview = ref<{
   existing: number
   /** 内置基线条数（替换删不掉的那批） */
   builtin: number
+  /** 这份配置里 py / js 站点数（提示 pyrt / drpy 运行时） */
+  pySites: number
+  jsSites: number
+  /** 配置自带的顶层 spider 与本地是否相同（空串 = 没有） */
+  importedSpider: string
+  localSpider: string
+  spiderSame: boolean
   skipped: ConfigSkippedSite[]
   /** 读取时的策略那份（老后端可能只有它） */
   diff: ConfigImportDiff
@@ -2456,6 +2501,21 @@ const cfgPreview = ref<{
   readMode: ImportMode
   readConflict: ImportConflict
 } | null>(null)
+
+/**
+ * 「并入」是否被顶层 jar 冲突挡住。
+ *
+ * 两边都有顶层 spider 且不同时，并入只会保留本地 jar，新配置里依赖自己 jar
+ * 的站会加载失败。勾了「覆盖顶层 spider」就不再挡（此时本来就要换 jar）。
+ */
+const mergeBlocked = computed(() => {
+  const p = cfgPreview.value
+  if (!p) return false
+  return !!p.importedSpider && !!p.localSpider && !p.spiderSame && !cfgReplaceSpider.value
+})
+watch(mergeBlocked, (blocked) => {
+  if (blocked && importMode.value === 'merge') importMode.value = 'replace'
+})
 
 const EMPTY_IMPORT_DIFF: ConfigImportDiff = {
   toAdd: [],
@@ -2907,6 +2967,11 @@ async function doPreviewImport() {
       sites: r.sites || 0,
       existing: r.existingSites ?? r.totalSites ?? 0,
       builtin: r.builtinSites || 0,
+      pySites: r.pySites || 0,
+      jsSites: r.jsSites || 0,
+      importedSpider: r.importedSpider || '',
+      localSpider: r.localSpider || '',
+      spiderSame: !!r.spiderSame,
       skipped: r.skipped || [],
       diff: r.diff || {
         toAdd: [],
@@ -3002,6 +3067,7 @@ async function doImportConfig() {
       mode: importMode.value,
       onConflict: importConflict.value,
       replaceSpider: cfgReplaceSpider.value,
+      replaceTables: importMode.value === 'replace' && cfgReplaceTables.value,
       background: true,
     })
     if (!started.ok) {
@@ -7230,6 +7296,20 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <p class="mt-0.5 break-all text-[11px] text-ink-3">{{ cfgPreview.url }}</p>
+        <!-- 运行包 / 站点构成：并入是否安全、还缺什么运行时，先摊开说 -->
+        <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
+          <template v-if="cfgPreview.importedSpider">
+            运行包：
+            <span :class="cfgPreview.spiderSame ? 'text-ok' : 'text-warn'">
+              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同（并入只保留本地 jar）' }}
+            </span>
+          </template>
+          <template v-else>运行包：这份配置没有顶层 jar（沿用本地）</template>
+          <template v-if="cfgPreview.pySites || cfgPreview.jsSites">
+            ；站点构成：<span class="text-ink-2">py {{ cfgPreview.pySites }} / js {{ cfgPreview.jsSites }}</span>
+            （分别需要 pyrt / drpy 运行时）
+          </template>
+        </p>
 
         <!-- ⓶ 这次怎么并 -->
         <div class="mt-2 border-t border-line pt-2">
@@ -7246,8 +7326,10 @@ onBeforeUnmount(() => {
                 切换（替换）
               </button>
               <button
-                class="px-3 py-1 transition"
+                class="px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-40"
                 :class="importMode === 'merge' ? 'bg-card-hover text-ink' : 'bg-field text-ink-2 hover:bg-card-hover'"
+                :disabled="mergeBlocked"
+                :title="mergeBlocked ? '两份配置的顶层 jar 不同：并入会保留本地 jar，新配置依赖自己 jar 的站会失效。要合并请先勾选覆盖 jar，或改用切换' : ''"
                 @click="importMode = 'merge'"
               >
                 并入（追加）
@@ -7270,6 +7352,13 @@ onBeforeUnmount(() => {
                 ? '已勾选覆盖顶层 jar：本次会改用这份配置的 jar；换回原配置要重新导入'
                 : '并入不会更换顶层 jar；新配置若自带不同的顶层 jar，依赖它的站点会加载失败。要换运行包请用「切换（替换）」'
             }}
+          </p>
+          <p
+            v-if="mergeBlocked"
+            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
+          >
+            这份配置自带不同的顶层 jar，已禁用「并入」。想保留现有站点，请先勾选下方
+            「覆盖顶层 spider」；否则请用「切换（替换）」。
           </p>
           <div
             v-if="importMode === 'merge'"
@@ -7307,6 +7396,21 @@ onBeforeUnmount(() => {
             </label>
             <span class="text-[11px] text-ink-3">
               从全量版迁移/装源包时勾选；平时不要勾，会冲掉你手改的 jar 地址
+            </span>
+          </div>
+          <!-- 切换整包：解析/规则等表默认保留本地，只有明确换解析器时才整表替换 -->
+          <div v-if="importMode === 'replace'" class="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
+            <span class="w-16 shrink-0 text-ink-3">附加表</span>
+            <label class="flex items-center gap-2 text-ink-2">
+              <input
+                v-model="cfgReplaceTables"
+                type="checkbox"
+                class="h-3.5 w-3.5 accent-[var(--color-accent)]"
+              />
+              <span>同时替换解析 / 规则 / hosts / DoH 等表</span>
+            </label>
+            <span class="text-[11px] text-ink-3">
+              默认保留本地手改；只有换到另一套解析器配置时才勾。直播源不受影响
             </span>
           </div>
         </div>
@@ -9651,6 +9755,14 @@ onBeforeUnmount(() => {
               @click="toggleSiteDisabled(s)"
             >
               {{ healthBusy === s.key ? '…' : s.health?.disabled ? '恢复' : '停用' }}
+            </button>
+            <button
+              class="shrink-0 rounded px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-hot/15 hover:text-hot disabled:opacity-40"
+              :disabled="removeSiteBusy === s.key"
+              title="从当前配置里移除这个站（会先备份，可用「恢复上一次配置」撤回；内置站不能删）"
+              @click="removeSite(s)"
+            >
+              {{ removeSiteBusy === s.key ? '…' : '移除' }}
             </button>
           </li>
         </ul>

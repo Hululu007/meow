@@ -1501,6 +1501,8 @@ public class ApiServer {
         if (m.equals("GET") || m.equals("HEAD") || m.equals("OPTIONS")) return false;
         return path.startsWith("/api/state/")
                 || path.equals("/api/config/import")
+                || path.equals("/api/config/backup")
+                || path.equals("/api/config/site/remove")
                 || path.equals("/api/lives")
                 || path.equals("/api/policy")
                 || path.equals("/api/webdav")
@@ -1960,6 +1962,38 @@ public class ApiServer {
                 }
                 sendJson(ex, 200, new JSONObject().put("ok", true)
                         .put("backup", configBackupInfo()).toString());
+                return;
+            }
+            /*
+             * 从当前配置里移除一个站点（issue #22）。
+             *
+             * 只删 config.sites.json 里真实存在的 key；内置站不在配置里，删不到。
+             * 先备份（与导入同一层 .bak），删完重建站点表。
+             */
+            if ("/api/config/site/remove".equals(path)) {
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    sendJson(ex, 405, "{\"code\":-1,\"msg\":\"POST only\"}");
+                    return;
+                }
+                String key;
+                try {
+                    JSONObject in = new JSONObject(read(ex.getRequestBody()));
+                    key = in.optString("key", "").trim();
+                } catch (Exception e) {
+                    sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad json body\"}");
+                    return;
+                }
+                if (key.isEmpty()) {
+                    sendJson(ex, 400, "{\"code\":-1,\"msg\":\"missing key\"}");
+                    return;
+                }
+                int removed = removeConfigSite(key);
+                if (removed <= 0) {
+                    sendJson(ex, 404, "{\"code\":-1,\"msg\":\"配置里没有这个站（内置站不能删）\"}");
+                    return;
+                }
+                sendJson(ex, 200, new JSONObject().put("ok", true)
+                        .put("removed", removed).put("sites", siteCount()).toString());
                 return;
             }
             // CatVod 出口：Fongmi / motao123-webtv / TVBox 直接把这个地址填进"配置地址"。
@@ -15950,6 +15984,72 @@ public class ApiServer {
         return out;
     }
 
+    /** 运行时 key → api（与 runtimeKeys 同一套 #n 编号规则）。 */
+    private static java.util.Map<String, String> runtimeKeyApis(JSONArray sites) {
+        java.util.Map<String, String> out = new java.util.HashMap<>();
+        java.util.Map<String, Integer> seenCsp = new java.util.HashMap<>();
+        java.util.Map<String, Integer> seenOther = new java.util.HashMap<>();
+        for (int i = 0; i < sites.length(); i++) {
+            JSONObject s = sites.optJSONObject(i);
+            if (s == null) continue;
+            String key = s.optString("key", "");
+            String api = s.optString("api", "");
+            String rk;
+            if (api.startsWith("csp_")) {
+                int n = seenCsp.merge(key, 1, Integer::sum);
+                rk = n == 1 ? key : key + "#" + n;
+            } else {
+                int n = seenOther.merge(key, 1, Integer::sum);
+                rk = n == 1 ? key : key + "#" + n;
+            }
+            out.put(rk, api);
+        }
+        return out;
+    }
+
+    /**
+     * 站点 key 还在、但 api 已经换了：旧的停用/健康记录不该继续压着新站。
+     *
+     * <p>同 key 同 api 的站原样保留（用户停用的继续停用）——这是 #7 的口径：
+     * 只在 api 变化时清记录，避免"换了源还沿用旧结论"。
+     */
+    private static void pruneHealthForChangedApi(JSONArray before, JSONArray after) {
+        try {
+            java.util.Map<String, String> prev = runtimeKeyApis(before);
+            java.util.Map<String, String> next = runtimeKeyApis(after);
+            java.util.Set<String> changed = new java.util.HashSet<>();
+            for (java.util.Map.Entry<String, String> e : next.entrySet()) {
+                String old = prev.get(e.getKey());
+                if (old != null && !old.equals(e.getValue())) changed.add(e.getKey());
+            }
+            pruneHealthKeys(changed);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 从 site-health.json 里删掉这些 key 的记录（不存在就什么都不做）。 */
+    private static void pruneHealthKeys(java.util.Set<String> keys) {
+        if (keys == null || keys.isEmpty()) return;
+        try {
+            File f = healthFile();
+            if (!f.isFile() || f.length() == 0) return;
+            String txt = new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                    StandardCharsets.UTF_8);
+            JSONObject root = new JSONObject(txt);
+            JSONObject sites = root.optJSONObject("sites");
+            if (sites == null) return;
+            boolean dirty = false;
+            for (String k : keys) {
+                if (sites.has(k)) {
+                    sites.remove(k);
+                    dirty = true;
+                }
+            }
+            if (dirty) core.DataPaths.write("site-health.json", root.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static final int IMPORT_TIMEOUT_MS = 15_000;
 
     /**
@@ -15965,6 +16065,16 @@ public class ApiServer {
      */
     private static final String[] CONFIG_TABLES_TO_SEED = {
             "parses", "lives", "doh", "hosts", "headers", "rules", "ads", "proxy", "flags",
+    };
+
+    /**
+     * 切换（replace）配置时可一并替换的表。
+     *
+     * <p>不含 lives：直播源有独立入口，不能被站点导入冲掉。
+     * 也不含 sites（由导入本身重建）与 builtinLiveOff 这类单值项。
+     */
+    private static final String[] CONFIG_TABLES_TO_REPLACE_ON_SWITCH = {
+            "parses", "doh", "hosts", "headers", "rules", "ads", "proxy", "flags",
     };
 
     /**
@@ -16377,6 +16487,49 @@ public class ApiServer {
     }
 
     /**
+     * 从配置里移除一个站点（内置站删不到：它们不在 config.sites.json 里）。
+     *
+     * <p>传入运行时 key（可能是 Bili#2）时按 base key 删整站 —— 多实例来自
+     * 同一份配置条目，没法只删其中一个。
+     *
+     * @return 实际移除的配置条目数；0 = 没找到 / 写盘失败
+     */
+    private static int removeConfigSite(String rawKey) {
+        try {
+            String baseKey = rawKey.replaceAll("#\\d+$", "");
+            synchronized (IMPORT_LOCK) {
+                JSONObject cfg = loadConfigSites();
+                JSONArray sites = cfg.optJSONArray("sites");
+                if (sites == null || sites.length() == 0) return 0;
+                JSONArray out = new JSONArray();
+                int removed = 0;
+                for (int i = 0; i < sites.length(); i++) {
+                    JSONObject s = sites.optJSONObject(i);
+                    if (s == null) continue;
+                    if (baseKey.equals(s.optString("key", ""))) {
+                        removed++;
+                        continue;
+                    }
+                    out.put(s);
+                }
+                if (removed == 0) return 0;
+                backupConfigBeforeImport();
+                java.util.Set<String> gone = runtimeKeys(sites);
+                gone.removeAll(runtimeKeys(out));
+                cfg.put("sites", out);
+                if (!core.DataPaths.write("config.sites.json", cfg.toString())) return 0;
+                pruneHealthKeys(gone);
+                invalidateConfigTables();
+                rebuildSites();
+                return removed;
+            }
+        } catch (Throwable t) {
+            System.out.println("[config] 移除站点失败: " + t);
+            return 0;
+        }
+    }
+
+    /**
      * jar 内所有顶层 spider 类名（不含 {@code $} 内部类）。
      *
      * <p>读取 jar 条目而不是硬编码类名：写死的名单一旦换 jar 就失效，
@@ -16446,8 +16599,20 @@ public class ApiServer {
     /** 历史表 JSON 文本（拼装失败也回一个合法空表，前端不必判错）。 */
     private static String importHistoryJson() {
         try {
-            return new JSONObject().put("ok", true)
-                    .put("entries", importHistoryRead()).toString();
+            JSONArray src = importHistoryRead();
+            // 「使用中」判据：配置里记的 _activeUrl（导入时写、恢复备份时随备份恢复）。
+            String active = loadConfigSites().optString("_activeUrl", "");
+            JSONArray entries = new JSONArray();
+            for (int i = 0; i < src.length(); i++) {
+                JSONObject e = src.optJSONObject(i);
+                if (e == null) continue;
+                JSONObject o = new JSONObject(e.toString());
+                if (!active.isEmpty()) {
+                    o.put("active", active.equals(e.optString("url", "")));
+                }
+                entries.put(o);
+            }
+            return new JSONObject().put("ok", true).put("entries", entries).toString();
         } catch (Throwable t) {
             return "{\"ok\":true,\"entries\":[]}";
         }
@@ -17071,6 +17236,12 @@ public class ApiServer {
         // 老用户的本地 spider 可能指向已失效的上游 dex 包，不覆盖就永远
         // ClassNotFoundException（实测升级迁移场景）。
         boolean replaceSpider = false;
+        /**
+         * replace 模式下是否连 parses / rules / hosts / doh / headers / ads / proxy / flags
+         * 一起换成导入配置里的（默认 false：保留本地手改；缺表仍按老规矩补空）。
+         * lives 不在其中：直播源有独立入口，不能被站点导入冲掉。
+         */
+        boolean replaceTables = false;
         try {
             JSONObject in = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
             url = in.optString("url", "");
@@ -17084,6 +17255,7 @@ public class ApiServer {
             proxiesParsed = proxiesFromBody(in);
             hasProxies = in.has("proxies");
             replaceSpider = in.optBoolean("replaceSpider", false);
+            replaceTables = in.optBoolean("replaceTables", false);
         } catch (Exception e) {
             sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad json body\"}");
             return;
@@ -17339,7 +17511,17 @@ public class ApiServer {
             if (ext != null && ext != JSONObject.NULL) out.put("ext", ext);
             for (String k : new String[]{"searchable", "filterable", "changeable", "playerType", "timeout", "jar", "style"}) {
                 Object v = s.opt(k);
-                if (v != null && v != JSONObject.NULL) out.put(k, v);
+                if (v != null && v != JSONObject.NULL) {
+                    // 站点级 jar 和 api/ext 一样可能是相对配置地址的路径；
+                    // 不补成绝对，JVM 端会按数据目录解析 → 静默 ClassNotFound。
+                    if ("jar".equals(k) && v instanceof String) {
+                        String j = ((String) v).trim();
+                        if (j.startsWith("./") || j.startsWith("../")) {
+                            v = resolveUrl(configBase, j.substring(2));
+                        }
+                    }
+                    out.put(k, v);
+                }
             }
             // 直连标记：前端据此显示"苹果CMS直连"，与需要 jar 的 csp_ 站点区分开
             if (type == 1 && api.contains("api.php/provide/vod")) {
@@ -17403,6 +17585,22 @@ public class ApiServer {
             plans.put("merge", mergePlans);
             plans.put("replace", replaceDiff);
 
+            // 这份配置自带的顶层运行包 vs 本地：前端据此决定「并入」是否还安全。
+            // 两边都有且不同 → 并入只会保留本地 jar，依赖新 jar 的站会加载失败。
+            String importedSpider = doc.optString("spider", "");
+            String localSpider = saved.optString("spider", "");
+            // 站点里 py / js 各多少：预览时提示运行时（pyrt / drpy）缺口，
+            // 避免导完才发现一半站要额外插件。
+            int pySites = 0;
+            int jsSites = 0;
+            for (int i = 0; i < kept.length(); i++) {
+                JSONObject s = kept.optJSONObject(i);
+                if (s == null) continue;
+                String api = s.optString("api", "").toLowerCase();
+                if (api.endsWith(".py")) pySites++;
+                else if (api.endsWith(".js") || api.contains(".js?")) jsSites++;
+            }
+
             JSONObject pv = new JSONObject()
                     .put("ok", true)
                     .put("dryRun", true)
@@ -17411,6 +17609,11 @@ public class ApiServer {
                     .put("onConflict", isMerge ? conflictMode : "")
                     .put("sites", okCount)
                     .put("configured", kept.length())
+                    .put("pySites", pySites)
+                    .put("jsSites", jsSites)
+                    .put("importedSpider", importedSpider)
+                    .put("localSpider", localSpider)
+                    .put("spiderSame", !importedSpider.isEmpty() && importedSpider.equals(localSpider))
                     // 当前 jar 装载状态：预览阶段不下载/不转换，这里给的是上一次
                     // reload 的结果，够用户判断"是不是 jar 早就没装上"
                     .put("jars", jarsJsonSafe())
@@ -17458,6 +17661,20 @@ public class ApiServer {
         } else if (!importedSpiderJvm.isEmpty()
                 && saved.optString("spiderJvm", "").isEmpty()) {
             saved.put("spiderJvm", importedSpiderJvm);
+        }
+        // 记下"当前生效的配置地址"：历史列表据此标「使用中」。恢复备份会连它一起恢复。
+        saved.put("_activeUrl", url);
+        /*
+         * 可选的整表切换：用户明确勾了「同时替换解析/规则等表」才做。
+         * 只替换配置里真的带了且非空的表 —— 缺表保留本地，避免把功能清空。
+         */
+        if (!isMerge && replaceTables) {
+            for (String table : CONFIG_TABLES_TO_REPLACE_ON_SWITCH) {
+                JSONArray fromImport = doc.optJSONArray(table);
+                if (fromImport != null && fromImport.length() > 0) {
+                    saved.put(table, fromImport);
+                }
+            }
         }
         /*
          * ★ 本地还没有的非 sites 表，用**本次导入的那份配置**补齐。
@@ -17511,6 +17728,8 @@ public class ApiServer {
                 sendJson(ex, 500, "{\"code\":-1,\"msg\":\"cannot write config.sites.json\"}");
                 return;
             }
+            // key 还在但 api 换了的站：清掉旧的停用/健康记录，别压住新站
+            pruneHealthForChangedApi(existingSites, plan.optJSONArray("sites"));
 
             // 重建站点表。loadMultiInstances 只在 main() 里跑一次，导入后必须再跑，
             // 否则 /api/sites 还是旧表——文件写了但运行时不认，用户会以为导入没生效。
