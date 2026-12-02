@@ -1141,6 +1141,30 @@ fn configure_webview2_debug_port() {
     }
 }
 
+/// 把平台身份写进页面（`html[data-os]`），macOS 圆角 CSS 依赖它。
+///
+/// ★ 为什么不用 setup 里的一次性 `eval`（2026-12-02 实测踩过）：窗口创建时
+/// 页面尚未导航完成，eval 会随首次导航丢掉 —— 表现是"圆角有时有有时没有"。
+/// on_page_load 在每次页面加载完成时触发，重新注入才可靠（页面 reload 也能恢复）。
+///
+/// 非 macOS 平台是空实现：Windows 的圆角走 B4 的 DWM，不依赖这个标记。
+#[cfg(target_os = "macos")]
+fn inject_platform_mark(
+    webview: &tauri::Webview<tauri::Wry>,
+    payload: &tauri::webview::PageLoadPayload,
+) {
+    if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+        let _ = webview.eval("document.documentElement.dataset.os='mac'");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn inject_platform_mark(
+    _webview: &tauri::Webview<tauri::Wry>,
+    _payload: &tauri::webview::PageLoadPayload,
+) {
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // B7：调试端口开关（默认开）。必须在 Builder 之前。
@@ -1148,6 +1172,8 @@ pub fn run() {
     configure_webview2_debug_port();
 
     tauri::Builder::default()
+        // macOS 圆角的平台标记：每次页面加载完成都重新注入（见函数注释）
+        .on_page_load(inject_platform_mark)
         // 文件选择器（导入插件包选 zip）。前端调 plugin:dialog|open，
         // 未注册时前端会退回 window.prompt 手打路径（2026-11-12 补）。
         .plugin(tauri_plugin_dialog::init())
@@ -1188,6 +1214,31 @@ pub fn run() {
             apply_undecorated_frame(&handle);
             #[cfg(windows)]
             install_frame_mode_watcher(&handle);
+
+            /*
+             * macOS 无边框窗口圆角（2026-12-02）：
+             * tauri.macos.conf.json 开了 transparent + shadow，四角圆角由前端
+             * tokens.css 的 `html[data-os='mac']` 块画（根容器自带圆角背景）。
+             * 这里只负责把平台身份告诉页面 —— 判据是编译期常量，前端不用 UA。
+             * 原生全屏（Ctrl+Cmd+F）时去掉圆角，否则屏幕四角会露出桌面。
+             */
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.eval("document.documentElement.dataset.os='mac'");
+                    let wfs = w.clone();
+                    w.on_window_event(move |e| {
+                        if matches!(e, tauri::WindowEvent::Resized(_)) {
+                            let fs = wfs.is_fullscreen().unwrap_or(false);
+                            let _ = wfs.eval(&format!(
+                                "document.documentElement.dataset.fullscreen='{}'",
+                                if fs { "1" } else { "0" }
+                            ));
+                        }
+                    });
+                }
+            }
+
             let app_data = resolve_app_data(&handle);
             let root = resolve_plugins_root(&app_data);
             println!("[plugin] root = {}", root.display());

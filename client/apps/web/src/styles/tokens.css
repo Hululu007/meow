@@ -1437,6 +1437,35 @@ body {
   text-rendering: optimizeLegibility;
 }
 
+/**
+ * macOS 无边框窗口圆角（2026-12-02）。
+ *
+ * tauri.macos.conf.json 把主窗口改成 transparent + shadow —— 窗口层不再有
+ * 不透明底色，四角圆角由这里画：根容器自带圆角 + 主题背景，四角透出桌面。
+ *
+ * ★ 只认 `data-os='mac'`（壳侧 on_page_load 每次页面加载完成注入）：
+ *   Windows / TV / Web / iOS / fpk 永不设这个属性，本段对它们零影响。
+ *   不要改成 data-shell 门控 —— Windows 的窗口底色是深色写死的，亮色主题下
+ *   根容器圆角会在四角漏出深色方块（漏光）。
+ * ★ 半径 26px 对齐 macOS 26 (Tahoe) 的系统窗口圆角；hairline 模拟系统边线。
+ * ★ 原生全屏（Ctrl+Cmd+F）时去掉圆角，否则屏幕四角露桌面；
+ *   data-fullscreen 由壳侧窗口事件（Resized → is_fullscreen）维护。
+ */
+html[data-os='mac'],
+html[data-os='mac'] body {
+  background: transparent;
+}
+html[data-os='mac'] #app {
+  background: var(--color-base);
+  border-radius: 26px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+}
+html[data-os='mac'][data-fullscreen='1'] #app {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 /* 细滚动条 */
 * {
   scrollbar-width: thin;
