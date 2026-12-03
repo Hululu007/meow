@@ -435,8 +435,10 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.version }}
       mirror_tag: fpk-v${{ needs.plan.outputs.version }}
-    secrets:
-      FNDEPOT_TOKEN: ${{ secrets.FNDEPOT_TOKEN }}
+    # ★ inherit 全继承（2026-12-03 实测）：只显式传 FNDEPOT_TOKEN 时，fpk.yml 的
+    #   「注入 fnOS 开发者证书」拿不到 FNPACK_KEY/CRT_B64 → 双腿在缺 Secret
+    #   检查处 exit 1（tag 发版 fpk 全灭，1.4.0 首发踩坑）。
+    secrets: inherit
 
   publish:
     name: 建 draft Release
