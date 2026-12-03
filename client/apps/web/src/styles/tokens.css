@@ -2008,9 +2008,14 @@ html[data-tv='1'] .ai-fab {
        多出来的 1.5rem 是中间 AI 球向上顶出的部分。 */
     --tabbar-clear: calc(4.5rem + env(safe-area-inset-bottom));
   }
-  /* 底部标签栏是 fixed 的，页面内容要自己让出这 56px */
+  /* 底部标签栏是 fixed 的，页面内容要自己让位。
+     ★ 让位用 --tabbar-clear（标签栏本体 4.5rem）而不是 --tabbar-h（6rem）：
+       那多出的 1.5rem 是给中间 AI 球向上顶出预留的，而 AI 球在本查询里已经
+       display:none —— 让位恒多 1.5rem，滚动到底就是一大块背景空白
+       （2026-12-03 fpk 用户报障；iOS 壳走上面 1036 的专用规则不受影响）。
+       AI 独立页（AiView 减 --tabbar-h）仍用 6rem 档，保持球的活动空间语义。 */
   .has-tabbar {
-    padding-bottom: var(--tabbar-h);
+    padding-bottom: var(--tabbar-clear);
   }
   /* 有了「首页 / AI / 设置」标签，右下角悬浮球就是重复入口，而且会压住
      历史/收藏最后一行（小屏上尤其明显）。手机上收起（对话状态在
