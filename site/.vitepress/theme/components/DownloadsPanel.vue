@@ -78,6 +78,16 @@ onMounted(ensureLoaded)
       >
     </header>
 
+    <!--
+      防呆（2026-12-02 用户报障后补）：GitHub Release 里有 30+ 个资产，
+      插件和主程序在同一个列表里，用户已经误把 TV 的 node 运行时插件当主应用装过。
+      站点这里只放主程序，并明确告诉用户插件不用下——应用内按设备自动选。
+    -->
+    <p class="mw-dl-hint">
+      这里只有主程序。Node / Python 运行时、drpy、弹幕等<strong>插件在应用内「设置」里安装</strong>，
+      不需要手动下载（GitHub Release 里带 node / python / drpy 字样的都不是主程序）。
+    </p>
+
     <div class="mw-dl-grid">
       <article class="mw-dl-card">
         <a
@@ -237,6 +247,22 @@ onMounted(ensureLoaded)
   margin-bottom: 14px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--mw-line);
+}
+
+/* 防呆提示：只列主程序、插件应用内装（见模板注释） */
+.mw-dl-hint {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--mw-line);
+  background: var(--mw-card, transparent);
+  color: var(--mw-text-2, var(--mw-text));
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.mw-dl-hint strong {
+  color: var(--mw-text);
 }
 
 .mw-dl-title {

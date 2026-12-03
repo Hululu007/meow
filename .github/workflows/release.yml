@@ -694,6 +694,22 @@ jobs:
           generate_release_notes: false
           files: upload/*
           body: |
+            > **只装一个。** 普通用户只需要下面 5 个主程序里的一个；其余都是插件/清单，
+            > 插件在应用内下载安装，**不要手动装**。
+            >
+            > | 你的设备 | 装这个 |
+            > |---|---|
+            > | 电视 / 盒子 / 投影 | `MeowTV_02_tv_<版本>.apk` |
+            > | Windows | `MeowTV_04_win_setup_<版本>.exe` |
+            > | Apple 芯片 Mac | `MeowTV_05_macos_arm64_<版本>.dmg` |
+            > | Intel Mac | `MeowTV_05_macos_x64_<版本>.dmg` |
+            > | iPhone / iPad | `Meow-unsigned.ipa` |
+            > | 飞牛 NAS | `MeowTV_01_fnos_<arch>_<版本>.fpk` |
+            >
+            > 带 `node` / `python` / `drpy` / `danmu_api` / `ffmpeg` / `pyrt` / `apiserver`
+            > 字样的都是**插件**。手动装到电视上会多出一个「猫窝 X 运行时」图标（能卸：
+            > 打开那个图标点「卸载此插件」，或在电视应用列表里长按它）。
+
             ## 更新说明
 
             ${{ steps.notes.outputs.notes }}
@@ -715,22 +731,22 @@ jobs:
             ### TV
             | 文件 | 说明 |
             |---|---|
-            | `MeowTV_02_tv_<版本>.apk` | TV 空壳，Android 8.0+ |
-            | `MeowTV_02_tv_node_<abi>_<版本>.apk` / `MeowTV_02_tv_python_<abi>_<版本>.apk` | 运行时模块（ABI 用下划线，如 arm64_v8a） |
+            | `MeowTV_02_tv_<版本>.apk` | TV 空壳，Android 8.0+（**普通用户只装这个**） |
+            | `MeowTV_02_tv_node_<abi>_<版本>.apk` / `MeowTV_02_tv_python_<abi>_<版本>.apk` | ⚠️ 运行时插件，别手动装：应用「设置 → 运行时」里下载，ABI 会自动选对 |
 
             ### iOS
             | 文件 | 说明 |
             |---|---|
             | `MeowTV_03_ios_<版本>.ipa` | 未签名 IPA，需自签侧载 / LiveContainer |
-            | `Meow-unsigned.ipa` | 固定名，始终最新（兼容旧链接与侧载教程） |
+            | `Meow-unsigned.ipa` | 固定名，始终最新（与上一行内容相同，任选其一） |
 
             ### Windows PC
             | 文件 | 说明 |
             |---|---|
-            | `MeowTV_04_win_setup_<版本>.exe` | 安装包（NSIS），普通用户选这个 |
+            | `MeowTV_04_win_setup_<版本>.exe` | 安装包（NSIS），**普通用户选这个** |
             | `MeowTV_04_win_bare_<版本>.zip` | 免安装便携版（解压即用，内含 WebView2Loader.dll），排障用 |
-            | `MeowTV_04_win_apiserver_<版本>.zip` | 后端插件（内置 JRE） |
-            | `MeowTV_04_win_<id>_<版本>.zip`（drpy / danmu_api / node / ffmpeg / pyrt） | 其余插件 |
+            | `MeowTV_04_win_apiserver_<版本>.zip` | ⚠️ 后端插件，别手动解压当软件：应用「设置 → 本机插件」里安装 |
+            | `MeowTV_04_win_<id>_<版本>.zip`（drpy / danmu_api / node / ffmpeg / pyrt） | ⚠️ 插件，同上：应用内安装，不要手动解压 |
 
             ### macOS PC
             | 文件 | 说明 |
