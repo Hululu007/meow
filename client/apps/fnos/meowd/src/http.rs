@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::{
     body::Body,
@@ -22,21 +22,22 @@ pub struct AppState {
 
 /// TCP（30010）入口。
 ///
-/// <p>fpk 的 web 构建用 `--base=/app/meow/`（子路径部署要求，见 build-fpk.sh），
+/// <p>fpk 的 web 构建用 `--base=/app/{appname}/`（子路径部署要求，见 build-fpk.sh），
 /// index.html 里所有资源引用都带前缀。但 TCP 监听一直是**裸路径**路由：
-/// 直接打开 `http://<IP>:30010/` 时，浏览器去取 `/app/meow/assets/*.js`，
+/// 直接打开 `http://<IP>:30010/` 时，浏览器去取 `/app/{appname}/assets/*.js`，
 /// 被 SPA fallback 回 index.html（200 text/html）→ HTML 被当 JS 执行报错 →
 /// **纯黑屏**（2026-11-16 用户实测 OECT，手机浏览器全黑）。
 ///
-/// <p>所以 TCP 上同时提供带前缀的入口：根路径 307 到 `/app/meow/`，
+/// <p>所以 TCP 上同时提供带前缀的入口：根路径 307 到 `/app/{appname}/`，
 /// 前缀路由剥掉后再交给同一套应用路由（assets 正常命中）；裸路径照旧
 /// （`/api`、`/assets` 直连仍可用，不破坏已有脚本与探针）。
 pub fn build_router(state: AppState) -> Router {
     let inner = app_routes(state);
-    let nested = format!("{GATEWAY_PREFIX}/");
+    let prefix = gateway_prefix();
+    let nested = format!("{prefix}/");
     Router::new()
         .route("/", get(app_root_redirect))
-        .route(GATEWAY_PREFIX, get(app_root_redirect))
+        .route(prefix, get(app_root_redirect))
         .nest_service(nested.as_str(), inner.clone())
         .merge(inner)
 }
@@ -44,11 +45,11 @@ pub fn build_router(state: AppState) -> Router {
 /// 根路径 → 带前缀入口。
 ///
 /// ★ 只在 TCP 路由里挂：网关路由（unix）收到的是**已剥掉前缀**的路径，
-///   若那里也跳 `/app/meow/` 会 302 回网关前缀、再剥前缀、再 302 —— 死循环。
+///   若那里也跳 `/app/{appname}/` 会 302 回网关前缀、再剥前缀、再 302 —— 死循环。
 async fn app_root_redirect() -> Response {
     Response::builder()
         .status(StatusCode::TEMPORARY_REDIRECT)
-        .header(header::LOCATION, format!("{GATEWAY_PREFIX}/"))
+        .header(header::LOCATION, format!("{}/", gateway_prefix()))
         .body(Body::empty())
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -152,7 +153,19 @@ fn apply_cors(res: &mut Response, origin: &str) {
 /// 飞牛微应用入口前缀。网关（trim_http_cgi）是**带前缀**转发到 unix socket 的
 /// （对照第三方样本 fn-installer：它自己在服务端剥 `/app/fn-installer`），
 /// 所以剥前缀必须由我们做。只挂在 unix listener 上，TCP 30010 仍是裸路径。
-pub const GATEWAY_PREFIX: &str = "/app/meow";
+///
+/// ★ 前缀**必须跟 manifest 的 appname 走**（实测 2026-12-03）：fnOS 网关按
+///   `/app/{appname}` 强制注册路由，ui/config 里写别的 gatewayPrefix 会被忽略
+///   —— 包名从 meow 改成 com.meow.player 后，写死 `/app/meow` 的旧常量导致
+///   网关入口全 404（TCP 直连正常，unix 入口 Not Found）。所以运行时从
+///   TRIM_APPNAME 推导；不在 fnOS 环境（无该变量）时退回旧值兜底。
+pub fn gateway_prefix() -> &'static str {
+    static PREFIX: OnceLock<String> = OnceLock::new();
+    PREFIX.get_or_init(|| match std::env::var("TRIM_APPNAME") {
+        Ok(app) if !app.trim().is_empty() => format!("/app/{}", app.trim()),
+        _ => "/app/meow".to_string(),
+    })
+}
 
 /// 网关入口：`nest_service` 在**路由匹配阶段**就剥掉 `/app/meow/`
 /// （`/app/meow/healthz` → `/healthz`、`/app/meow/api/*` → `/api/*`）。
@@ -163,17 +176,18 @@ pub fn build_gateway_router(state: AppState) -> Router {
     // ★ 用 app_routes 而不是 build_router：后者带"根路径 307 到 /app/meow/"，
     //   而网关收到的是**已剥前缀**的路径，"/" 再跳回前缀会 302 死循环。
     let inner = app_routes(state).layer(middleware::from_fn(set_forwarded_prefix));
-    let nested = format!("{GATEWAY_PREFIX}/");
+    let prefix = gateway_prefix();
+    let nested = format!("{prefix}/");
     Router::new()
         // iframe 入口 url 不带尾斜杠（与 FnDepot 一致），统一 301 过去
-        .route(GATEWAY_PREFIX, get(gateway_redirect))
+        .route(prefix, get(gateway_redirect))
         .nest_service(nested.as_str(), inner)
 }
 
 async fn gateway_redirect(req: Request<Body>) -> Response {
     let location = match req.uri().query() {
-        Some(q) => format!("{GATEWAY_PREFIX}/?{q}"),
-        None => format!("{GATEWAY_PREFIX}/"),
+        Some(q) => format!("{}/?{q}", gateway_prefix()),
+        None => format!("{}/", gateway_prefix()),
     };
     Response::builder()
         .status(StatusCode::MOVED_PERMANENTLY)
@@ -188,7 +202,7 @@ async fn set_forwarded_prefix(mut req: Request<Body>, next: Next) -> Response {
     if !req.headers().contains_key("x-forwarded-prefix") {
         req.headers_mut().insert(
             HeaderName::from_static("x-forwarded-prefix"),
-            HeaderValue::from_static(GATEWAY_PREFIX),
+            HeaderValue::from_str(gateway_prefix()).expect("gateway prefix is a valid header value"),
         );
     }
     next.run(req).await
@@ -238,7 +252,7 @@ mod tests {
             api_bind: "127.0.0.1".to_string(),
             api_port: 1, // 测试只断言壳路由，不 probe 后端
             app_dest: root.clone(),
-            gateway_socket: root.join("meow.sock"),
+            gateway_socket: root.join("meowtv.sock"),
             pkg_var: root.join("var"),
             web_dir: web,
             seed_dir: root.join("seed"),

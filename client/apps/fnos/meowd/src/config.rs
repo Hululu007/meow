@@ -15,7 +15,7 @@ pub struct Config {
     pub api_port: u16,
     /// `$TRIM_APPDEST`：应用载荷目录（升级时整目录被替换）
     pub app_dest: PathBuf,
-    /// 网关（micro_app）用的 unix socket，默认 `$TRIM_APPDEST/meow.sock`。
+    /// 网关（micro_app）用的 unix socket，默认 `$TRIM_APPDEST/meowtv.sock`。
     ///
     /// 放 appdest 而不是 pkg_var：飞牛网关按 `ui/config.gatewaySocket` 在 appdest 里找文件；
     /// socket 是运行态不是数据，升级整目录替换后由进程启动时重建即可。
@@ -37,7 +37,7 @@ impl Config {
             .clone()
             .unwrap_or_else(|| app_dest.join("var"));
         let gateway_socket = env_path("MEOW_GATEWAY_SOCKET")
-            .unwrap_or_else(|| app_dest.join("meow.sock"));
+            .unwrap_or_else(|| app_dest.join("meowtv.sock"));
 
         let mut cfg = Config {
             bind: std::env::var("MEOW_SHELL_BIND").unwrap_or_else(|_| "0.0.0.0".to_string()),
