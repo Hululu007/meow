@@ -1860,6 +1860,30 @@ public class ApiServer {
                 return;
             }
             /*
+             * 出站体检（2026-12-03 飞牛论坛反馈）。
+             *
+             * 用户那边的"源返回空/直播黑屏"最终查明是 fnOS 防火墙拦了**出站**
+             * 端口：放行几个端口后同一批源立刻可用。应用要能把这件事提前指出来，
+             * 而不是让用户对着"返回空数据"猜。
+             *
+             * GET  /api/egress          → 运行时失败画像（host:port + 分类）
+             * POST /api/egress/audit    → 从当前配置提取目标端口并 TCP 探活
+             *
+             * 必须显式注册：否则会被下面的站点分派当成 site="egress"。
+             */
+            if ("/api/egress".equals(path)) {
+                sendJson(ex, 200, egressReportJson());
+                return;
+            }
+            if ("/api/egress/audit".equals(path)) {
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    sendJson(ex, 405, "{\"code\":-1,\"msg\":\"use POST\"}");
+                    return;
+                }
+                sendJson(ex, 200, egressAuditJson());
+                return;
+            }
+            /*
              * 搜索结果缓存：GET 看统计，DELETE 清空。
              *
              * 清空的需求很实际：缓存 TTL 是有结果的 2 小时，
@@ -4283,6 +4307,187 @@ public class ApiServer {
      * "现在打不开"不等于"以后都打不开"（源站临时维护很常见），强制校验会把
      * 用户挡在门外，而直播源本来就该允许先存着。
      */
+    // ---------------------------------------------------------------- 出站体检
+
+    /** 最近一次出站体检结果（GET /api/egress 回给 UI，省得前端自己存）。 */
+    private static volatile JSONObject lastEgressAudit;
+
+    /**
+     * 从当前配置里提取需要探活的目标：站点 api（http/https）+ 直播源 url。
+     *
+     * <p>只收**配置里写明的 URL**：
+     * <ul>
+     *   <li>jar 站的 api 是 {@code csp_Xxx}，真实域名在 jar 里，这里看不到 ——
+     *       这类站的失败靠 {@link core.EgressStats} 的运行时画像补；</li>
+     *   <li>不解析 ext 里的子 URL：形状太杂（对象/数组/转义），v1 不做猜测。</li>
+     * </ul>
+     */
+    private static JSONArray egressTargets() {
+        Map<String, JSONObject> map = new LinkedHashMap<>();
+        try {
+            JSONObject cfg = loadConfigSites();
+            JSONArray sites = cfg.optJSONArray("sites");
+            if (sites != null) {
+                for (int i = 0; i < sites.length(); i++) {
+                    JSONObject s = sites.optJSONObject(i);
+                    if (s == null) continue;
+                    String api = s.optString("api", "").trim();
+                    String name = s.optString("name", s.optString("key", ""));
+                    addEgressTarget(map, api, "站点 " + name);
+                }
+            }
+            JSONArray lives = livesWithBuiltin();
+            for (int i = 0; i < lives.length(); i++) {
+                JSONObject l = lives.optJSONObject(i);
+                if (l == null) continue;
+                addEgressTarget(map, l.optString("url", ""), "直播 " + l.optString("name", ""));
+            }
+        } catch (Throwable t) {
+            System.out.println("[egress] targets failed: " + t);
+        }
+        JSONArray out = new JSONArray();
+        for (JSONObject o : map.values()) out.put(o);
+        return out;
+    }
+
+    private static void addEgressTarget(Map<String, JSONObject> map, String url, String ref) {
+        String[] hp = core.EgressStats.hostPort(url);
+        if (hp == null) return;
+        String key = hp[0] + ":" + hp[1];
+        try {
+            JSONObject o = map.get(key);
+            if (o == null) {
+                o = new JSONObject()
+                        .put("host", hp[0])
+                        .put("port", Integer.parseInt(hp[1]))
+                        .put("refs", new JSONArray());
+                map.put(key, o);
+            }
+            if (ref == null || ref.trim().isEmpty()) return;
+            JSONArray refs = o.optJSONArray("refs");
+            if (refs == null || refs.length() >= 4) return;
+            for (int i = 0; i < refs.length(); i++) {
+                if (ref.equals(refs.optString(i))) return;
+            }
+            refs.put(ref.trim());
+        } catch (Throwable ignored) {
+            /* 单条坏了不影响整表 */
+        }
+    }
+
+    /** GET /api/egress：运行时失败画像 + 最近一次体检结果。 */
+    private static String egressReportJson() throws Exception {
+        JSONObject out = new JSONObject()
+                .put("ok", true)
+                .put("observed", core.EgressStats.snapshot());
+        JSONObject last = lastEgressAudit;
+        out.put("lastAudit", last == null ? JSONObject.NULL : last);
+        return out.toString();
+    }
+
+    /**
+     * POST /api/egress/audit：对配置里的目标做 TCP 探活。
+     *
+     * <p>判据是"能否建立 TCP 连接"，不做 TLS/HTTP 请求：
+     * 出站防火墙拦的是端口，连不上就是连不上；HTTP 403 之类属于源站行为，
+     * 混进来会让"端口被拦"的结论失真。
+     *
+     * <p>2 秒超时 + 12 并发：41 个源通常 20 多个唯一 host:port，
+     * 最坏 2~4 秒出结果，设置页点一下不会觉得卡。
+     */
+    private static String egressAuditJson() throws Exception {
+        JSONArray targets = egressTargets();
+        List<JSONObject> results = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(
+                Math.min(12, Math.max(2, targets.length())));
+        try {
+            List<Future<JSONObject>> futures = new ArrayList<>();
+            for (int i = 0; i < targets.length(); i++) {
+                final JSONObject t = targets.getJSONObject(i);
+                futures.add(pool.submit(() -> probeEgressTarget(t)));
+            }
+            for (Future<JSONObject> f : futures) {
+                try {
+                    results.add(f.get(20, TimeUnit.SECONDS));
+                } catch (Throwable ignored) {
+                    /* 单个目标超时/异常：不拖垮整次体检 */
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        int ok = 0, timeout = 0, refused = 0, dns = 0, other = 0;
+        for (JSONObject o : results) {
+            String k = o.optString("kind", "");
+            if ("ok".equals(k)) ok++;
+            else if ("timeout".equals(k)) timeout++;
+            else if ("refused".equals(k)) refused++;
+            else if ("dns".equals(k)) dns++;
+            else other++;
+        }
+        // 疑似被拦的排最前面，用户一眼看到要放行什么
+        results.sort((a, b) -> rankEgressKind(a.optString("kind", ""))
+                - rankEgressKind(b.optString("kind", "")));
+        JSONArray arr = new JSONArray();
+        for (JSONObject o : results) arr.put(o);
+        JSONObject out = new JSONObject()
+                .put("ok", true)
+                .put("generatedAt", System.currentTimeMillis())
+                .put("total", results.size())
+                .put("okCount", ok)
+                .put("timeoutCount", timeout)
+                .put("refusedCount", refused)
+                .put("dnsCount", dns)
+                .put("otherCount", other)
+                .put("targets", arr);
+        lastEgressAudit = out;
+        return out.toString();
+    }
+
+    /** 排序权重：越可能"被出站拦"越靠前。 */
+    private static int rankEgressKind(String kind) {
+        switch (kind) {
+            case "timeout": return 0;
+            case "dns": return 1;
+            case "unreachable": return 2;
+            case "refused": return 3;
+            case "tls": return 4;
+            case "socket": return 5;
+            case "other": return 6;
+            default: return 7;   // ok
+        }
+    }
+
+    private static JSONObject probeEgressTarget(JSONObject t) throws Exception {
+        String host = t.optString("host", "");
+        int port = t.optInt("port", 0);
+        long t0 = System.currentTimeMillis();
+        String kind = "ok";
+        String detail = "";
+        java.net.Socket s = null;
+        try {
+            s = new java.net.Socket();
+            s.connect(new java.net.InetSocketAddress(host, port), 2000);
+        } catch (Throwable e) {
+            kind = core.EgressStats.classify(e);
+            String m = e.getMessage();
+            detail = e.getClass().getSimpleName() + (m == null || m.isEmpty() ? "" : ": " + m);
+        } finally {
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        JSONObject out = new JSONObject(t.toString())
+                .put("ok", "ok".equals(kind))
+                .put("kind", kind)
+                .put("ms", System.currentTimeMillis() - t0);
+        if (!detail.isEmpty()) out.put("detail", detail);
+        return out;
+    }
+
     private static void handleLives(HttpExchange ex) throws Exception {
         String method = ex.getRequestMethod() == null ? "" : ex.getRequestMethod().toUpperCase();
         if ("GET".equals(method) || "HEAD".equals(method)) {
@@ -4527,9 +4732,10 @@ public class ApiServer {
      */
     private static String livePlaylist(String body) {
         JSONObject out = new JSONObject();
+        String url = "";
         try {
             JSONObject req = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
-            String url = req.optString("url", "");
+            url = req.optString("url", "");
             if (url.isEmpty()) {
                 out.put("ok", false).put("msg", "url required");
                 return out.toString();
@@ -4569,8 +4775,32 @@ public class ApiServer {
             }
             return out.toString();
         } catch (Throwable t) {
+            /*
+             * 失败原因要能直接指导用户：原来只回 "parse failed: <异常>"，
+             * 用户分不清是源站挂了还是本机防火墙拦了出站（2026-12-03 飞牛论坛）。
+             */
+            String kind = core.EgressStats.classify(t);
+            String[] hp = core.EgressStats.hostPort(url);
+            String where = hp == null ? "" : "（" + hp[0] + ":" + hp[1] + "）";
+            String msg;
+            switch (kind) {
+                case "timeout":
+                    msg = "连接源站超时" + where
+                            + "：若部署机（如飞牛）防火墙限制出站，请放行该端口后重试";
+                    break;
+                case "refused":
+                    msg = "源站端口拒绝连接" + where + "：源站服务未启动或已下线";
+                    break;
+                case "dns":
+                    msg = "源站域名解析失败" + where;
+                    break;
+                default:
+                    msg = "连接源站失败" + where + "：" + t.getClass().getSimpleName();
+                    break;
+            }
+            core.EgressStats.recordFromUrl(url, t, "直播");
             try {
-                out.put("ok", false).put("msg", "parse failed: " + t);
+                out.put("ok", false).put("msg", msg);
             } catch (Exception ignored) {
             }
             return out.toString();
@@ -14274,6 +14504,9 @@ public class ApiServer {
         } catch (IOException e) {
             // 代理失败必须留痕：否则"偶尔进不去播放页"永远查不到原因
             core.LogBuffer.warn("stream", "代理失败 " + core.LogBuffer.scrub(url) + " -> " + e);
+            // 播放/直播拉流也按 host:port 记一笔：这两个场景的"黑屏"最容易被
+            // 误判成播放器问题，其实常常是出站端口被拦（见 EgressStats 的注释）
+            core.EgressStats.recordFromUrl(current, e, "播放");
             sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(e)) + "}");
             return;
         }

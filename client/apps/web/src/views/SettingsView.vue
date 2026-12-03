@@ -68,7 +68,9 @@ import { useAppStore } from '@/stores/app'
 import { listHistory } from '@/stores/history'
 import {
   addLiveSource,
+  auditEgress,
   discardConfigBackup,
+  fetchEgressReport,
   fetchLives,
   fetchLivePlaylist,
   getConfigBackup,
@@ -90,6 +92,8 @@ import {
   type ConfigImportResult,
   type ConfigSkippedSite,
   type DepotEntry,
+  type EgressObserved,
+  type EgressTarget,
   type ImportConflict,
   type ImportMode,
   type LiveSource,
@@ -1742,6 +1746,93 @@ async function clearSearchCacheNow() {
   }
 }
 
+// ---------------------------------------------------------------- 出站体检
+//
+// 飞牛论坛 2026-12-03 反馈：源"返回空 / 直播黑屏"的一个常见根因是部署机
+// （fnOS）防火墙拦了**出站**端口——用户放行几个端口后同一批源立刻可用。
+// 应用侧能做的两件事：
+//   ① 主动探活：从当前配置提取站点 api / 直播源 URL 的 host:port，
+//      由后端做 TCP 探活，超时=疑似被拦；
+//   ② 被动画像：展示运行时真实失败的 host:port（后端 EgressStats 聚合）。
+// 两条信息都给出"该放行哪些端口"的可行动结论，而不是让用户对着
+// 「返回空数据」猜。
+const egressBusy = ref(false)
+const egressMsg = ref('')
+const egressTargets = ref<EgressTarget[]>([])
+const egressObserved = ref<EgressObserved[]>([])
+const egressLoaded = ref(false)
+
+/** 超时的端口去重排序——这是要给用户"去防火墙放行"的清单。 */
+const egressTimeoutPorts = computed(() => {
+  const set = new Set<number>()
+  for (const t of egressTargets.value) {
+    if (t.kind === 'timeout') set.add(t.port)
+  }
+  return [...set].sort((a, b) => a - b)
+})
+
+const egressHint = computed(() =>
+  egressTimeoutPorts.value.length
+    ? `端口 ${egressTimeoutPorts.value.join('、')} 连接超时：若部署机（如飞牛）限制了出站，` +
+      `请在「防火墙 → 出站规则」放行这些 TCP 端口后重试`
+    : '',
+)
+
+/** 导入完成后的提示（在导入结果下面单独一行，不改写成功文案）。 */
+const cfgEgressHint = ref('')
+
+const EGRESS_KIND_LABEL: Record<string, string> = {
+  ok: '可达',
+  timeout: '超时（疑似被拦）',
+  refused: '拒绝连接（源站未监听）',
+  dns: '域名解析失败',
+  unreachable: '无路由',
+  tls: 'TLS 失败',
+  socket: '连接失败',
+  other: '未知',
+}
+
+function egressKindLabel(k?: string): string {
+  return EGRESS_KIND_LABEL[k || 'other'] || k || '未知'
+}
+
+/** 展示上限：TV 上列表太长没法看，完整结果去后端日志/复制。 */
+const EGRESS_SHOW_MAX = 8
+
+async function runEgressAudit(opts: { silent?: boolean } = {}) {
+  if (egressBusy.value) return
+  egressBusy.value = true
+  if (!opts.silent) egressMsg.value = '正在检测…'
+  try {
+    const r = await auditEgress()
+    egressTargets.value = r.targets || []
+    const blocked = egressTimeoutPorts.value
+    egressMsg.value = blocked.length
+      ? `检测 ${r.total ?? 0} 个目标：${blocked.length} 个端口超时（疑似被出站拦截）`
+      : `检测 ${r.total ?? 0} 个目标：全部可达`
+    cfgEgressHint.value = blocked.length ? egressHint.value : ''
+  } catch (e: any) {
+    if (!opts.silent) egressMsg.value = `检测失败：${e?.message || e}`
+  } finally {
+    egressBusy.value = false
+  }
+}
+
+/** 运行时失败画像 + 最近一次体检结果（进维护区才拉）。 */
+async function ensureEgress() {
+  if (egressLoaded.value) return
+  egressLoaded.value = true
+  try {
+    const r = await fetchEgressReport()
+    egressObserved.value = r.observed || []
+    if (r.lastAudit?.targets?.length) {
+      egressTargets.value = r.lastAudit.targets
+    }
+  } catch {
+    /* 旧后端没有这个端点：静默不显示 */
+  }
+}
+
 const showSites = ref(false)
 const extCount = computed(() => store.sites.filter((s) => s.ext).length)
 /**
@@ -3118,6 +3209,11 @@ async function doImportConfig() {
     } catch {
       /* 健康检查失败不影响导入结果 */
     }
+    // 出站体检后台跑（不阻塞导入结果展示）：结果出来在导入结果下面给出
+    // "放行哪些端口"的提示。为什么不阻塞：jar 转换本身已经很慢，
+    // 体检最坏 2~4 秒，挤在一起体验更差。
+    cfgEgressHint.value = ''
+    void runEgressAudit({ silent: true })
     // 导入后旧配置已进备份，「恢复上一次」按钮要立刻可用
     cfgBackup.value = r.backup || { exists: false }
     // 站点表变了：立刻刷新，否则用户看到的还是旧列表
@@ -5822,6 +5918,8 @@ async function scrollToSec(id: string) {
   // 进"数据与维护"时刷新一次缓存统计：数字是文案的一部分，
   // 不刷新会一直显示上次打开时的旧值
   if (id === 'maint') void loadSearchCacheStats()
+  // 出站体检：进「维护」才拉运行时画像（探活是用户手动点的）
+  if (id === 'maint') void ensureEgress()
   // 直播源同理：点到这一栏才拉（见 ensureLives 的注释）
   if (id === 'live') void ensureLives()
   /*
@@ -5954,6 +6052,7 @@ async function gotoSelector(sel: string) {
 // 滚到「直播源」时补拉：点导航由 scrollToSec 触发，纯滚动由这里补
 watch(activeSec, (id) => {
   if (id === 'live') void ensureLives()
+  if (id === 'maint') void ensureEgress()
 })
 
 function onScrollSpy() {
@@ -7693,6 +7792,11 @@ onBeforeUnmount(() => {
         :class="cfgMsgOk ? 'text-ok' : 'text-hot'"
       >
         {{ cfgMsg }}
+      </p>
+      <!-- 导入后的出站体检结论（后台异步跑完才出现）：飞牛防火墙拦出站时
+           这一条比"导入成功但源都搜不到"有用得多。 -->
+      <p v-if="cfgEgressHint" class="mt-1.5 text-[11px] leading-relaxed text-amber-400">
+        {{ cfgEgressHint }}
       </p>
       <p v-else-if="cfgSummary" class="mt-1.5 text-[11px] text-ink-3">
         上次导入：{{ cfgSummary.sites }}/{{ cfgSummary.total }} 站
@@ -9553,6 +9657,66 @@ onBeforeUnmount(() => {
         里面的列表容器算出来 clientHeight=0，整块不可见。
         展开时只需要"别被 shrink 掉"，用 `shrink-0` 就够；
         高度由列表的 min-h/max-h 自己决定。 -->
+      <!-- ── 出站体检 ──
+        飞牛论坛 2026-12-03：源"返回空 / 直播黑屏"的一个常见根因是部署机
+        （fnOS）防火墙拦了**出站**端口——用户放行几个端口后同一批源立刻可用。
+        这里给两个可行动信息：探活结果（哪个端口连不上）+ 运行时失败画像。
+        放在「维护」而不是「连接」：它回答的是"为什么源不可用"，不是"后端在哪"。 -->
+      <div class="set-sub mt-3 border-t border-line pt-3">
+        <span class="font-medium text-ink-2">出站端口</span>
+        <span>检测源站/直播端口从部署机是否可达</span>
+        <span class="flex-1" />
+        <button
+          class="rounded-md px-3 py-1.5 text-xs font-medium"
+          :class="egressBusy ? 'bg-card' : 'bg-accent text-on-accent hover:bg-accent-dim'"
+          :disabled="egressBusy"
+          @click="runEgressAudit()"
+        >
+          {{ egressBusy ? '检测中…' : '开始检测' }}
+        </button>
+      </div>
+      <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
+        源「返回空 / 直播黑屏」但源站本身没坏时，常见原因是部署机（飞牛）防火墙拦了出站。
+        检测只探配置里写明的地址，不访问其它目标。
+      </p>
+      <p v-if="egressMsg" class="mt-1.5 text-[11px] text-accent">{{ egressMsg }}</p>
+      <p v-if="egressHint" class="mt-1.5 text-[11px] leading-relaxed text-amber-400">
+        {{ egressHint }}
+      </p>
+      <div v-if="egressTargets.length" class="mt-2 space-y-1">
+        <div
+          v-for="t in egressTargets.slice(0, EGRESS_SHOW_MAX)"
+          :key="t.host + ':' + t.port"
+          class="flex items-center gap-2 text-xs"
+        >
+          <span class="font-mono text-accent">{{ t.host }}:{{ t.port }}</span>
+          <span :class="t.kind === 'ok' ? 'text-ink-3' : 'text-amber-400'">
+            {{ egressKindLabel(t.kind) }}
+          </span>
+          <span class="min-w-0 flex-1 truncate text-[11px] text-ink-3">
+            {{ (t.refs || []).join('、') }}
+          </span>
+        </div>
+        <p v-if="egressTargets.length > EGRESS_SHOW_MAX" class="text-[11px] text-ink-3">
+          共 {{ egressTargets.length }} 个目标，只显示前 {{ EGRESS_SHOW_MAX }} 个
+        </p>
+      </div>
+      <div v-if="egressObserved.length" class="mt-2">
+        <span class="block text-[11px] text-ink-3">最近出站失败（运行时记录）</span>
+        <div class="mt-1 space-y-1">
+          <div
+            v-for="o in egressObserved.slice(0, EGRESS_SHOW_MAX)"
+            :key="o.host + ':' + o.port"
+            class="flex items-center gap-2 text-xs"
+          >
+            <span class="font-mono text-accent">{{ o.host }}:{{ o.port }}</span>
+            <span class="text-amber-400">{{ egressKindLabel(o.kind) }} × {{ o.count }}</span>
+            <span class="min-w-0 flex-1 truncate text-[11px] text-ink-3">
+              {{ (o.refs || []).join('、') }}
+            </span>
+          </div>
+        </div>
+      </div>
       <div class="set-sub mt-3 border-t border-line pt-3">
         <span class="font-medium text-ink-2">备份与诊断</span>
         <span>备份可搬走；日志与重置用来排障</span>

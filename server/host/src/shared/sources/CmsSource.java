@@ -511,6 +511,12 @@ public final class CmsSource {
             // 只写"失败"在两边都查不出原因
             core.LogBuffer.warn("cms", base + " 请求异常: " + t.getClass().getSimpleName()
                     + " " + String.valueOf(t.getMessage()));
+            /*
+             * 出站画像：CSM 站（api 是 http 地址）的失败最容易和"防火墙拦出站"
+             * 混淆——用户看到的是返回空数据，日志里也只是一行异常。这里按
+             * host:port 记一笔，设置页的「出站体检」就能把超时端口列出来。
+             */
+            core.EgressStats.recordFromUrl(base, t, "CMS");
             return null;
         } finally {
             if (c != null) c.disconnect();

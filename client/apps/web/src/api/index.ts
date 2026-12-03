@@ -2290,6 +2290,75 @@ export async function getImportJobState(): Promise<ConfigImportResult> {
   return request<ConfigImportResult>('/api/config/import', { timeout: 20_000 })
 }
 
+// ---------------------------------------------------------------- 出站体检（egress）
+
+/** 一个被探活/被观测到的出站目标。 */
+export interface EgressTarget {
+  host: string
+  port: number
+  /** 探活结果：true=TCP 连得上 */
+  ok?: boolean
+  /**
+   * 分类：ok / timeout / refused / dns / unreachable / tls / socket / other。
+   * **timeout 最值得提示**：连接被静默丢弃，典型是防火墙/运营商拦出站。
+   */
+  kind?: string
+  ms?: number
+  detail?: string
+  /** 谁在用这个 host:port（站点名 / 直播源名） */
+  refs?: string[]
+}
+
+/** 运行时失败画像（不是探活，是被动记录的真实失败）。 */
+export interface EgressObserved {
+  host: string
+  port: number
+  kind: string
+  detail?: string
+  count: number
+  firstAt?: number
+  lastAt?: number
+  refs?: string[]
+}
+
+export interface EgressAuditResult {
+  ok?: boolean
+  generatedAt?: number
+  total?: number
+  okCount?: number
+  timeoutCount?: number
+  refusedCount?: number
+  dnsCount?: number
+  otherCount?: number
+  targets?: EgressTarget[]
+}
+
+export interface EgressReport {
+  ok?: boolean
+  observed?: EgressObserved[]
+  lastAudit?: EgressAuditResult | null
+}
+
+/**
+ * 对当前配置里的站点/直播源端口做 TCP 探活。
+ *
+ * 结果里的 timeout = 连接被静默丢弃，最可能是部署机（飞牛）防火墙拦了**出站**，
+ * UI 据此给出"放行哪些端口"的可行动提示。只探配置里写明的 host:port，
+ * 不接收任意目标，避免变成端口扫描器。
+ */
+export async function auditEgress(): Promise<EgressAuditResult> {
+  return request<EgressAuditResult>('/api/egress/audit', {
+    method: 'POST',
+    body: {},
+    timeout: 25_000,
+  })
+}
+
+/** 读运行时失败画像 + 最近一次体检结果。 */
+export async function fetchEgressReport(): Promise<EgressReport> {
+  return request<EgressReport>('/api/egress', { timeout: 15_000 })
+}
+
 // ---------------------------------------------------------------- 直播源（config.lives）
 
 /** config.lives 里的一条直播源。 */
