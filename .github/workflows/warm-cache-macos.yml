@@ -11,9 +11,10 @@
 # save**（tag 构建只 restore），不在 main 烘一次，release 的 tag job 就要全量
 # 重建 6 插件 ×2 架构（15–25 分钟）。
 #
-# 两个 workflow 的 mac job 与 release 共用 concurrency group（mac-<arch>，
-# 见 _pc_macos.yml），排队发生在 concurrency 队列、不计入 GitHub 的 15 分钟
-# mac 排队窗口——所以预热与发版同时段跑也不会互相取消（1.3.13 实测）。
+# 两个 workflow 的 mac job 与 release 共用 concurrency group（mac-build，
+# 见 _pc_macos.yml）。2026-12-03 起 _pc_macos.yml 是**单 job 双架构**，
+# 预热与发版各占这一个槽 → 天然串行、互不取消；也只向 macOS 池要**一个**
+# runner（改造前每架构一个 job，第二个常撞「排队满 15 分钟被平台取消」）。
 name: warm-cache-macos
 
 on:
