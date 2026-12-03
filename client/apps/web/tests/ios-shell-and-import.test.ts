@@ -275,6 +275,19 @@ describe('iOS：导航失效（2026-11-25）', () => {
   })
 })
 
+describe('首次进入顶栏点击无响应（2026-12-03 Safari 竖屏）', () => {
+  it('预热不再只限 iOS 壳，且裸奔窗口从 3~8s 收到 ≤1s', () => {
+    // Safari 是 web 壳：旧版 `if (!isIosShell()) return` 让它永不预热 →
+    // 首次进入懒加载 chunk 未就绪，router.push 静默中止 = 顶栏点了没反应。
+    expect(webMain).not.toContain('if (!isIosShell()) return')
+    // 旧延迟 8000/3000 已移除，新兜底 ≤1000/600
+    expect(webMain).not.toContain('timeout: 8000')
+    expect(webMain).not.toContain('setTimeout(run, 3000)')
+    expect(webMain).toContain('timeout: 1000')
+    expect(webMain).toContain('setTimeout(run, 600)')
+  })
+})
+
 describe('iOS：播放页（2026-11-25）', () => {
   it('音量走 MPVolumeView 系统桥；手势与底栏共用 applyVolumePct', () => {
     expect(systemVolumeSwift).toContain('MPVolumeView')

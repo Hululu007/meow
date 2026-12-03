@@ -12,7 +12,6 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
-import { isIosShell } from './compat/shell'
 import './styles/tokens.css'
 // 老内核（Chrome < 88）的降级规则。必须排在 tokens.css 之后：
 // 它靠"写在 @layer 之外"压过 Tailwind 的 utilities 层，顺序反了会失效。
@@ -483,24 +482,34 @@ async function bootstrap() {
   }
   installDesktopPrefsBridge()
   createApp(App).use(createPinia()).use(router).mount('#app')
+  // ★ 预热在 mount 之后、空闲时发起（≤1s）：既不抢首屏带宽，
+  //   又把"首次进入点了没反应"的裸奔窗口从旧版 3~8s 收到 ~1s。
   warmLazyRoutes()
   startBackgroundJobs()
 }
 
 /**
- * iOS：首屏后把懒加载路由的 chunk 全部预热到内存。
+ * 首屏后把懒加载路由的 chunk 全部预热到内存。
  *
- * <p>2026-11-25 真机：顶栏搜索 / AI / 直播、详情页「去搜索」与剧集点击全部没反应，
- * 而同一页里的纯前端按钮（切播放源胶囊）正常 —— 这是「导航要拉新 chunk、静态按钮不用」
- * 的典型分界。iOS 的静态服务（9979）在切后台后可能被系统收走，此时所有懒加载
- * chunk 都拉不到，vue-router 会静默中止导航（见 main.ts 的 router.onError）。
+ * <p>2026-11-25 iOS 真机 + 2026-12-03 Safari 竖屏实测：顶栏搜索 / AI / 直播、
+ * 详情页「去搜索」与剧集点击在**首次进入**时全部没反应，而同一页里的纯前端按钮
+ * （切播放源胶囊）正常 —— 这是「导航要拉新 chunk、静态按钮不用」的典型分界。
+ * 静态服务（iOS 9979 / Safari 打开的 Web 服务）首次进入时若还没就绪或很慢，
+ * 所有懒加载 chunk 都拉不到，vue-router 会静默中止导航（见 router.onError）。
  *
- * <p>预热后路由模块常驻 JS 内存，导航不再依赖 9979；StaticServer 的定时探活
+ * <p>预热后路由模块常驻 JS 内存，导航不再依赖静态服务；StaticServer 的定时探活
  * 负责把静态服务本身救回来（下次启动/没预热到的资源）。
- * 只在 iOS 壳跑：TV/PC 的包是本地文件/自带服务器，不需要多占这份内存。
+ *
+ * <p>★★ 两个关键修正（2026-12-03）：
+ *  1. **不再只限 iOS 壳**：Safari / 普通浏览器同样是 web 壳，同样会在首次进入时
+ *     撞上 chunk 未就绪。TV/PC 是本地文件/自带服务器，import 本身就是同步磁盘读，
+ *     预热开销可忽略，全端统一做反而少一条分支。
+ *  2. **延迟大幅缩短**：旧版 mount 后用 requestIdleCallback(8s) / setTimeout(3s)，
+ *     把「首次进入」最需要预热的窗口留成裸奔期；但若改成微任务立刻发，又会和首屏
+ *     抢带宽拖慢首屏。折中：用 requestIdleCallback(timeout 1000) / setTimeout(600)，
+ *     既避开首屏渲染，又把裸奔窗口从 3~8s 收到 ~1s。
  */
 function warmLazyRoutes() {
-  if (!isIosShell()) return
   const run = () => {
     const jobs: Array<{ name: string; load: () => Promise<unknown> }> = []
     for (const r of router.getRoutes()) {
@@ -512,8 +521,8 @@ function warmLazyRoutes() {
       const bad = rs
         .map((r, i) => (r.status === 'rejected' ? jobs[i].name : ''))
         .filter(Boolean)
-      // 留在 launch.log / 服务端日志：真机再报"点导航没反应"时，先看这条
-      // 判断预热有没有成功（失败 = 当时 9979 静态服务已经不健康）。
+      // 留在 launch.log / 服务端日志：再报"点导航没反应"时先看这条，
+      // 判断预热有没有成功（失败 = 当时静态服务/网络不健康）。
       reportClientLog(
         bad.length ? 'warn' : 'info',
         `routes warmed: ${jobs.length - bad.length}/${jobs.length}` +
@@ -521,13 +530,14 @@ function warmLazyRoutes() {
       )
     })
   }
+  // ★ 用空闲回调（≤1s 兜底）：首屏渲染完成后尽快预热，不抢首屏带宽。
   const ric = (
     window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void
     }
   ).requestIdleCallback
-  if (typeof ric === 'function') ric(run, { timeout: 8000 })
-  else window.setTimeout(run, 3000)
+  if (typeof ric === 'function') ric(run, { timeout: 1000 })
+  else window.setTimeout(run, 600)
 }
 
 // ---------------------------------------------------------------- 桌面端偏好桥
