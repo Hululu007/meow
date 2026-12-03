@@ -132,12 +132,19 @@ fn apply_cors(res: &mut Response, origin: &str) {
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("Content-Type,Range,X-Meow-Token"),
+        // ★ 必须与 ApiServer 的白名单逐字一致：浏览器预检要求 allow-headers
+        // 覆盖请求里的**每一个**自定义头，少一个就整条预检失败。
+        // 踩过（2026-12-03 极米投影仪实测）：这里漏了 X-Meow-Trace/Scene/Goal，
+        // 播放请求（在 trace 内必带这三个头）全部 "TypeError: Failed to fetch"，
+        // 而首页/详情不带 trace 头所以正常 —— 表现为"只有播放失败"。
+        HeaderValue::from_static(
+            "Content-Type,Range,X-Meow-Token,X-Meow-Trace,X-Meow-Scene,X-Meow-Goal",
+        ),
     );
     h.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
         HeaderValue::from_static(
-            "Content-Length,Content-Range,Accept-Ranges,X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty",
+            "Content-Length,Content-Range,Accept-Ranges,X-Danmaku-Source,X-Danmaku-Count,X-Danmaku-Total,X-Danmaku-Empty,X-Danmaku-Params",
         ),
     );
 }
