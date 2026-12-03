@@ -42,15 +42,11 @@ describe('后端：出站体检路由与探活', () => {
     expect(api).toContain('s.connect(new java.net.InetSocketAddress(host, port), 2000)')
   })
 
-  it('目标来源 = 站点 api(http) + 直播源 url；jar 的 csp_ 不算', () => {
+  it('目标来源 = 站点 api(http) + 直播源 url + spider jar 内提取', () => {
     expect(api).toContain('addEgressTarget(map, api, "站点 "')
     expect(api).toContain('addEgressTarget(map, l.optString("url", ""), "直播 "')
-    // egressTargets 的站点循环里没有 csp_ 分支
-    const targets = api.slice(
-      api.indexOf('private static JSONArray egressTargets()'),
-      api.indexOf('private static void addEgressTarget'),
-    )
-    expect(targets).not.toContain('csp_')
+    // jar 站（csp_*）由 addSpiderJarTargets 从 jar 字节里提取，配置层没有 URL
+    expect(api).toContain('addSpiderJarTargets(map)')
   })
 
   it('EgressStats 分类：timeout=被拦疑似，refused=源站没开', () => {
@@ -76,6 +72,16 @@ describe('后端：出站体检路由与探活', () => {
   })
 })
 
+describe('后端：jar 站端口提取（肥猫类配置）', () => {
+  it('探活目标包含 spider jar 内的 URL 常量', () => {
+    expect(api).toContain('addSpiderJarTargets(map)')
+    expect(api).toContain('jar 站点包')
+    expect(api).toContain('https?://[A-Za-z0-9.')
+    // 有预算上限：极端包不能把探活拖爆
+    expect(api).toContain('int budget = 48;')
+  })
+})
+
 describe('前端：设置页出站体检 + 导入后提示', () => {
   it('API 客户端：POST /api/egress/audit + GET /api/egress', () => {
     expect(apiIndex).toContain("'/api/egress/audit'")
@@ -87,6 +93,14 @@ describe('前端：设置页出站体检 + 导入后提示', () => {
     expect(settings).toContain('检测源站/直播端口从部署机是否可达')
     expect(settings).toContain('runEgressAudit()')
     expect(settings).toContain('开始检测')
+  })
+
+  it('列表只显示不可达目标（可达的不列）', () => {
+    expect(settings).toContain('egressBad')
+    expect(settings).toContain("egressTargets.value.filter((t) => t.kind && t.kind !== 'ok')")
+    expect(settings).toContain('个不可达，只显示前')
+    // 旧实现把可达目标也列出来的写法不允许再出现
+    expect(settings).not.toContain('egressTargets.slice(0, EGRESS_SHOW_MAX)')
   })
 
   it('超时提示要写到"去哪个防火墙放行"', () => {

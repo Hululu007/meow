@@ -1763,9 +1763,14 @@ const egressObserved = ref<EgressObserved[]>([])
 const egressLoaded = ref(false)
 
 /** 超时的端口去重排序——这是要给用户"去防火墙放行"的清单。 */
+/** 只列不可达的：可达目标对用户没有信息量，列出来反而淹掉要放行的端口。 */
+const egressBad = computed(() =>
+  egressTargets.value.filter((t) => t.kind && t.kind !== 'ok'),
+)
+
 const egressTimeoutPorts = computed(() => {
   const set = new Set<number>()
-  for (const t of egressTargets.value) {
+  for (const t of egressBad.value) {
     if (t.kind === 'timeout') set.add(t.port)
   }
   return [...set].sort((a, b) => a - b)
@@ -1808,7 +1813,7 @@ async function runEgressAudit(opts: { silent?: boolean } = {}) {
     egressTargets.value = r.targets || []
     const blocked = egressTimeoutPorts.value
     egressMsg.value = blocked.length
-      ? `检测 ${r.total ?? 0} 个目标：${blocked.length} 个端口超时（疑似被出站拦截）`
+      ? `检测 ${r.total ?? 0} 个目标：${blocked.length} 个端口超时（疑似被出站拦截），其余 ${r.okCount ?? 0} 个可达`
       : `检测 ${r.total ?? 0} 个目标：全部可达`
     cfgEgressHint.value = blocked.length ? egressHint.value : ''
   } catch (e: any) {
@@ -9685,20 +9690,18 @@ onBeforeUnmount(() => {
       </p>
       <div v-if="egressTargets.length" class="mt-2 space-y-1">
         <div
-          v-for="t in egressTargets.slice(0, EGRESS_SHOW_MAX)"
+          v-for="t in egressBad.slice(0, EGRESS_SHOW_MAX)"
           :key="t.host + ':' + t.port"
           class="flex items-center gap-2 text-xs"
         >
           <span class="font-mono text-accent">{{ t.host }}:{{ t.port }}</span>
-          <span :class="t.kind === 'ok' ? 'text-ink-3' : 'text-amber-400'">
-            {{ egressKindLabel(t.kind) }}
-          </span>
+          <span class="text-amber-400">{{ egressKindLabel(t.kind) }}</span>
           <span class="min-w-0 flex-1 truncate text-[11px] text-ink-3">
             {{ (t.refs || []).join('、') }}
           </span>
         </div>
-        <p v-if="egressTargets.length > EGRESS_SHOW_MAX" class="text-[11px] text-ink-3">
-          共 {{ egressTargets.length }} 个目标，只显示前 {{ EGRESS_SHOW_MAX }} 个
+        <p v-if="egressBad.length > EGRESS_SHOW_MAX" class="text-[11px] text-ink-3">
+          共 {{ egressBad.length }} 个不可达，只显示前 {{ EGRESS_SHOW_MAX }} 个
         </p>
       </div>
       <div v-if="egressObserved.length" class="mt-2">

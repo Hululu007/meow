@@ -4342,12 +4342,68 @@ public class ApiServer {
                 if (l == null) continue;
                 addEgressTarget(map, l.optString("url", ""), "直播 " + l.optString("name", ""));
             }
+            // jar 站（csp_*）的真实域名藏在 spider jar 里，配置上看不到——
+            // 肥猫这类配置导入后探活几乎为空（2026-12-03 用户追问"怎么只有 4 个"）。
+            addSpiderJarTargets(map);
         } catch (Throwable t) {
             System.out.println("[egress] targets failed: " + t);
         }
         JSONArray out = new JSONArray();
         for (JSONObject o : map.values()) out.put(o);
         return out;
+    }
+
+    /**
+     * 扫 spider jar 字节里的 URL 常量，把 jar 站真正要连的 host:port 提出来。
+     *
+     * <p>类文件的字符串常量是原文存储，正则扫就能拿到；提取结果只用于探活与
+     * 提示，不会改变站点行为。budget 限制单次提取总数，防止极端包把探活拖爆。
+     */
+    private static void addSpiderJarTargets(Map<String, JSONObject> map) {
+        java.nio.file.Path jarDir = core.DataPaths.dir("jars");
+        java.util.ArrayList<java.io.File> jarList = new java.util.ArrayList<>();
+        if (jarDir != null) {
+            java.io.File[] all = jarDir.toFile().listFiles();
+            if (all != null) {
+                for (java.io.File f : all) {
+                    // spider jar 两种形态都要扫：dex 原包（字符串在 classes.dex 里）、
+                    // Dex2Jvm 转出的 class 形态（converted/ 下）
+                    if (f.isFile() && f.getName().toLowerCase().endsWith(".jar")) jarList.add(f);
+                }
+                java.io.File conv = new java.io.File(jarDir.toFile(), "converted");
+                java.io.File[] cv = conv.listFiles();
+                if (cv != null) {
+                    for (java.io.File f : cv) {
+                        if (f.isFile() && f.getName().toLowerCase().endsWith(".jar")) jarList.add(f);
+                    }
+                }
+            }
+        }
+        if (jarList.isEmpty()) return;
+        java.util.regex.Pattern urlPattern =
+                java.util.regex.Pattern.compile("https?://[A-Za-z0-9.\\-_~]+(?::\\d{1,5})?");
+        int budget = 48;
+        for (java.io.File j : jarList) {
+            try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(j)) {
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+                while (en.hasMoreElements() && budget > 0) {
+                    java.util.zip.ZipEntry ze = en.nextElement();
+                    // dex jar 一条 classes.dex 装着全部字符串常量，不能按 .class 过滤
+                    if (ze.isDirectory()) continue;
+                    if (ze.getSize() > 12L * 1024 * 1024) continue;
+                    byte[] b = zf.getInputStream(ze).readAllBytes();
+                    java.util.regex.Matcher m =
+                            urlPattern.matcher(new String(b, StandardCharsets.ISO_8859_1));
+                    while (m.find() && budget > 0) {
+                        int before = map.size();
+                        addEgressTarget(map, m.group(), "jar 站点包");
+                        if (map.size() > before) budget--;
+                    }
+                }
+            } catch (Throwable t) {
+                System.out.println("[egress] jar scan " + j.getName() + ": " + t);
+            }
+        }
     }
 
     private static void addEgressTarget(Map<String, JSONObject> map, String url, String ref) {
