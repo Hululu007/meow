@@ -707,8 +707,10 @@ jobs:
             > | 飞牛 NAS | `MeowTV_01_fnos_<arch>_<版本>.fpk` |
             >
             > 带 `node` / `python` / `drpy` / `danmu_api` / `ffmpeg` / `pyrt` / `apiserver`
-            > 字样的都是**插件**。手动装到电视上会多出一个「猫窝 X 运行时」图标（能卸：
-            > 打开那个图标点「卸载此插件」，或在电视应用列表里长按它）。
+            > 字样的都是**插件**：正常在应用「设置」里一键下载安装。
+            > **网络不稳定、应用内下载失败时**，可以手动下载对应插件包，再用应用里的
+            > 「导入本地插件」装。TV 插件是 APK，手动装到电视上会多出一个
+            > 「猫窝 X 运行时」图标（能卸：打开那个图标点「卸载此插件」，或在电视应用列表里长按它）。
 
             ## 更新说明
 
@@ -744,9 +746,9 @@ jobs:
             | 文件 | 说明 |
             |---|---|
             | `MeowTV_04_win_setup_<版本>.exe` | 安装包（NSIS），**普通用户选这个** |
-            | `MeowTV_04_win_bare_<版本>.zip` | 免安装便携版（解压即用，内含 WebView2Loader.dll），排障用 |
-            | `MeowTV_04_win_apiserver_<版本>.zip` | ⚠️ 后端插件，别手动解压当软件：应用「设置 → 本机插件」里安装 |
-            | `MeowTV_04_win_<id>_<版本>.zip`（drpy / danmu_api / node / ffmpeg / pyrt） | ⚠️ 插件，同上：应用内安装，不要手动解压 |
+            | `MeowTV_04_win_portable_<版本>.zip` | 免安装便携版（解压即用，内含 WebView2Loader.dll），排障用 |
+            | `MeowTV_04_win_apiserver_<版本>.zip` | ⚠️ 后端插件：应用「设置 → 本机插件」里安装（内网下载不稳时下这个包导入） |
+            | `MeowTV_04_win_<id>_<版本>.zip`（drpy / danmu_api / node / ffmpeg / pyrt） | ⚠️ 插件：应用内安装；网络不稳时可下载这个包，用「导入本地插件」装 |
 
             ### macOS PC
             | 文件 | 说明 |

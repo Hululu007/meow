@@ -17,7 +17,7 @@
 | 飞牛 fnOS | `MeowTV_01_fnos_x86_<版本>.fpk` / `MeowTV_01_fnos_arm_<版本>.fpk` | [飞牛](/guide/fnos) |
 | 安卓电视 / 投影仪 / 手机 | `MeowTV_02_tv_<版本>.apk` | [TV](/guide/tv) |
 | iPhone / iPad | `Meow-unsigned.ipa`（固定名，始终最新；未签名，要自己签） | [iPhone / iPad](/guide/ios) |
-| Windows 电脑 | `MeowTV_04_win_setup_<版本>.exe`（安装版）<br>`MeowTV_04_win_bare_<版本>.zip`（免安装） | [PC](/guide/pc) |
+| Windows 电脑 | `MeowTV_04_win_setup_<版本>.exe`（安装版）<br>`MeowTV_04_win_portable_<版本>.zip`（免安装） | [PC](/guide/pc) |
 | Mac（Apple 芯片） | `MeowTV_05_macos_arm64_<版本>.dmg` | [macOS 桌面端](/guide/macos) |
 | Mac（Intel） | `MeowTV_05_macos_x64_<版本>.dmg` | 同上 |
 | NAS / 服务器 | **不用下载**：Docker 起后端，浏览器打开 | [Docker](/guide/web-docker) |
@@ -56,7 +56,7 @@
 | `MeowTV_03_ios_<版本>.ipa` | iPhone / iPad（iOS 15+）· 未签名，需 Apple ID 自签侧载，约 101MB |
 | `Meow-unsigned.ipa` | 同上 · 固定名，与上一条同一份（sha256 相同），始终指向最新 |
 | `MeowTV_04_win_setup_<版本>.exe` | Windows · 安装版（NSIS），带开始菜单与卸载，约 5.6MB |
-| `MeowTV_04_win_bare_<版本>.zip` | Windows · 免安装便携版（含运行库 DLL），解压后双击即用，约 26MB |
+| `MeowTV_04_win_portable_<版本>.zip` | Windows · 免安装便携版（含运行库 DLL），解压后双击即用，约 26MB |
 | `MeowTV_05_macos_arm64_<版本>.dmg` | macOS Apple 芯片 · 未签名，右键打开，约 5.4MB |
 | `MeowTV_05_macos_x64_<版本>.dmg` | macOS Intel · 未签名，右键打开，约 5.5MB |
 | `packages.json` | 客户端「检查更新」读的清单，**不用手动下** |

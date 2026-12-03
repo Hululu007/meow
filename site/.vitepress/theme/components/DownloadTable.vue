@@ -45,8 +45,8 @@ const SPECS: Record<string, Spec[]> = {
       note: 'NSIS 安装版，带开始菜单与卸载项',
     },
     {
-      pattern: /^MeowTV_04_win_bare_.*\.zip$/,
-      fallback: (v) => `MeowTV_04_win_bare_${v}.zip`,
+      pattern: /^MeowTV_04_win_portable_.*\.zip$/,
+      fallback: (v) => `MeowTV_04_win_portable_${v}.zip`,
       note: '免安装版，单个 exe 直接运行',
     },
   ],

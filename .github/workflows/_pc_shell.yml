@@ -332,7 +332,10 @@ jobs:
             New-Item -ItemType Directory -Path $portable -Force | Out-Null
             Copy-Item $bare (Join-Path $portable 'meow-player.exe')
             Copy-Item $wv2 (Join-Path $portable 'WebView2Loader.dll')
-            Compress-Archive -Path (Join-Path $portable '*') -DestinationPath (Join-Path $out "MeowTV_04_win_bare_$V.zip") -Force
+            # 名字用 portable 而不是 bare（2026-12-03 用户要求）：
+            # "bare" 在资产列表里看不出是"免安装便携版"，用户分不清它和主程序。
+            # 内容不变（exe + WebView2Loader.dll），只改资产名。
+            Compress-Archive -Path (Join-Path $portable '*') -DestinationPath (Join-Path $out "MeowTV_04_win_portable_$V.zip") -Force
           }
           Get-ChildItem $out | ForEach-Object { Write-Host $_.Name }
 

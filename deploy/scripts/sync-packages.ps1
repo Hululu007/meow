@@ -489,7 +489,9 @@ if ($scope -contains 'meow-pc') {
     if (-not $a) { $a = Find-Asset '04-win-setup-*.exe' }
     if (-not $a) { $a = Find-Asset 'meow-setup-*.exe' }
     if (-not $a) { $a = Find-Asset '*-setup*.exe' | Where-Object { $_.name -notmatch '^\d\d-' } }
-    if (-not $a) { $a = Find-Asset '*.exe' | Where-Object { $_.name -notlike '*bare*' -and $_.name -notmatch '^\d\d-' } }
+    # 最后兜底：任意 exe，但排除便携版（2026-12-03 起资产名是 win_portable；
+    # 旧资产仍叫 win_bare，两个都排掉）与两位序号前缀的其它端产物。
+    if (-not $a) { $a = Find-Asset '*.exe' | Where-Object { $_.name -notlike '*bare*' -and $_.name -notlike '*portable*' -and $_.name -notmatch '^\d\d-' } }
     if ($a) {
         $packages['meow-pc'] = New-Entry $a $appVersion @('windows-x64') '猫窝 Windows'
         Write-Host "  meow-pc  <- $($a.name)  $([math]::Round($a.size/1MB,2))MB" -ForegroundColor Green
