@@ -17297,6 +17297,15 @@ public class ApiServer {
      * 这三条都写进设置页的说明文字里。
      */
     private static final String[][] BUILTIN_LIVES = {
+            /*
+             * vbskycn 社区源（2026-12-03 加，飞牛论坛用户推荐）：
+             * 实测 335 频道，抽样 48 个唯一频道 43% 可播——比 Guovin 那份
+             * （实测 25 天没更新、死链率高）新鲜得多。走 gh-proxy 是因为
+             * 原始 raw.githubusercontent.com 国内拉不到；这条 URL 解析 0.7s。
+             * 分类是「央视/卫视/地方/纪录/电影…」中文体系，放第一位：
+             * liveMerge 的分类归属由源顺序决定，看电视先看到央视。
+             */
+            { "直播源（每日更新·社区维护）", "https://gh-proxy.com/raw.githubusercontent.com/vbskycn/iptv/refs/heads/master/tv/iptv4.m3u" },
             { "公共直播源（每日更新）", "https://guovin.github.io/iptv-api/result.m3u" },
             /*
              * 用 **语言包** 而不是国家包（`countries/cn.m3u`）。
