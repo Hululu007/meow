@@ -36,6 +36,41 @@ const LAST_KEY = 'meow.live.last'
 
 /** 首次起播是否已处理（自动进全屏只做一次） */
 let firstPlayDone = false
+
+/**
+ * mpegts.js 懒加载：http-flv 直播流的解复用器（虎牙转播 metshop 类源）。
+ *
+ * <p>为什么放 plain script：加载器是模块级单例（跨挂载复用），和上面的
+ * cache 一个性质——放 setup 里会每个实例一份。
+ */
+/*
+ * mpegts.js 的 d.ts 是 `declare var Mpegts + export default Mpegts` 形状，
+ * TS 取不到 default 的类型（TS2694），手写最小接口（只用到这三个成员）。
+ */
+type MpegtsCtor = {
+  createPlayer: (mediaDataSource: { type: string; isLive?: boolean; url: string }, config?: Record<string, unknown>) => {
+    on: (event: string, cb: (...args: unknown[]) => void) => void
+    attachMediaElement: (el: HTMLMediaElement) => void
+    load: () => void
+    pause: () => void
+    unload: () => void
+    detachMediaElement: () => void
+    destroy: () => void
+  }
+  isSupported: () => boolean
+  Events: { ERROR: string }
+}
+let mpegtsCtor: MpegtsCtor | null = null
+async function loadMpegts(): Promise<MpegtsCtor | null> {
+  if (mpegtsCtor) return mpegtsCtor
+  try {
+    const mod = await import('mpegts.js')
+    mpegtsCtor = ((mod as unknown as { default?: MpegtsCtor }).default || mod) as MpegtsCtor
+  } catch {
+    mpegtsCtor = null
+  }
+  return mpegtsCtor
+}
 </script>
 
 <script setup lang="ts">
@@ -55,6 +90,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { useOverlayHost } from '@/composables/useOverlayHost'
 import { useRouter } from 'vue-router'
 import Hls from 'hls.js'
+
 import { addLiveSource, fetchLive, fetchLivePlaylist, proxyStream, type LiveChannel, type LiveGroup } from '@/api'
 import { isTvEnv } from '@/composables/useCardCols'
 import {
@@ -173,6 +209,9 @@ const error = ref('')
 
 const video = ref<HTMLVideoElement | null>(null)
 const hls = shallowRef<Hls | null>(null)
+/** mpegts.js 实例（http-flv 直播流：虎牙转播等 metshop 类源） */
+const mpegtsPlayer = shallowRef<any>(null)
+
 /** 播放器容器（全屏对象是它，不是 video —— 控制栏要一起进全屏） */
 const stage = ref<HTMLElement | null>(null)
 /** 初值读一次 document：可能进这一页时全屏已经在（与 VideoPlayer 同一个坑） */
@@ -2546,6 +2585,79 @@ function togglePlay() {
   wake()
 }
 
+/**
+ * hls.js 播放分支（从 switchUrl 抽出来：sniff 路由也要复用它）。
+ */
+function startHls(v: HTMLVideoElement, src: string) {
+  const h = new Hls({ lowLatencyMode: true, maxBufferLength: 20 })
+  h.on(Hls.Events.ERROR, (_e, data) => {
+    if (data.fatal) {
+      error.value = '直播流加载失败，换条线路试试'
+      buffering.value = false
+      // 记录频道健康并立即换线/跳台（#1/#3：不必再等满 6 秒看门狗）
+      markBadAndAdvance(activeUrl.value)
+    }
+    lastHlsError.value = `${data.type}/${data.details}${data.frag ? ' @' + Math.round(data.frag.start) : ''}`
+    // 分片级错误也记一条：能看出"哪个分片在 404"（hls.js 没有独立的 FRAG_LOAD_ERROR 事件，
+    // 分片错误是 ERROR 事件 + details='fragLoadError'）
+    if (data.frag) {
+      fragLog.value.push({ t: Date.now(), ms: -1, level: data.frag.level ?? -1, ok: false })
+      if (fragLog.value.length > 8) fragLog.value.shift()
+    }
+  })
+  // 分片耗时进调试面板：判断"卡"是源站慢还是解码慢，看这里最直接
+  h.on(Hls.Events.FRAG_LOADED, (_e, data) => {
+    const st = data.frag?.stats?.loading
+    const ms = st && st.end && st.start ? Math.round(st.end - st.start) : -1
+    fragLog.value.push({ t: Date.now(), ms, level: data.frag?.level ?? -1, ok: true })
+    if (fragLog.value.length > 8) fragLog.value.shift()
+  })
+  h.loadSource(src)
+  h.attachMedia(v)
+  hls.value = h
+}
+
+/**
+ * http-flv 直播流：mpegts.js 解复用走 MSE。
+ *
+ * <p>为什么需要：IPTV 源里大量频道是 FLV（虎牙转播 metshop 类，实测占 37%），
+ * Chromium 的解复用器不认 FLV —— 表现是"PotPlayer 能放、猫窝放不出"
+ * （2026-12-03 飞牛论坛反馈实测）。MSE 在 Android WebView / WebView2 / 桌面
+ * Chrome 都可用；老内核（Chromium 66）也有 MSE，isSupported() 会兜底。
+ *
+ * <p>参数：直播流关掉 stash（延迟优先），开追帧避免 FLV 堆积延迟越来越大。
+ */
+async function startMpegtsFlv(v: HTMLVideoElement, src: string) {
+  const Mpegts = await loadMpegts()
+  if (!Mpegts || !Mpegts.isSupported()) {
+    error.value = '该频道是 FLV 直播流，当前内核不支持（PotPlayer 类播放器可播）'
+    buffering.value = false
+    return
+  }
+  const p = Mpegts.createPlayer(
+    { type: 'flv', isLive: true, url: src },
+    { enableStashBuffer: false, liveBufferLatencyChasing: true },
+  )
+  p.on(Mpegts.Events.ERROR, () => {
+    error.value = '直播流加载失败，换条线路试试'
+    buffering.value = false
+    markBadAndAdvance(activeUrl.value)
+  })
+  p.attachMediaElement(v)
+  p.load()
+  mpegtsPlayer.value = p
+}
+
+/** 同源代理嗅探 Content-Type（直播地址基本无 CORS 头，直连 fetch 会被拦，走代理没有）。 */
+async function sniffLiveType(src: string): Promise<string> {
+  try {
+    const r = await fetch(src, { headers: { Range: 'bytes=0-15' } })
+    return (r.headers.get('content-type') || '').toLowerCase()
+  } catch {
+    return ''
+  }
+}
+
 function switchUrl(url: string) {
   activeUrl.value = url
   error.value = ''
@@ -2563,35 +2675,38 @@ function switchUrl(url: string) {
   // 直播流同样要走代理：源站普遍校验 Referer，且不允许跨源拉流
   const src = proxyStream(url)
   destroyHls()
-  if (/\.m3u8(\?|$)/i.test(url) && Hls.isSupported()) {
-    const h = new Hls({ lowLatencyMode: true, maxBufferLength: 20 })
-    h.on(Hls.Events.ERROR, (_e, data) => {
-      if (data.fatal) {
-        error.value = '直播流加载失败，换条线路试试'
-        buffering.value = false
-        // 记录频道健康并立即换线/跳台（#1/#3：不必再等满 6 秒看门狗）
-        markBadAndAdvance(activeUrl.value)
-      }
-      lastHlsError.value = `${data.type}/${data.details}${data.frag ? ' @' + Math.round(data.frag.start) : ''}`
-      // 分片级错误也记一条：能看出"哪个分片在 404"（hls.js 没有独立的 FRAG_LOAD_ERROR 事件，
-      // 分片错误是 ERROR 事件 + details='fragLoadError'）
-      if (data.frag) {
-        fragLog.value.push({ t: Date.now(), ms: -1, level: data.frag.level ?? -1, ok: false })
-        if (fragLog.value.length > 8) fragLog.value.shift()
-      }
-    })
-    // 分片耗时进调试面板：判断"卡"是源站慢还是解码慢，看这里最直接
-    h.on(Hls.Events.FRAG_LOADED, (_e, data) => {
-      const st = data.frag?.stats?.loading
-      const ms = st && st.end && st.start ? Math.round(st.end - st.start) : -1
-      fragLog.value.push({ t: Date.now(), ms, level: data.frag?.level ?? -1, ok: true })
-      if (fragLog.value.length > 8) fragLog.value.shift()
-    })
-    h.loadSource(src)
-    h.attachMedia(v)
-    hls.value = h
-  } else {
+  const isM3u8Url = /\.m3u8(\?|$)/i.test(url)
+  const isFlvUrl = /\.flv(\?|$)/i.test(url)
+  if (isM3u8Url && Hls.isSupported()) {
+    startHls(v, src)
+  } else if (isFlvUrl) {
+    void startMpegtsFlv(v, src)
+  } else if (isM3u8Url) {
+    // 内核不支持 MSE（Chromium 66 支持，此分支基本不触发）：交原生 HLS
     v.src = src
+  } else {
+    /*
+     * 无扩展名的直播地址（metshop 虎牙转播 / 快手 MP4 这类）：
+     * 原来这里无脑交给原生 `v.src` —— Chromium 的解复用器不认 FLV，
+     * 于是"PotPlayer 能放、猫窝放不出"（2026-12-03 论坛反馈实测根因）。
+     * 现在先经同源代理嗅探 Content-Type 再路由：FLV → mpegts.js（MSE），
+     * mpegurl → hls.js，其余（mp4 等）保持原生。
+     * 嗅探失败（网络/异常）按原行为走原生，不会比以前更差。
+     */
+    void (async () => {
+      const ct = await sniffLiveType(src)
+      if (ct.includes('flv')) {
+        void startMpegtsFlv(v, src)
+        return
+      }
+      if (ct.includes('mpegurl')) {
+        if (Hls.isSupported()) {
+          startHls(v, src)
+          return
+        }
+      }
+      v.src = src
+    })()
   }
   /*
    * 恢复用户音量。
@@ -2720,6 +2835,20 @@ function clearSkipError() {
 function destroyHls() {
   hls.value?.destroy()
   hls.value = null
+  // mpegts.js 实例同样要在每次换台/卸载时拆掉：不拆的话旧流的 fetch 还在
+  // 后台拉数据，MSE buffer 也不会释放（换台后声音残留的同款问题）。
+  const mp = mpegtsPlayer.value
+  if (mp) {
+    try {
+      mp.pause()
+      mp.unload()
+      mp.detachMediaElement()
+      mp.destroy()
+    } catch {
+      /* 已 destroy 的实例再调会抛，忽略 */
+    }
+    mpegtsPlayer.value = null
+  }
 }
 
 /**

@@ -7818,7 +7818,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 class="px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-40"
-                :class="importMode === 'merge' ? 'bg-card-hover text-ink' : 'bg-field text-ink-2 hover:bg-card-hover'"
+                :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
                 :disabled="mergeBlocked"
                 :title="mergeBlocked ? '两份配置的顶层 jar 不同：并入会保留本地 jar，新配置依赖自己 jar 的站会失效。要合并请先勾选覆盖 jar，或改用切换' : ''"
                 @click="importMode = 'merge'"
