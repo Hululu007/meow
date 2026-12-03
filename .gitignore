@@ -99,6 +99,8 @@ local.properties
 # TV 签名材料（本地生成，不入库）
 client/apps/tv/keystore.properties
 client/apps/tv/*.jks
+# fnOS fpk 开发者签名材料（私钥 / CSR / 证书，本地生成，不入库）
+client/apps/fnos/signing/
 # ============ 临时/验收产物 ============
 # 按前缀忽略：验收脚本与截图都写成 .xxx 形式，避免误入库
 /.mirror/
