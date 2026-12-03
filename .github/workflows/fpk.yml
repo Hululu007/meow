@@ -976,10 +976,15 @@ jobs:
             || fail "fnpack.json 顶层不再是 schema_version / source_info / apps 三键"
           jq -e '.schema_version == "2"' "$IDX" >/dev/null \
             || fail "schema_version 不是 \"2\""
-          jq -e '(.apps | type) == "object" and (.apps | has("meowtv"))' "$IDX" >/dev/null \
-            || fail "apps.meowtv 不存在"
-          jq -e '(.apps.meowtv.releases | type) == "object"' "$IDX" >/dev/null \
-            || fail "apps.meowtv.releases 不是对象"
+          # ★ 允许**首次写入新 key**（2026-12-03 踩坑）：包名 meow → meowtv 后，
+          #   旧索引里没有 apps.meowtv，被「必须已存在」这条校验挡住 → 索引永远写不进去。
+          #   已存在时才校验 releases 结构。
+          jq -e '(.apps | type) == "object"' "$IDX" >/dev/null \
+            || fail "apps 不是对象"
+          if jq -e '(.apps | has("meowtv"))' "$IDX" >/dev/null; then
+            jq -e '(.apps.meowtv.releases | type) == "object"' "$IDX" >/dev/null \
+              || fail "apps.meowtv.releases 不是对象"
+          fi
 
           # 其余节点先拍快照：写完再比对，证明 toolsplus / source_info /
           # 旧 meow 版本一个字节都没动。
@@ -987,7 +992,7 @@ jobs:
             schema_version,
             source_info,
             toolsplus: (.apps.toolsplus // null),
-            meow_others: (.apps.meowtv | del(.releases[$ver]))
+            meow_others: ((.apps.meowtv // {}) | del(.releases[$ver]))
           }' "$IDX" > "$RUNNER_TEMP/before.json"
 
       - name: 写入 releases[版本] 并校验结果
