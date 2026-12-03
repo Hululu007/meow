@@ -5165,6 +5165,10 @@ public class ApiServer {
             new java.util.concurrent.atomic.AtomicLong(0);
     private static volatile Object rtPyCap = null; // null=未知, Boolean
     private static final long RT_CAP_TTL_MS = 60_000L;
+    // 独立 Python 引擎（pyRuntimeAddr → pyrt）的探测缓存：口径见 pyRuntimeUsable()
+    private static final java.util.concurrent.atomic.AtomicLong rtPyUsableAt =
+            new java.util.concurrent.atomic.AtomicLong(0);
+    private static volatile Object rtPyUsable = null; // null=未知, Boolean
 
     private static boolean isPyApi(String api) {
         if (api == null) return false;
@@ -5233,6 +5237,59 @@ public class ApiServer {
     }
 
     /**
+     * 独立 Python 引擎（{@code pyRuntimeAddr} → pyrt）能不能跑 .py。
+     *
+     * <p><b>为什么必须有这个、不能只看 {@link #runtimeSupportsPy()}（2026-12-03
+     * fpk 用户报障）</b>：分层后 policy 是两个键——{@code jsRuntime} 指向 drpy
+     * （纯 JS，/health 报 py:false），{@code pyRuntimeAddr} 指向 pyrt（py:true）。
+     * 多仓 hint 与「运行时」状态只调 runtimeSupportsPy 时，只要 jsRuntime 是
+     * drpy 就会报「当前运行时只支持 js」，而 .py 执行路由（callScriptRuntime）
+     * 早就支持 pyRuntimeAddr 直连 —— 执行层与提示层口径打架，用户明明能用
+     * 110 个 py 站却被劝退（OECT fpk 实测）。
+     *
+     * <p>缓存口径与 runtimeSupportsPy 相同：已知值 60 秒，未知值 3 秒后重探。
+     */
+    private static boolean pyRuntimeUsable() {
+        long now = System.currentTimeMillis();
+        long last = rtPyUsableAt.get();
+        if (now - last < RT_CAP_TTL_MS && rtPyUsable != null) return (Boolean) rtPyUsable;
+        if (!rtPyUsableAt.compareAndSet(last, now)) {
+            return rtPyUsable == null || (Boolean) rtPyUsable;
+        }
+        String a = pyRuntimeAddr();
+        if (a.isEmpty()) {
+            rtPyUsable = Boolean.FALSE;
+            return false;
+        }
+        boolean known = false;
+        boolean py = false;
+        try {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                    new java.net.URL(a.replaceAll("/$", "") + "/health").openConnection();
+            // 同 scriptRuntimeUsable 的口径：弱 NAS 满载时 800ms 会误判
+            c.setConnectTimeout(1500);
+            c.setReadTimeout(1500);
+            c.setRequestMethod("GET");
+            if (c.getResponseCode() == 200) {
+                String body = read(c.getInputStream());
+                try {
+                    org.json.JSONObject o = new org.json.JSONObject(body);
+                    // pyrt 的 /health 写死 py:true；有 py 字段就用它，防御未来变体
+                    py = o.optBoolean("py", "pyrt".equals(o.optString("service", "")));
+                    known = true;
+                } catch (Throwable ignore) {
+                    py = false;
+                }
+            }
+        } catch (Throwable ignore) {
+            py = false;
+        }
+        rtPyUsable = py;
+        if (!known) rtPyUsableAt.set(System.currentTimeMillis() - RT_CAP_TTL_MS + 3_000L);
+        return py;
+    }
+
+    /**
      * 设置页「运行时」分区用的状态快照：地址 + 活体探测 + .py 能力。
      *
      * <p>为什么不复用 /api/health：health 必须毫秒级、不能发网络请求；
@@ -5246,8 +5303,15 @@ public class ApiServer {
         /*
          * 只在探测成功时问 caps：运行时连不上时 runtimeSupportsPy 会保守返回
          * true，那会把「没启动」显示成「支持 .py」，比未知更误导。
+         *
+         * ★ py 能力是两个引擎的并（2026-12-03 fpk 报障）：jsRuntime（drpy）报
+         *   py:false 时，独立 Python 引擎（pyRuntimeAddr → pyrt）可能仍然可用 ——
+         *   「运行时」分区若只看 jsRuntime，用户看到「Python 源」绿点却被告知
+         *   只支持 js。pyRuntimeUsable 探的是另一条通道。
          */
-        String py = ok ? (runtimeSupportsPy() ? "yes" : "no") : "unknown";
+        boolean pyUp = pyRuntimeUsable();
+        String py = (ok && runtimeSupportsPy()) || pyUp ? "yes"
+                : (ok || pyUp ? "no" : "unknown");
         try {
             JSONObject o = new JSONObject();
             o.put("url", base);
@@ -17065,7 +17129,14 @@ public class ApiServer {
              * /health 的 caps.py=false；把它们当成"py 也能跑"会让一个
              * 110 py + 14 js 的仓显示"全部可用"，用户点 py 站才发现全错。
              */
-            boolean rtPy = rtUp && scriptPy > 0 && runtimeSupportsPy();
+            /*
+             * py 能力是两个引擎的并（2026-12-03 fpk 报障）：jsRuntime（drpy）的
+             * /health 报 py:false 不代表 .py 跑不了 —— 独立 Python 引擎
+             * （pyRuntimeAddr → pyrt）是另一条通道，执行路由早就支持直连。
+             * 只看 runtimeSupportsPy 会让 110 个实际可用的 py 站被报成"只支持 js"。
+             */
+            boolean rtPy = rtUp && scriptPy > 0
+                    && (runtimeSupportsPy() || pyRuntimeUsable());
             o.put("runtime", rtUp ? "up" : (script > 0 ? "down" : "na"));
             o.put("runtimePy", rtUp ? (rtPy ? "yes" : "no") : "unknown");
             int scriptUsable = rtUp ? (script - scriptPy) + (rtPy ? scriptPy : 0) : 0;
