@@ -9,6 +9,38 @@ mkdir -p "$TRIM_PKGVAR/logs" 2>/dev/null
 # 日志对用户可见：@appshare/<app> 是 root 000，只有这里（root）能建目录开权限
 "$(dirname "$0")/log_share_setup" >/dev/null 2>&1
 
+# ── 旧包(meow) → 新包(meowtv) 一次性配置迁移 ────────────────────────────
+# 包名 meow → meowtv 后，应用数据目录跟着 @appdata/{appname} 变了；
+# 共享目录(@appshare/meow/library)没变、片库文件原位，但源配置/策略在旧
+# @appdata/meow/data 下，不迁用户要重导源包。
+# ★ 只迁一次，三条件同时成立：旧配置存在 && 新配置不存在 && 未迁移过
+#   （标记文件 .migrated-from-meow）。任一不满足即跳过，绝不覆盖新配置。
+MIG_OLD=""
+for d in /vol*/@appdata/meow/data; do
+    [ -f "$d/config.sites.json" ] && MIG_OLD="$d" && break
+done
+MIG_MARK="$TRIM_PKGVAR/.migrated-from-meow"
+MIG_NEW="$TRIM_PKGVAR/data/config.sites.json"
+if [ -n "$MIG_OLD" ] && [ ! -f "$MIG_MARK" ] && [ ! -f "$MIG_NEW" ]; then
+    mkdir -p "$TRIM_PKGVAR/data"
+    for f in config.sites.json config.import.history.json policy.json \
+             git-accel.json library.json site-health.json; do
+        [ -f "$MIG_OLD/$f" ] && cp -f "$MIG_OLD/$f" "$TRIM_PKGVAR/data/$f"
+    done
+    # 弹幕聚合配置随插件目录一起带过来（缓存可重建，不挑拣）
+    MIG_PLUGINS="${MIG_OLD%/*}/plugins"
+    if [ -d "$MIG_PLUGINS/danmu-api" ]; then
+        mkdir -p "$TRIM_PKGVAR/plugins/danmu-api"
+        cp -a "$MIG_PLUGINS/danmu-api/." "$TRIM_PKGVAR/plugins/danmu-api/" 2>/dev/null
+    fi
+    touch "$MIG_MARK"
+    chown -R meow:meow "$TRIM_PKGVAR/data" "$TRIM_PKGVAR/plugins" "$MIG_MARK" 2>/dev/null
+    MIG_N="$(grep -o '"key"' "$TRIM_PKGVAR/data/config.sites.json" 2>/dev/null | wc -l)"
+    echo "  migrate: from $MIG_OLD (sites=$MIG_N)" >> "$TRIM_PKGVAR/logs/install.log" 2>/dev/null
+    [ -n "${TRIM_TEMP_LOGFILE:-}" ] && \
+        echo "已从旧版 meow 迁移站点配置（${MIG_N} 个源），无需重新导入。" >> "$TRIM_TEMP_LOGFILE" 2>/dev/null
+fi
+
 # ── 片库默认位置（wizard_library_mode）────────────────────────────────────
 # 向导默认 share = 直接用应用共享目录 meow/library 建一个本地库。
 # ★ 之前这个选项是死的：向导收集了、没有任何代码消费，用户装完还得自己建库，

@@ -193,15 +193,15 @@ test -f "$SRC/client/apps/web/dist/index.html" || {
     echo "缺少 client/apps/web/dist/index.html —— 网页没构建，打出来的包是白屏" >&2
     exit 1
 }
-# ★ 必须校验 base：fnOS 微应用挂在 /app/meow/ 下，dist 若用默认 base="/"
+# ★ 必须校验 base：fnOS 微应用挂在 /app/meowtv/ 下，dist 若用默认 base="/"
 #   （即 assets 写成 /assets/...），装上去页面能返回 index.html 但 JS 全 404，
 #   表现为标题有、正文空白。正确构建命令见 fpk.yml：
-#     VITE_API_BASE=/app/meow pnpm --filter @meow/web exec vite build --base=/app/meow/
+#     VITE_API_BASE=/app/meowtv pnpm --filter @meow/web exec vite build --base=/app/meowtv/
 #   2026-11-09 实测踩过：本地直接 `pnpm --filter @meow/web build` 打进 fpk，
 #   在线升级后整页白屏。
-grep -q 'src="/app/meow/assets/' "$SRC/client/apps/web/dist/index.html" || {
-    echo "web dist 的 base 不是 /app/meow/（升级后会白屏）。" >&2
-    echo "用 VITE_API_BASE=/app/meow pnpm --filter @meow/web exec vite build --base=/app/meow/ 重建" >&2
+grep -q 'src="/app/meowtv/assets/' "$SRC/client/apps/web/dist/index.html" || {
+    echo "web dist 的 base 不是 /app/meowtv/（升级后会白屏）。" >&2
+    echo "用 VITE_API_BASE=/app/meowtv pnpm --filter @meow/web exec vite build --base=/app/meowtv/ 重建" >&2
     exit 1
 }
 cp -r "$SRC/client/apps/web/dist/." "$PKG/app/web/"
@@ -293,7 +293,26 @@ done
 echo "[4/5] pack"
 cd "$PKG"
 if command -v fnpack >/dev/null 2>&1; then
-    fnpack build
+    # ★ 1.3.3 的 `cert status` 在未导入证书时**退出码仍是 0**（2026-12-03 实测），
+    #   所以不能用它判断。改用显式开关：CI 注入证书后传 FPK_SIGN=1 走签名，
+    #   本地不传 → --nosign（仅调试，不能上架）。
+    FN_ARGS=""
+    if fnpack build --help 2>&1 | grep -q -- '--nosign'; then
+        if [ "${FPK_SIGN:-0}" = "1" ]; then
+            echo "  FPK_SIGN=1 → 签名打包"
+        else
+            FN_ARGS="--nosign"
+            echo "  ::warning::未设置 FPK_SIGN=1 → --nosign（仅本地调试，不能上架）"
+        fi
+    fi
+    # shellcheck disable=SC2086
+    fnpack build $FN_ARGS
+    # ★ 1.3.3 打包失败时退出码仍是 0（2026-12-03 实测），必须断言产物。
+    #   且 1.3.3 的输出文件名是 appname（appname=com.meow.player → com.meow.player.fpk（例）），
+    #   不再固定 meow.fpk（2026-12-03 CI 实测踩过）；统一改名回 meow.fpk 供后续步骤使用。
+    FPK_OUT="$(ls -1 ./*.fpk 2>/dev/null | head -1 || true)"
+    [ -n "$FPK_OUT" ] || { echo "fnpack 未产出 .fpk（打包失败，看上面日志）" >&2; exit 1; }
+    [ "$FPK_OUT" = "./meow.fpk" ] || mv "$FPK_OUT" meow.fpk
 else
     # 兜底：fnpack 拿不到时按官方包结构手工打（2026-11-06 从 fnpack 产物解包确认）：
     #   fpk = tar.gz，根下有 manifest / cmd/ / config/ / wizard/ / ICON*.PNG / app.tgz
