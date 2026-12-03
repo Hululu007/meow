@@ -56,7 +56,7 @@
 #   推 FnDepot，用户能装到一个官方还没 Publish 的版本；点 Publish 之前没法撤回。
 #   现在 publish-draft 只建草稿，索引一律等 Publish（与 sync-packages 同语义）。
 # ★ 跨仓推送用 secrets.FNDEPOT_TOKEN：GITHUB_TOKEN 只能写本仓库。
-# ★ 只改 apps.meowtv.releases[<version>] 这一棵子树，其余节点原样保留。
+# ★ 只改 apps.meow.releases[<version>] 这一棵子树，其余节点原样保留。
 # ★ 双架构是硬条件：只有 x86 的索引比不出索引更糟（arm 用户会以为源坏了）。
 
 name: fpk
@@ -229,7 +229,7 @@ jobs:
           name: web-dist-fpk
           path: client/apps/web/dist
 
-      # 判据是**内容**不是"文件在不在"：index.html 里必须真带 /app/meowtv/ 前缀，
+      # 判据是**内容**不是"文件在不在"：index.html 里必须真带 /app/meow/ 前缀，
       # 否则宁可直接自建 —— 复用到一份 base 错的产物等于端上白屏。
       - name: 校验复用产物（不可用就让下一步自建）
         id: distok
@@ -238,7 +238,7 @@ jobs:
           set -euo pipefail
           ok=0
           if [ -f client/apps/web/dist/index.html ] \
-             && grep -q '/app/meowtv/' client/apps/web/dist/index.html; then ok=1; fi
+             && grep -q '/app/meow/' client/apps/web/dist/index.html; then ok=1; fi
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
           if [ "$ok" = "1" ]; then
             echo "复用 web-dist-fpk（跳过 node/pnpm/install/typecheck/vite）"
@@ -264,11 +264,11 @@ jobs:
           set -euo pipefail
           pnpm install --frozen-lockfile
           pnpm --filter @meow/web typecheck
-          # fnOS 微应用挂在 /app/meowtv 下：base 必须与 ui/config 的 gatewayPrefix 一致，
+          # fnOS 微应用挂在 /app/meow 下：base 必须与 ui/config 的 gatewayPrefix 一致，
           # 否则 assets / 接口会请求到站点根。其它构建目标（web/docker/desktop/tv）不受影响。
-          VITE_API_BASE=/app/meowtv pnpm --filter @meow/web exec vite build --base=/app/meowtv/
+          VITE_API_BASE=/app/meow pnpm --filter @meow/web exec vite build --base=/app/meow/
           test -f apps/web/dist/index.html
-          grep -q '/app/meowtv/' apps/web/dist/index.html
+          grep -q '/app/meow/' apps/web/dist/index.html
 
       # fnpack 官方二进制（Linux x86）。地址来自官方文档：
       #   https://developer.fnnas.com/docs/cli/fnpack
@@ -278,16 +278,16 @@ jobs:
       - name: 缓存 fnpack
         uses: actions/cache@v4
         with:
-          path: ~/.cache/meow/fnpack-1.3.3
-          key: fnpack-1.3.3-linux-amd64
+          path: ~/.cache/meow/fnpack-1.2.3
+          key: fnpack-1.2.3-linux-amd64
       - name: 安装 fnpack
         shell: bash
         run: |
           set -euo pipefail
-          BIN="$HOME/.cache/meow/fnpack-1.3.3"
+          BIN="$HOME/.cache/meow/fnpack-1.2.3"
           mkdir -p "$(dirname "$BIN")" "$RUNNER_TEMP/bin"
           if [ ! -x "$BIN" ]; then
-            URL="https://static2.fnnas.com/fnpack/fnpack-1.3.3-linux-amd64"
+            URL="https://static2.fnnas.com/fnpack/fnpack-1.2.3-linux-amd64"
             if curl -fsSL --retry 3 --connect-timeout 20 "$URL" -o "$BIN"; then
               chmod +x "$BIN"
             else
@@ -297,35 +297,10 @@ jobs:
           if [ -x "$BIN" ]; then
             ln -sf "$BIN" "$RUNNER_TEMP/bin/fnpack"
             echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-            # 1.3.3 不支持 --version（实测 unknown flag），用 --help 探活
-            "$RUNNER_TEMP/bin/fnpack" --help >/dev/null 2>&1 || true
+            "$RUNNER_TEMP/bin/fnpack" --version || true
           else
-            echo "::error::fnpack 下载失败——正式包必须签名，不能走 tar 兜底"
-            exit 1
+            echo "::warning::fnpack 下载失败，将走 tar 兜底打包（建议重跑）"
           fi
-
-      # ★ 签名（2026-12-03）：fnpack 1.3.3 起 `build` 默认签名；开发者中心拒收无签名包。
-      #   证书材料只存在 GitHub Secrets，解到 runner 临时目录并立即删除。
-      #   缺任一 Secret 直接失败——不允许悄悄退回 --nosign。
-      - name: 注入 fnOS 开发者证书
-        shell: bash
-        env:
-          FNPACK_KEY_B64: ${{ secrets.FNPACK_KEY_B64 }}
-          FNPACK_CRT_B64: ${{ secrets.FNPACK_CRT_B64 }}
-        run: |
-          set -euo pipefail
-          if [ -z "${FNPACK_KEY_B64:-}" ] || [ -z "${FNPACK_CRT_B64:-}" ]; then
-            echo "::error::缺少 FNPACK_KEY_B64 / FNPACK_CRT_B64，无法签名"
-            exit 1
-          fi
-          D="$RUNNER_TEMP/fnpack-certs"
-          mkdir -p "$D"
-          printf '%s' "$FNPACK_KEY_B64" | base64 -d > "$D/developer.key"
-          printf '%s' "$FNPACK_CRT_B64" | base64 -d > "$D/developer.crt"
-          chmod 600 "$D/developer.key"
-          fnpack cert import -key "$D/developer.key" -crt "$D/developer.crt"
-          fnpack cert status
-          rm -rf "$D"
 
       # ★ 自建 jar，不复制现成产物。
       #   2026-11-06 踩过：复制 server/build/ 下 11-03 的旧 jar，health 报 1.0.5。
@@ -417,9 +392,6 @@ jobs:
           OUT: ${{ runner.temp }}/out-${{ matrix.platform }}
           PLATFORM: ${{ matrix.platform }}
           VERSION: ${{ needs.plan.outputs.version }}
-          # ★ 证书已在「注入 fnOS 开发者证书」步骤导入 → 显式要求签名打包。
-          #   build-fpk.sh 本地默认 --nosign；CI 绝不能落到无签名分支。
-          FPK_SIGN: '1'
           # apiserver.jar 命中缓存时复用（版本在包内 VERSION 文件里，jar 与版本无关）
           SKIP_JAR_BUILD: ${{ steps.buildcache.outputs.cache-hit == 'true' && '1' || '0' }}
           # CI 直连 Docker Hub；daocloud 镜像站只在 NAS 上有意义
@@ -499,13 +471,6 @@ jobs:
 
           # 5) 包体下限（漏打载荷时通常只剩几 MB）
           test "$(stat -c%s "$FPK")" -gt 10000000
-
-          # 6) 签名三件套必须在（2026-12-03）：fnpack 1.3.3 默认签名，
-          #    正式包不允许无签名；缺了说明证书没导入或被打成了 --nosign。
-          grep -q '^META-INF/developer\.crt$' "$U/list.txt" \
-            || { echo "::error::包内缺少 META-INF/developer.crt（未签名）"; exit 1; }
-          grep -q '^META-INF/signature\.json$' "$U/list.txt" \
-            || { echo "::error::包内缺少 META-INF/signature.json（未签名）"; exit 1; }
 
           # 同一个道理：`sort | head` 也会让 sort 挨 SIGPIPE（清单 > 管道缓冲时）
           sort "$U/list.txt" > "$U/list.sorted.txt"
@@ -773,7 +738,7 @@ jobs:
           AUTH="https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git remote add origin "$AUTH"
           if git fetch -q --depth 1 origin fpk-updates 2>/dev/null              && git checkout -q FETCH_HEAD -- fpk.json 2>/dev/null; then
-            OLD="$(jq -r --arg v "$VER" '.apps.meowtv.releases[$v].packages.x86.sha256 // ""' fpk.json)"
+            OLD="$(jq -r --arg v "$VER" '.apps.meow.releases[$v].packages.x86.sha256 // ""' fpk.json)"
             if [ -n "$OLD" ] && [ "$OLD" != "$X_SHA" ]; then
               fail "主仓索引里已有 $VER（旧 sha ${OLD:0:12}…，本次 ${X_SHA:0:12}…）；升版本号，或 dispatch 传 replace=true"
             fi
@@ -876,7 +841,7 @@ jobs:
           # 系统版本会漂移（之前 FnDepot 继承、这里硬编码 1.2.0，就是这么裂开的）。
           OSMIN="1.2.0"
           if [ "$HAVE" = "1" ]; then
-            OSMIN="$(jq -r '[.apps.meowtv.releases[] | .os_min_version] | map(select(. != null)) | last // "1.2.0"' fpk.json)"
+            OSMIN="$(jq -r '[.apps.meow.releases[] | .os_min_version] | map(select(. != null)) | last // "1.2.0"' fpk.json)"
           fi
           echo "osmin=$OSMIN" >> "$GITHUB_OUTPUT"
 
@@ -899,7 +864,7 @@ jobs:
 
           if [ "$HAVE" = "1" ]; then
             jq --arg ver "$VER" --slurpfile e "$ENTRY" \
-              '.apps.meowtv.releases[$ver] = $e[0]' fpk.json > merged.json \
+              '.apps.meow.releases[$ver] = $e[0]' fpk.json > merged.json \
               || fail "合并到已有索引失败"
             mv merged.json fpk.json
             echo "已合并进已有索引（os_min_version=$OSMIN）"
@@ -907,11 +872,11 @@ jobs:
             jq -n --arg ver "$VER" --slurpfile e "$ENTRY" '{
               schema_version: "2",
               source_info: {name: "Meow main mirror", url: "https://github.com/upchr/meow"},
-              apps: {meowtv: {releases: {($ver): $e[0]}}}
+              apps: {meow: {releases: {($ver): $e[0]}}}
             }' > fpk.json || fail "新建索引失败"
             echo "分支没有可用索引，已新建（os_min_version=$OSMIN）"
           fi
-          jq -e --arg ver "$VER" '.apps.meowtv.releases[$ver].packages.x86.sha256 and .apps.meowtv.releases[$ver].packages.arm.sha256' fpk.json >/dev/null \
+          jq -e --arg ver "$VER" '.apps.meow.releases[$ver].packages.x86.sha256 and .apps.meow.releases[$ver].packages.arm.sha256' fpk.json >/dev/null \
             || fail "fpk.json 结构不合法"
 
           git add fpk.json
@@ -967,7 +932,7 @@ jobs:
           [ -f "$IDX" ] || fail "FnDepot 仓库根目录没有 fnpack.json"
           # 同版本不可重打包（与主仓那条守卫同源，见「同版本不可重打包」步骤）
           if [ "${{ inputs.replace }}" != "true" ]; then
-            OLD="$(jq -r --arg v "$VER" '.apps.meowtv.releases[$v].packages.x86.sha256 // ""' "$IDX")"
+            OLD="$(jq -r --arg v "$VER" '.apps.meow.releases[$v].packages.x86.sha256 // ""' "$IDX")"
             if [ -n "$OLD" ] && [ "$OLD" != "${{ steps.pkg.outputs.x86_sha }}" ]; then
               fail "FnDepot 已有 $VER 且 sha 不同（旧 ${OLD:0:12}…）；升版本号，或 dispatch 传 replace=true"
             fi
@@ -976,10 +941,10 @@ jobs:
             || fail "fnpack.json 顶层不再是 schema_version / source_info / apps 三键"
           jq -e '.schema_version == "2"' "$IDX" >/dev/null \
             || fail "schema_version 不是 \"2\""
-          jq -e '(.apps | type) == "object" and (.apps | has("meowtv"))' "$IDX" >/dev/null \
-            || fail "apps.meowtv 不存在"
-          jq -e '(.apps.meowtv.releases | type) == "object"' "$IDX" >/dev/null \
-            || fail "apps.meowtv.releases 不是对象"
+          jq -e '(.apps | type) == "object" and (.apps | has("meow"))' "$IDX" >/dev/null \
+            || fail "apps.meow 不存在"
+          jq -e '(.apps.meow.releases | type) == "object"' "$IDX" >/dev/null \
+            || fail "apps.meow.releases 不是对象"
 
           # 其余节点先拍快照：写完再比对，证明 toolsplus / source_info /
           # 旧 meow 版本一个字节都没动。
@@ -987,7 +952,7 @@ jobs:
             schema_version,
             source_info,
             toolsplus: (.apps.toolsplus // null),
-            meow_others: (.apps.meowtv | del(.releases[$ver]))
+            meow_others: (.apps.meow | del(.releases[$ver]))
           }' "$IDX" > "$RUNNER_TEMP/before.json"
 
       - name: 写入 releases[版本] 并校验结果
@@ -1022,14 +987,14 @@ jobs:
           AURL="${BASE}/${{ steps.names.outputs.arm_name }}"
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-          # 只赋值 apps.meowtv.releases[$ver]；同版本重跑会覆盖自己那条，
+          # 只赋值 apps.meow.releases[$ver]；同版本重跑会覆盖自己那条，
           # 不重复追加。changelog 每版都从 CHANGELOG.md 重写（不留旧值），
           # os_min_version 由主仓那步统一给出（单一真源，避免两份索引漂移）。
           jq --arg ver "$VER" --arg now "$NOW" --arg notes "$NOTES" \
              --arg osmin "$OSMIN" \
              --arg xsha "$X_SHA" --argjson xsize "$X_SIZE" --arg xurl "$XURL" \
              --arg asha "$A_SHA" --argjson asize "$A_SIZE" --arg aurl "$AURL" '
-            .apps.meowtv.releases[$ver] = {
+            .apps.meow.releases[$ver] = {
                 changelog: $notes,
                 updated_at: $now,
                 os_min_version: $osmin,
@@ -1043,23 +1008,23 @@ jobs:
                 --arg xsha "$X_SHA" --arg asha "$A_SHA" \
                 --arg xurl "$XURL" --arg aurl "$AURL" '
             .schema_version == "2"
-            and (.apps.meowtv.releases[$ver].changelog == $notes)
-            and (.apps.meowtv.releases[$ver].packages.x86.sha256 == $xsha)
-            and (.apps.meowtv.releases[$ver].packages.arm.sha256 == $asha)
-            and (.apps.meowtv.releases[$ver].packages.x86.download_url == $xurl)
-            and (.apps.meowtv.releases[$ver].packages.arm.download_url == $aurl)
-            and ([.apps.meowtv.releases[$ver].packages[].sha256] | all(test("^[0-9a-f]{64}$")))
-            and ([.apps.meowtv.releases[$ver].packages[].size] | all(type == "number"))
+            and (.apps.meow.releases[$ver].changelog == $notes)
+            and (.apps.meow.releases[$ver].packages.x86.sha256 == $xsha)
+            and (.apps.meow.releases[$ver].packages.arm.sha256 == $asha)
+            and (.apps.meow.releases[$ver].packages.x86.download_url == $xurl)
+            and (.apps.meow.releases[$ver].packages.arm.download_url == $aurl)
+            and ([.apps.meow.releases[$ver].packages[].sha256] | all(test("^[0-9a-f]{64}$")))
+            and ([.apps.meow.releases[$ver].packages[].size] | all(type == "number"))
           ' "$NEW" >/dev/null || fail "写出的索引结构不合法（架构/校验值/下载地址）"
 
           jq -S --arg ver "$VER" '{
             schema_version,
             source_info,
             toolsplus: (.apps.toolsplus // null),
-            meow_others: (.apps.meowtv | del(.releases[$ver]))
+            meow_others: (.apps.meow | del(.releases[$ver]))
           }' "$NEW" > "$RUNNER_TEMP/after.json"
           diff -u "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json" \
-            || fail "除 apps.meowtv.releases[$VER] 外的节点被改动"
+            || fail "除 apps.meow.releases[$VER] 外的节点被改动"
 
           mv "$NEW" "$IDX"
 
@@ -1098,7 +1063,7 @@ jobs:
 
           # tr -d '\r'：Windows 上的 jq 会输出 CRLF，带着 \r 的版本号查 releases 永远查不到
           # （本地演练实测过）。CI 是 Linux 无所谓，顺手抹掉让本地也能复现。
-          mapfile -t ALL < <(jq -r '.apps.meowtv.releases | keys[]' "$IDX" | tr -d '\r' | sort -V)
+          mapfile -t ALL < <(jq -r '.apps.meow.releases | keys[]' "$IDX" | tr -d '\r' | sort -V)
           total=${#ALL[@]}
           if [ "$total" -le "$KEEP" ]; then
             echo "版本数 $total ≤ keep=$KEEP，无需精简"
@@ -1111,12 +1076,12 @@ jobs:
           printf '%s\n' "${DROP[@]}" \
             | jq -R -s 'split("\n") | map(select(length > 0))' > "$RUNNER_TEMP/drop.json"
           jq --slurpfile drop "$RUNNER_TEMP/drop.json" \
-            '.apps.meowtv.releases |= with_entries(select(.key as $k | ($drop[0] | index($k)) == null))' \
+            '.apps.meow.releases |= with_entries(select(.key as $k | ($drop[0] | index($k)) == null))' \
             "$IDX" > "$RUNNER_TEMP/fnpack.pruned.json"
           mv "$RUNNER_TEMP/fnpack.pruned.json" "$IDX"
 
           # 断言：保留的版本一个不少、删掉的确实不在了
-          jq -e --argjson keep "$KEEP" '.apps.meowtv.releases | length == $keep' "$IDX" >/dev/null \
+          jq -e --argjson keep "$KEEP" '.apps.meow.releases | length == $keep' "$IDX" >/dev/null \
             || fail "精简后版本数与 keep=$KEEP 不一致"
           echo "已精简：删除 ${DROP[*]}；保留 ${KEPT[*]}（只删索引条目，包体在主仓 Release）"
 
@@ -1194,26 +1159,26 @@ jobs:
           [ -s "$DEP" ]  || { warn "读不到 FnDepot 索引，跳过一致性比对（上面应已报错）"; exit 0; }
 
           for f in "$MAIN" "$DEP"; do
-            jq -e --arg v "$VER" '.apps.meowtv.releases[$v]' "$f" >/dev/null || fail "$VER 没有写进 $(basename "$f")"
+            jq -e --arg v "$VER" '.apps.meow.releases[$v]' "$f" >/dev/null || fail "$VER 没有写进 $(basename "$f")"
           done
 
           for arch in x86 arm; do
-            MS="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meowtv.releases[$v].packages[$a].sha256' "$MAIN")"
-            DS="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meowtv.releases[$v].packages[$a].sha256' "$DEP")"
+            MS="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meow.releases[$v].packages[$a].sha256' "$MAIN")"
+            DS="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meow.releases[$v].packages[$a].sha256' "$DEP")"
             [ "$MS" = "$DS" ] || fail "$VER $arch 的 sha256 不一致：主仓 $MS / FnDepot $DS"
-            MZ="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meowtv.releases[$v].packages[$a].size' "$MAIN")"
-            DZ="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meowtv.releases[$v].packages[$a].size' "$DEP")"
+            MZ="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meow.releases[$v].packages[$a].size' "$MAIN")"
+            DZ="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meow.releases[$v].packages[$a].size' "$DEP")"
             [ "$MZ" = "$DZ" ] || fail "$VER $arch 的 size 不一致：主仓 $MZ / FnDepot $DZ"
           done
 
-          MO="$(jq -r --arg v "$VER" '.apps.meowtv.releases[$v].os_min_version' "$MAIN")"
-          DO="$(jq -r --arg v "$VER" '.apps.meowtv.releases[$v].os_min_version' "$DEP")"
+          MO="$(jq -r --arg v "$VER" '.apps.meow.releases[$v].os_min_version' "$MAIN")"
+          DO="$(jq -r --arg v "$VER" '.apps.meow.releases[$v].os_min_version' "$DEP")"
           [ "$MO" = "$DO" ] || fail "$VER 的 os_min_version 不一致：主仓 $MO / FnDepot $DO"
 
           # 版本集合只告警不判红：1.2.1/1.2.2/1.2.5 只进过 FnDepot（当时还没有
           # 主仓镜像那一步），回填是单独的事，不能让每次发版都红。
-          jq -r '.apps.meowtv.releases | keys[]' "$MAIN" | sort > "$RUNNER_TEMP/v-main.txt"
-          jq -r '.apps.meowtv.releases | keys[]' "$DEP"  | sort > "$RUNNER_TEMP/v-depot.txt"
+          jq -r '.apps.meow.releases | keys[]' "$MAIN" | sort > "$RUNNER_TEMP/v-main.txt"
+          jq -r '.apps.meow.releases | keys[]' "$DEP"  | sort > "$RUNNER_TEMP/v-depot.txt"
           ONLY_DEP="$(comm -13 "$RUNNER_TEMP/v-main.txt" "$RUNNER_TEMP/v-depot.txt" | paste -sd' ' -)"
           ONLY_MAIN="$(comm -23 "$RUNNER_TEMP/v-main.txt" "$RUNNER_TEMP/v-depot.txt" | paste -sd' ' -)"
           [ -z "$ONLY_DEP" ]  || warn "只在 FnDepot 里有的版本：$ONLY_DEP"

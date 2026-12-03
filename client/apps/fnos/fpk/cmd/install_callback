@@ -24,7 +24,8 @@ MIG_NEW="$TRIM_PKGVAR/data/config.sites.json"
 if [ -n "$MIG_OLD" ] && [ ! -f "$MIG_MARK" ] && [ ! -f "$MIG_NEW" ]; then
     mkdir -p "$TRIM_PKGVAR/data"
     for f in config.sites.json config.import.history.json policy.json \
-             git-accel.json library.json site-health.json; do
+             git-accel.json library.json site-health.json \
+             state-progress.json state-prefs.json; do
         [ -f "$MIG_OLD/$f" ] && cp -f "$MIG_OLD/$f" "$TRIM_PKGVAR/data/$f"
     done
     # 弹幕聚合配置随插件目录一起带过来（缓存可重建，不挑拣）

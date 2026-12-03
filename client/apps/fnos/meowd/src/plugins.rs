@@ -940,7 +940,7 @@ mod tests {
             api_bind: "127.0.0.1".into(),
             api_port: 0,
             app_dest: root.clone(),
-            gateway_socket: root.join("meowtv.sock"),
+            gateway_socket: root.join("meow.sock"),
             pkg_var: root.join("var"),
             web_dir: root.join("web"),
             seed_dir: root.join("seed"),
@@ -1010,7 +1010,7 @@ mod tests {
             &target,
             "danmakuApi",
             "http://127.0.0.1:9322",
-            Some("http://127.0.0.1:9321"), false
+            Some("http://127.0.0.1:9321")
         )
         .unwrap());
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
