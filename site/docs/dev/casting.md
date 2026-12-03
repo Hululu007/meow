@@ -76,7 +76,7 @@
 | 端 | `resolveBase()` | `proxyStream` 产出 | 结果 |
 |---|---|---|---|
 | Web（Docker/nginx 同源）| `''` | `/api/proxy/stream?...` | ❌ 无 host |
-| Web（fnOS 子路径）| `/app/meow` | `/app/meow/api/proxy/...` | ❌ 无 host |
+| Web（fnOS 子路径）| `/app/meowtv` | `/app/meowtv/api/proxy/...` | ❌ 无 host |
 | PC（Tauri 插件）| `http://127.0.0.1:9979` | 回环 | ❌ 电视访问不到 |
 | TV（本机网关）| `http://127.0.0.1:9978` | 回环 | ❌ 电视访问不到 |
 | TV 连 NAS 后端 | `http://192.168.1.34:30011` | 局域网绝对 | ✅ |

@@ -11,7 +11,7 @@
 
 | 入口 | 谁在验身份 | 应用拿到什么 | 还要不要 meow 登录 |
 |---|---|---|---|
-| **fnOS 网关**（`/app/meow`，同机 5666） | fnOS（已登录才能进） | `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin` | **不要**（网关身份直接换本地会话） |
+| **fnOS 网关**（`/app/meowtv`，同机 5666） | fnOS（已登录才能进） | `X-Trim-Userid` / `X-Trim-Username` / `X-Trim-Isadmin` | **不要**（网关身份直接换本地会话） |
 | **直连 30010**（fpk 的 web 端口；30011 已由 `cmd/main` 钉成 `127.0.0.1`） | 没人 | 无身份头 | **要**（账号密码 / 设备令牌） |
 | **公网反代**（Docker / fnOS 443） | meow 自己（TLS） | 客户端可伪造任何头 | **要**，且**永不信任** `X-Trim-*` |
 | **TV / PC 连远程后端** | meow 自己 | `X-Meow-Token` | 设备令牌（配对码发放） |
@@ -31,14 +31,14 @@
 ```json
 { ".url": { "meow.main": {
   "title": "猫窝 Meow", "type": "iframe",
-  "url": "/app/meow",
-  "gatewaySocket": "meow.sock",
-  "gatewayPrefix": "/app/meow",
+  "url": "/app/meowtv",
+  "gatewaySocket": "meowtv.sock",
+  "gatewayPrefix": "/app/meowtv",
   "allUsers": true
 } } }
 ```
 
-- fnOS 把 `/app/meow/**` 校验会话后，转发到 `/var/apps/meow/target/meow.sock`；
+- fnOS 把 `/app/meowtv/**` 校验会话后，转发到 `/var/apps/meowtv/target/meowtv.sock`；
 - `meowd` 已经监听这个 socket，并与 TCP 共用同一个 axum Router（`meowd/src/main.rs` 的 `serve_gateway`）。
 
 ### 1.2 身份头
@@ -169,9 +169,9 @@ fnOS 网关 ──unix socket──▶ meowd ──HTTP──▶ Java(ApiServer)
 ### 5.1 浏览器经 fnOS 网关（同机）
 
 ```
-浏览器 → fnOS 5666 /app/meow/  （fnOS 已登录）
+浏览器 → fnOS 5666 /app/meowtv/  （fnOS 已登录）
        → 网关注入 X-Trim-Userid/Username/Isadmin
-       → meowd(meow.sock) 保留头，加 X-Meow-Ingress: fnos-gateway
+       → meowd(meowtv.sock) 保留头，加 X-Meow-Ingress: fnos-gateway
        → Java：查 fnos 身份表 → 建会话 Cookie → 302 回原地址
        → 之后同源请求走 Cookie（媒体流同源自动带）
 ```
@@ -208,7 +208,7 @@ fnOS 网关 ──unix socket──▶ meowd ──HTTP──▶ Java(ApiServer)
 
 ```bash
 # 1) 走网关：不登录 meow，直接能进（fnOS 已登录）
-curl -s -D- http://<nas>:5666/app/meow/api/health | grep -i set-cookie   # 应有会话
+curl -s -D- http://<nas>:5666/app/meowtv/api/health | grep -i set-cookie   # 应有会话
 
 # 2) 伪造网关头走 TCP：必须不生效
 curl -s -H 'X-Trim-Userid: 1000' -H 'X-Trim-Isadmin: true' \

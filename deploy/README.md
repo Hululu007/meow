@@ -9,6 +9,22 @@
 
 ---
 
+## ⚠️ 1.4.0 飞牛 fpk 升级注意事项（2026-12-03）
+
+- **fpk 对接飞牛官方签名**（fnpack ≥1.3.3 + 开发者证书）。CI 依赖仓库 Secrets：
+  `FNPACK_KEY_B64` / `FNPACK_CRT_B64`（已配，见下方 Secrets 表）。
+- **`release.yml` 调 fpk 子流程必须 `secrets: inherit`**——只显式传个别 secret
+  会让子流程拿不到签名材料，fpk 双腿在「注入 fnOS 开发者证书」全灭
+  （1.4.0 首发实测踩坑：tag 走 workflow_call，dispatch 直触发则不受影响）。
+- **包名 `meow` → `meowtv`**：飞牛网关强制 `/app/{appname}`，socket 跟随 `{appname}.sock`，
+  入口 ID 必须以 appname 开头——fpk 的 ui/config 与 manifest 不得再写 `/app/meow`。
+  FnDepot 索引 key 同步 `apps.meow` → `apps.meowtv`。
+- **老用户升级**：卸载旧 meow（**保留数据**）→ 装 meowtv → `install_callback` 自动全量迁移
+  `@appdata/meow/data`（源配置/进度/海报缓存，标记文件 `.migrated-from-meow` 保证只迁一次）。
+- 本地验证口径：`/app/meowtv/api/health`（网关）与 `:30010/app/meowtv/api/health`（TCP）都应 200。
+
+---
+
 ## AI / 新人接管速查（先读这一节）
 
 **第一次接触这个仓库，按这 5 步走：**
@@ -511,6 +527,7 @@ ci.yml                  质量检查（PR / 手动 dispatch，约 1 分钟：构
 | `DOCKER_HUB_TOKEN` | **Environment「dockerhub」** | 推三镜像（用户名 `chrplus` 写在 workflow 里） |
 | `TV_KEYSTORE_B64` | 仓库级 | TV keystore 的 base64 |
 | `TV_STORE_PASSWORD` / `TV_KEY_ALIAS` / `TV_KEY_PASSWORD` | 仓库级 | TV 签名密码 |
+| `FNPACK_KEY_B64` / `FNPACK_CRT_B64` | 仓库级 | 飞牛 fpk 开发者签名材料（fnpack 1.3.3+，私钥/证书 base64；本地原件 `client/apps/fnos/signing/` 已 gitignore，私仓 `signing` 分支留底） |
 
 > **★ Environment 级 secret 只有 job 声明 `environment: dockerhub` 才可见**，
 > 漏了会报 `Password required`（实测踩过）。

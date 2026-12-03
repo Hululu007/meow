@@ -95,6 +95,15 @@ CI 建 draft Release → 人工 Publish → release:published
 - **draft 不产生任何用户可见清单**，必须点 Publish：`sync-packages` 与 fpk 的
   `index-after-publish` 都只在 `release: published` 跑（前者跳过 `fpk-v*`）。
   四条链同构——tag → 构建 → draft → Publish → 写索引，**草稿阶段删掉不会留下索引**。
+- **fpk 签名与 Secrets 传递（2026-12-03 起）**：fpk 对接飞牛官方签名要求，
+  CI 从仓库 Secrets `FNPACK_KEY_B64` / `FNPACK_CRT_B64` 注入开发者证书，
+  包内自动生成 `META-INF/signature.json`（无签名的包飞牛应用中心拒收）。
+  ★ **`release.yml` 调 fpk 子流程必须 `secrets: inherit`**——workflow_call 不继承
+  Secrets，只显式传 `FNDEPOT_TOKEN` 会让 fpk 双腿在「注入 fnOS 开发者证书」
+  缺 Secret 检查处全灭（1.4.0 首发实测踩坑）。
+- **fpk 包名 = `meowtv`（1.4.0 起）**：飞牛网关强制 `/app/{appname}`、socket 跟随
+  `{appname}.sock`，FnDepot 索引 key 同步为 `apps.meowtv`；老用户升级由包内
+  `install_callback` 自动全量迁移旧 `@appdata/meow/data`（详见 [飞牛指南](/guide/fnos)）。
 - **清单：PC / TV 用 `packages.json`，macOS 按架构用 `packages-macos-arm64.json` / `packages-macos-x64.json`**：`SHA256SUMS.txt` 由 `publish` 给 Release
   资产算，`index.json` 只是本地产物的别名，不在 Release 流程里。
 - **资产名不能改**：客户端按常量 `packages.json` 找清单，改名等于让所有客户端看不到更新。
