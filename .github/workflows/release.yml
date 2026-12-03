@@ -522,7 +522,16 @@ jobs:
             case "$n" in
               # 新名：去末尾 _<版本>.<ext>
               MeowTV_0[1-5]_*.zip|MeowTV_02_tv_*.apk)
-                echo "$(printf '%s' "$1" | sed -E 's/_[0-9]+(\.[0-9]+){1,3}\.(zip|apk)$//')" ;;
+                p="$(printf '%s' "$1" | sed -E 's/_[0-9]+(\.[0-9]+){1,3}\.(zip|apk)$//')"
+                # ★ 便携版改名归一（2026-12-03 实测踩坑）：1.4.0 起资产名是
+                #   win_portable，1.3.17 及以前叫 win_bare —— 两者是同一个资产。
+                #   不归一时前缀不同 → 「本次没构建」判定成立 → 继承步骤把上一版的
+                #   win_bare_1.3.17.zip 也拷进 1.4.0 的 Release，下载表多一行、
+                #   而站点按 portable 名下载会 404。
+                case "$p" in
+                  MeowTV_04_win_bare) p="MeowTV_04_win_portable" ;;
+                esac
+                echo "$p" ;;
               # 旧名 mac 插件（含 1.3.8 的别名）
               *-darwin-arm64.zip)
                 b=$(printf '%s' "$n" | sed -E 's/[-_][0-9][0-9.]*-darwin-arm64\.zip$//; s/^05-macos-//; s/^arm64-//')
