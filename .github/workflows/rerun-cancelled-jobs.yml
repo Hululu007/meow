@@ -102,7 +102,7 @@ jobs:
           # job 超时 / 排队取消（都不是代码问题）；有 failure 则可能是真实问题，交人工。
           if [ "$CANCELLED" -gt 0 ] && [ "$FAILED" -eq 0 ]; then
             echo "→ 只有 cancelled、无真实失败，触发 rerun --failed"
-            gh run rerun "$RUN_ID" --failed
+            gh run rerun "$RUN_ID" --failed --repo "$REPO"
             echo "已提交重跑（attempt $((ATTEMPT+1))）"
           else
             echo "→ 存在真实失败或非取消原因，不自动重跑（请人工检查）"
