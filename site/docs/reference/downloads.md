@@ -56,7 +56,7 @@
 | `MeowTV_03_ios_<版本>.ipa` | iPhone / iPad（iOS 15+）· 未签名，需 Apple ID 自签侧载，约 101MB |
 | `Meow-unsigned.ipa` | 同上 · 固定名，与上一条同一份（sha256 相同），始终指向最新 |
 | `MeowTV_04_win_setup_<版本>.exe` | Windows · 安装版（NSIS），带开始菜单与卸载，约 5.6MB |
-| `MeowTV_04_win_portable_<版本>.zip` | Windows · 免安装便携版（含运行库 DLL），解压后双击即用，约 26MB |
+| `MeowTV_04_win_portable_<版本>.zip` | Windows · 免安装便携版（含运行库 DLL），解压后双击即用，约 26MB（1.3.17 及更早叫 `win_bare`） |
 | `MeowTV_05_macos_arm64_<版本>.dmg` | macOS Apple 芯片 · 未签名，右键打开，约 5.4MB |
 | `MeowTV_05_macos_x64_<版本>.dmg` | macOS Intel · 未签名，右键打开，约 5.5MB |
 | `packages.json` | 客户端「检查更新」读的清单，**不用手动下** |

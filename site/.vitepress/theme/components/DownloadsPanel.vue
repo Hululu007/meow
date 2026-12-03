@@ -45,9 +45,12 @@ const tvUrl = computed(() =>
 const winSetup = computed(() =>
   resolve(/^MeowTV_04_win_setup_.*\.exe$/, (v) => `MeowTV_04_win_setup_${v}.exe`),
 )
-// 清单的 meow-pc.url 只指向安装版，裸包走模式匹配
+// 清单的 meow-pc.url 只指向安装版，便携版走模式匹配。
+// ★ 兼容过渡期（2026-12-03）：1.3.17 及更早的资产叫 win_bare_*，从下一版起
+//   叫 win_portable_*。两种都匹配，否则改名的首个版本之前这里 match 不到
+//   真实资产、fallback 会拼出一条 404 链接。
 const winBare = computed(() =>
-  resolve(/^MeowTV_04_win_portable_.*\.zip$/, (v) => `MeowTV_04_win_portable_${v}.zip`),
+  resolve(/^MeowTV_04_win_(?:bare|portable)_.*\.zip$/, (v) => `MeowTV_04_win_portable_${v}.zip`),
 )
 
 const macArm = computed(() =>
