@@ -69,6 +69,7 @@ import { listHistory } from '@/stores/history'
 import {
   addLiveSource,
   auditEgress,
+  checkSourceUpdate,
   discardConfigBackup,
   fetchEgressReport,
   fetchLives,
@@ -81,10 +82,12 @@ import {
   getLastConfigImport,
   importConfig,
   probeConfigDepot,
+  refreshSource,
   removeConfigSite,
   removeLiveSource,
   resetBuiltinLives,
   restoreConfigBackup,
+  scanEgress,
   tauriInvoke,
   type ConfigBackupInfo,
   type ConfigHistoryEntry,
@@ -93,11 +96,14 @@ import {
   type ConfigSkippedSite,
   type DepotEntry,
   type EgressObserved,
+  type EgressPool,
+  type EgressScanResult,
   type EgressTarget,
   type ImportConflict,
   type ImportMode,
   type LiveSource,
   type PendingSite,
+  type SourceUpdateResult,
 } from '@/api'
 // 应用自身的在线更新：复用插件清单（packages.meow-pc / meow-tv），不另造协议。
 // 清单读取与下载都在原生做（GitHub Release 资产无 CORS 头，页面 XHR 必被拦）。
@@ -984,6 +990,9 @@ async function loadPolicy() {
     if (p.danmakuCacheEvictMode === 'off' || p.danmakuCacheEvictMode === 'lru') {
       danmakuEvictMode.value = p.danmakuCacheEvictMode
     }
+    // 源更新定时检查（默认关闭，只提示不自动应用）
+    const sac = (p as any).sourceAutoCheck
+    sourceAutoCheck.value = Boolean(sac && sac.enabled)
   } catch {
     /* 后端未连上时保持默认 */
   }
@@ -1760,28 +1769,73 @@ const egressBusy = ref(false)
 const egressMsg = ref('')
 const egressTargets = ref<EgressTarget[]>([])
 const egressObserved = ref<EgressObserved[]>([])
+const egressPools = ref<EgressPool[]>([])
 const egressLoaded = ref(false)
+/* 逐站深度扫描（home/detail + /proc 观测）：慢、手动触发，只承诺端口并集 */
+const scanBusy = ref(false)
+const scanDeep = ref(false)
+const scanResult = ref<EgressScanResult | null>(null)
+/* 源生命周期：检查上游更新 / 刷新实例缓存 */
+const sourceBusy = ref(false)
+const sourceUpdate = ref<SourceUpdateResult | null>(null)
+const sourceMsg = ref('')
+const refreshBusy = ref(false)
+const sourceAutoCheck = ref(false)
 
-/** 超时的端口去重排序——这是要给用户"去防火墙放行"的清单。 */
 /** 只列不可达的：可达目标对用户没有信息量，列出来反而淹掉要放行的端口。 */
 const egressBad = computed(() =>
   egressTargets.value.filter((t) => t.kind && t.kind !== 'ok'),
 )
 
-const egressTimeoutPorts = computed(() => {
-  const set = new Set<number>()
-  for (const t of egressBad.value) {
-    if (t.kind === 'timeout') set.add(t.port)
+/**
+ * 按端口统计 timeout vs 可达。
+ *
+ * ★ 不能把所有 timeout 都当成"防火墙拦了"：一个死域名也会 timeout，
+ *   而 80/443 是标准端口，很少被整体拦。判据是**同端口有没有可达目标**：
+ *   只有"这个端口所有目标都超时"才值得提示去放行；同端口有可达的，
+ *   说明端口通、是那几个域名/源站失效。
+ */
+const egressPortStats = computed(() => {
+  const m = new Map<number, { ok: number; bad: number }>()
+  for (const t of egressTargets.value) {
+    if (!t.kind) continue
+    const s = m.get(t.port) || { ok: 0, bad: 0 }
+    if (t.kind === 'ok') s.ok++
+    else if (t.kind === 'timeout') s.bad++
+    m.set(t.port, s)
   }
-  return [...set].sort((a, b) => a - b)
+  return m
 })
 
-const egressHint = computed(() =>
-  egressTimeoutPorts.value.length
-    ? `端口 ${egressTimeoutPorts.value.join('、')} 连接超时：若部署机（如飞牛）限制了出站，` +
-      `请在「防火墙 → 出站规则」放行这些 TCP 端口后重试`
-    : '',
+/** 需要放行的候选端口：有超时且同端口没有任何可达目标。 */
+const egressBlockedPorts = computed(() =>
+  [...egressPortStats.value.entries()]
+    .filter(([, s]) => s.bad > 0 && s.ok === 0)
+    .map(([p]) => p)
+    .sort((a, b) => a - b),
 )
+
+/** 同端口有可达目标的超时数：多半是死域名，不是防火墙。 */
+const egressDeadCount = computed(() => {
+  let n = 0
+  for (const t of egressBad.value) {
+    if (t.kind !== 'timeout') continue
+    const s = egressPortStats.value.get(t.port)
+    if (s && s.ok > 0) n++
+  }
+  return n
+})
+
+const egressHint = computed(() => {
+  if (egressBlockedPorts.value.length) {
+    return `端口 ${egressBlockedPorts.value.join('、')} 连接超时且同端口没有可达目标：` +
+      `若部署机（如飞牛）限制了出站，请在「防火墙 → 出站规则」放行这些 TCP 端口后重试`
+  }
+  if (egressDeadCount.value) {
+    return `有 ${egressDeadCount.value} 个目标超时，但同端口还有可达目标：多为域名/源站失效，不是防火墙`
+  }
+  return ''
+})
 
 /** 导入完成后的提示（在导入结果下面单独一行，不改写成功文案）。 */
 const cfgEgressHint = ref('')
@@ -1797,7 +1851,11 @@ const EGRESS_KIND_LABEL: Record<string, string> = {
   other: '未知',
 }
 
-function egressKindLabel(k?: string): string {
+function egressKindLabel(k?: string, port?: number): string {
+  if (k === 'timeout' && port) {
+    const s = egressPortStats.value.get(port)
+    if (s && s.ok > 0) return '超时（同端口可达，疑似源站失效）'
+  }
   return EGRESS_KIND_LABEL[k || 'other'] || k || '未知'
 }
 
@@ -1811,10 +1869,13 @@ async function runEgressAudit(opts: { silent?: boolean } = {}) {
   try {
     const r = await auditEgress()
     egressTargets.value = r.targets || []
-    const blocked = egressTimeoutPorts.value
+    egressPools.value = r.pools || []
+    const blocked = egressBlockedPorts.value
     egressMsg.value = blocked.length
-      ? `检测 ${r.total ?? 0} 个目标：${blocked.length} 个端口超时（疑似被出站拦截），其余 ${r.okCount ?? 0} 个可达`
-      : `检测 ${r.total ?? 0} 个目标：全部可达`
+      ? `检测 ${r.total ?? 0} 个目标：${blocked.length} 个端口疑似被出站拦截，其余 ${r.okCount ?? 0} 个可达`
+      : egressDeadCount.value
+        ? `检测 ${r.total ?? 0} 个目标：${egressDeadCount.value} 个超时（同端口可达，疑似源站失效），其余 ${r.okCount ?? 0} 个可达`
+        : `检测 ${r.total ?? 0} 个目标：全部可达`
     cfgEgressHint.value = blocked.length ? egressHint.value : ''
   } catch (e: any) {
     if (!opts.silent) egressMsg.value = `检测失败：${e?.message || e}`
@@ -1830,11 +1891,136 @@ async function ensureEgress() {
   try {
     const r = await fetchEgressReport()
     egressObserved.value = r.observed || []
+    egressPools.value = r.pools || []
     if (r.lastAudit?.targets?.length) {
       egressTargets.value = r.lastAudit.targets
     }
+    if (r.lastAudit?.pools?.length) egressPools.value = r.lastAudit.pools
+    if (r.lastSourceCheck) sourceUpdate.value = r.lastSourceCheck
   } catch {
     /* 旧后端没有这个端点：静默不显示 */
+  }
+}
+
+/* 逐站深度扫描结果里的端口并集（去重排序） */
+const scanPorts = computed(() => {
+  const set = new Set<number>()
+  for (const e of scanResult.value?.observed || []) {
+    if (e.port) set.add(e.port)
+  }
+  return [...set].sort((a, b) => a - b)
+})
+
+const scanMsg = ref('')
+
+/**
+ * 深度扫描：逐站触发 home（可选 detail），同时由后端观测本进程真实出站连接。
+ *
+ * 与"开始检测"的分工：检测是配置派生目标的秒级探活；扫描是实际跑站点，
+ * 慢、且缓存命中时会抓不到连接，所以只承诺"本次观察到的端口并集"。
+ */
+async function runEgressScan() {
+  if (scanBusy.value) return
+  scanBusy.value = true
+  scanMsg.value = '正在逐站扫描…（慢源可能耗时数分钟）'
+  try {
+    const r = await scanEgress({
+      actions: scanDeep.value ? ['home', 'detail'] : ['home'],
+      timeoutMs: 8_000,
+    })
+    scanResult.value = r
+    scanMsg.value = r.ok === false
+      ? r.msg || '扫描失败'
+      : `扫描 ${r.total ?? 0} 站：${r.okCount ?? 0} 站有数据；观察到 ${scanPorts.value.length} 个端口`
+  } catch (e: any) {
+    scanMsg.value = `扫描失败：${e?.message || e}`
+  } finally {
+    scanBusy.value = false
+  }
+}
+
+/** 把"要放行的端口"拼成一行，方便贴到防火墙。 */
+async function copyEgressPorts() {
+  const set = new Set<number>()
+  for (const p of egressBlockedPorts.value) set.add(p)
+  for (const p of scanPorts.value) set.add(p)
+  const text = [...set].sort((a, b) => a - b).join(',')
+  if (!text) {
+    egressMsg.value = '当前没有需要放行的端口'
+    return
+  }
+  const ok = await copyText(text)
+  egressMsg.value = ok ? `已复制端口：${text}` : '复制失败，请手动选择'
+}
+
+/** 检查上游源配置是否有 ext/jar/站点变化（只检查，不覆盖本地）。 */
+async function runSourceCheck() {
+  if (sourceBusy.value || refreshBusy.value) return
+  sourceBusy.value = true
+  sourceMsg.value = '正在检查上游配置…'
+  try {
+    const r = await checkSourceUpdate()
+    sourceUpdate.value = r
+    if (r.msg) {
+      sourceMsg.value = r.msg
+    } else if (r.updateAvailable) {
+      const ext = r.extChanges?.length || 0
+      const jar = r.jarChanges?.length || 0
+      sourceMsg.value = `发现更新：ext ${ext} 处、jar ${jar} 处、站点 +${r.added || 0}/-${r.removed || 0}`
+    } else {
+      sourceMsg.value = '上游配置与本地一致'
+    }
+  } catch (e: any) {
+    sourceMsg.value = `检查失败：${e?.message || e}`
+  } finally {
+    sourceBusy.value = false
+  }
+}
+
+/** 用检查到的源地址走一遍「读取」预览；确认后才会真正替换站点表。 */
+function applySourceUpdate() {
+  const u = sourceUpdate.value?.url
+  if (!u) return
+  cfgUrl.value = u
+  onCfgUrlInput()
+  void doPreviewImport()
+}
+
+/**
+ * 刷新源地址：清实例缓存，下次请求重新 init。
+ *
+ * 只解决"池子地址轮换但实例钉住旧 base"，不重新导入、不改配置。
+ */
+async function runRefreshSource() {
+  if (refreshBusy.value || sourceBusy.value) return
+  refreshBusy.value = true
+  sourceMsg.value = '正在刷新源地址…'
+  try {
+    const r = await refreshSource()
+    sourceMsg.value = `已清空 ${r.cleared ?? 0} 个实例缓存，下次请求会重新拉取地址`
+    egressLoaded.value = false
+    scanResult.value = null
+    cfgEgressHint.value = ''
+    void runEgressAudit({ silent: true })
+  } catch (e: any) {
+    sourceMsg.value = `刷新失败：${e?.message || e}`
+  } finally {
+    refreshBusy.value = false
+  }
+}
+
+/** 定时检查开关（默认关闭；只提示，不自动应用）。 */
+async function setSourceAutoCheck(v: boolean) {
+  if (v === sourceAutoCheck.value) return
+  sourceAutoCheck.value = v
+  try {
+    await savePolicy({
+      sourceAutoCheck: { enabled: v, intervalHours: 24 },
+    })
+    sourceMsg.value = v ? '已开启每天检查源更新' : '已关闭定时检查'
+  } catch (e: any) {
+    sourceAutoCheck.value = !v
+    sourceMsg.value = `保存失败：${e?.message || e}`
   }
 }
 
@@ -7488,6 +7674,64 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
+      <!--
+        源生命周期：检查上游更新 / 刷新实例缓存。
+        与「读取」的区别：读取是重新导入（会替换站点表）；这里只检查 diff，
+        或只清 Spider 实例缓存让下次请求重新 init（重拉 ext 指向的域名池）。
+        定时检查默认关闭：只提示、不自动应用，避免冲掉本地多实例。
+      -->
+      <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+        <span class="shrink-0 text-ink-3">源更新</span>
+        <button
+          class="rounded-md border border-line bg-field px-2.5 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+          :disabled="sourceBusy || refreshBusy"
+          title="用导入来源地址重新拉一次配置，只对比 ext/jar/站点，不覆盖本地"
+          @click="runSourceCheck"
+        >
+          {{ sourceBusy ? '检查中…' : '检查更新' }}
+        </button>
+        <button
+          class="rounded-md border border-line bg-field px-2.5 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+          :disabled="refreshBusy || sourceBusy"
+          title="清空 Spider 实例缓存；下次请求会重新 init 并重拉 ext 指向的域名池（不重新导入）"
+          @click="runRefreshSource"
+        >
+          {{ refreshBusy ? '刷新中…' : '刷新源地址' }}
+        </button>
+        <label class="flex items-center gap-2 text-[11px] text-ink-3">
+          每天检查
+          <ToggleSwitch
+            :model-value="sourceAutoCheck"
+            label="每天检查源更新"
+            @update:model-value="setSourceAutoCheck"
+          />
+        </label>
+      </div>
+      <p v-if="sourceMsg" class="mt-1.5 text-[11px] text-ink-3">{{ sourceMsg }}</p>
+      <div
+        v-if="sourceUpdate?.updateAvailable"
+        class="mt-1.5 rounded-md bg-field/50 px-2.5 py-1.5 text-[11px] text-ink-3"
+      >
+        <div class="flex flex-wrap gap-x-3 gap-y-0.5">
+          <span>站点 +{{ sourceUpdate.added || 0 }} / -{{ sourceUpdate.removed || 0 }}</span>
+          <span>ext 变化 {{ sourceUpdate.extChanges?.length || 0 }}</span>
+          <span>jar 变化 {{ sourceUpdate.jarChanges?.length || 0 }}</span>
+          <span v-if="sourceUpdate.spiderChanged">顶层 spider 有变化</span>
+        </div>
+        <div v-if="sourceUpdate.extChanges?.length" class="mt-0.5 truncate" :title="sourceUpdate.extChanges.map((x) => x.key).join('、')">
+          ext：{{ sourceUpdate.extChanges.slice(0, 5).map((x) => x.key).join('、') }}
+        </div>
+        <div class="mt-0.5 flex flex-wrap items-center gap-2">
+          <span>确认要更新时，用上面的「读取」按原地址重新导入（会先备份，可在维护区恢复）。</span>
+          <button
+            class="rounded border border-line bg-field px-2 py-0.5 text-[11px] text-ink-2 transition hover:bg-card-hover"
+            @click="applySourceUpdate"
+          >
+            读取更新
+          </button>
+        </div>
+      </div>
+
       <p v-if="depotMsg && !depotDetached" class="mt-1.5 text-[11px] text-ink-3">{{ depotMsg }}</p>
 
       <!--
@@ -9682,8 +9926,50 @@ onBeforeUnmount(() => {
       </div>
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
         源「返回空 / 直播黑屏」但源站本身没坏时，常见原因是部署机（飞牛）防火墙拦了出站。
-        检测只探配置里写明的地址，不访问其它目标。
+        检测会读配置里的站点 api、ext 指向的域名池、直播源与 jar 内明文地址；
+        ext/池子解析可能需要几秒。只探这些目标，不访问其它地址。
       </p>
+      <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+        <button
+          class="rounded-md border border-line bg-field px-2 py-1 text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+          :disabled="!egressBad.length && !scanPorts.length"
+          title="把需要放行的 TCP 端口复制成一行，方便贴到防火墙"
+          @click="copyEgressPorts"
+        >
+          复制端口
+        </button>
+        <label class="flex items-center gap-2 text-ink-3">
+          含 detail
+          <ToggleSwitch v-model="scanDeep" label="深度扫描包含详情" />
+        </label>
+        <button
+          class="rounded-md border border-line bg-field px-2 py-1 text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
+          :disabled="scanBusy"
+          title="逐站触发 home（勾选后加 detail），同时观测进程真实出站端口；慢，只承诺端口并集"
+          @click="runEgressScan"
+        >
+          {{ scanBusy ? '扫描中…' : '深度扫描' }}
+        </button>
+      </div>
+      <p v-if="scanMsg" class="mt-1.5 text-[11px] text-accent">{{ scanMsg }}</p>
+      <div v-if="scanPorts.length" class="mt-1 text-[11px] text-ink-3">
+        本次观察到端口：
+        <span class="font-mono text-ink-2">{{ scanPorts.join('、') }}</span>
+        <span v-if="scanResult?.observeAvailable === false" class="ml-1 text-warn">
+          （当前平台不支持 /proc 观测）
+        </span>
+      </div>
+      <div v-if="egressPools.some((p) => p.changed)" class="mt-1 text-[11px] text-amber-400">
+        域名池地址已变化：
+        <span
+          v-for="p in egressPools.filter((x) => x.changed).slice(0, 3)"
+          :key="p.url"
+          class="mr-2 font-mono"
+        >{{ p.site || p.host }} → {{ p.host }}:{{ p.port }}</span>
+        <span class="block text-ink-3">
+          运行中的实例可能仍用旧地址；点「刷新源地址」后下次请求生效。
+        </span>
+      </div>
       <p v-if="egressMsg" class="mt-1.5 text-[11px] text-accent">{{ egressMsg }}</p>
       <p v-if="egressHint" class="mt-1.5 text-[11px] leading-relaxed text-amber-400">
         {{ egressHint }}
@@ -9695,7 +9981,7 @@ onBeforeUnmount(() => {
           class="flex items-center gap-2 text-xs"
         >
           <span class="font-mono text-accent">{{ t.host }}:{{ t.port }}</span>
-          <span class="text-amber-400">{{ egressKindLabel(t.kind) }}</span>
+          <span class="text-amber-400">{{ egressKindLabel(t.kind, t.port) }}</span>
           <span class="min-w-0 flex-1 truncate text-[11px] text-ink-3">
             {{ (t.refs || []).join('、') }}
           </span>

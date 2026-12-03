@@ -457,6 +457,11 @@ public final class Jars {
         return GENERATION.get();
     }
 
+    /** 当前宿主是不是 JVM（PC/Docker/fnOS）；Android/TV 走 DexClassLoader。 */
+    public static boolean isJvmHost() {
+        return isJvm();
+    }
+
     /**
      * 手动作废类名缓存（站点表重建时调）。
      *

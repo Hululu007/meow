@@ -2307,6 +2307,10 @@ export interface EgressTarget {
   detail?: string
   /** 谁在用这个 host:port（站点名 / 直播源名） */
   refs?: string[]
+  /** 来源：api / ext / pool / live / jar。ext/pool 才可能带非常规端口。 */
+  source?: string
+  /** 来源站点 key（可归因时） */
+  site?: string
 }
 
 /** 运行时失败画像（不是探活，是被动记录的真实失败）。 */
@@ -2321,6 +2325,18 @@ export interface EgressObserved {
   refs?: string[]
 }
 
+/** ext 指向的域名池解析结果（当前值 vs 上次记录）。 */
+export interface EgressPool {
+  url: string
+  base: string
+  host: string
+  port: number
+  site?: string
+  prevBase?: string
+  changed?: boolean
+  at?: number
+}
+
 export interface EgressAuditResult {
   ok?: boolean
   generatedAt?: number
@@ -2331,12 +2347,60 @@ export interface EgressAuditResult {
   dnsCount?: number
   otherCount?: number
   targets?: EgressTarget[]
+  pools?: EgressPool[]
 }
 
 export interface EgressReport {
   ok?: boolean
   observed?: EgressObserved[]
+  pools?: EgressPool[]
   lastAudit?: EgressAuditResult | null
+  lastSourceCheck?: SourceUpdateResult | null
+}
+
+/** 逐站扫描的单站结果（home/detail）。 */
+export interface EgressScanSite {
+  key: string
+  ok: boolean
+  ms?: number
+  count?: number
+  detail?: number
+  error?: string
+}
+
+export interface EgressScanResult {
+  ok?: boolean
+  generatedAt?: number
+  total?: number
+  okCount?: number
+  deep?: boolean
+  observeAvailable?: boolean
+  sites?: EgressScanSite[]
+  observed?: Array<{ host: string; port: number; state?: string; count: number }>
+  msg?: string
+}
+
+/** 上游配置与本地配置的差异（只检查、不落盘）。 */
+export interface SourceUpdateChange {
+  key: string
+  before: string
+  after: string
+}
+
+export interface SourceUpdateResult {
+  ok?: boolean
+  url?: string
+  checkedAt?: number
+  updateAvailable?: boolean
+  added?: number
+  removed?: number
+  extChanges?: SourceUpdateChange[]
+  apiChanges?: SourceUpdateChange[]
+  jarChanges?: SourceUpdateChange[]
+  spiderChanged?: boolean
+  oldSites?: number
+  newSites?: number
+  msg?: string
 }
 
 /**
@@ -2345,18 +2409,65 @@ export interface EgressReport {
  * 结果里的 timeout = 连接被静默丢弃，最可能是部署机（飞牛）防火墙拦了**出站**，
  * UI 据此给出"放行哪些端口"的可行动提示。只探配置里写明的 host:port，
  * 不接收任意目标，避免变成端口扫描器。
+ *
+ * `resolvePools`：额外 GET ext 指向的域名池，把池子第一行的真实 host:port
+ * 也纳入探活（肥猫这类源的非常规端口只在这里出现）。
  */
-export async function auditEgress(): Promise<EgressAuditResult> {
+export async function auditEgress(
+  opts: { resolvePools?: boolean } = {},
+): Promise<EgressAuditResult> {
   return request<EgressAuditResult>('/api/egress/audit', {
     method: 'POST',
-    body: {},
-    timeout: 25_000,
+    body: { resolvePools: opts.resolvePools !== false },
+    timeout: 40_000,
   })
 }
 
 /** 读运行时失败画像 + 最近一次体检结果。 */
 export async function fetchEgressReport(): Promise<EgressReport> {
   return request<EgressReport>('/api/egress', { timeout: 15_000 })
+}
+
+/**
+ * 深度扫描：逐站触发 home（可选 detail），同时观测进程真实出站连接。
+ *
+ * 慢（每站最多 timeoutMs），只由用户手动触发；结果只承诺端口并集。
+ */
+export async function scanEgress(
+  opts: { actions?: Array<'home' | 'detail'>; limit?: number; timeoutMs?: number } = {},
+): Promise<EgressScanResult> {
+  return request<EgressScanResult>('/api/egress/scan', {
+    method: 'POST',
+    body: {
+      actions: opts.actions || ['home'],
+      limit: opts.limit ?? 40,
+      timeoutMs: opts.timeoutMs ?? 8_000,
+      observe: true,
+    },
+    timeout: 240_000,
+  })
+}
+
+/** 清掉 Spider 实例缓存：下次请求重新 init，重拉 ext 指向的域名池。 */
+export async function refreshSource(): Promise<{
+  ok?: boolean
+  cleared?: number
+  searchCleared?: number
+  msg?: string
+}> {
+  return request<{
+    ok?: boolean
+    cleared?: number
+    searchCleared?: number
+    msg?: string
+  }>('/api/source/refresh', { method: 'POST', body: {}, timeout: 20_000 })
+}
+
+/** 用导入来源 URL 重拉配置，diff ext/jar/站点；只检查不应用。 */
+export async function checkSourceUpdate(): Promise<SourceUpdateResult> {
+  return request<SourceUpdateResult>('/api/source/check-update', {
+    timeout: 30_000,
+  })
 }
 
 // ---------------------------------------------------------------- 直播源（config.lives）

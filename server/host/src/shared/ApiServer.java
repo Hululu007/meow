@@ -245,6 +245,12 @@ public class ApiServer {
                     }
                     o.put("policy", pol);
                     o.put("runtime", new JSONObject(runtimeStatusJson()));
+                    /*
+                     * 诊断包里的出站段：预检目标 + 运行时失败画像 + 池子解析
+                     * + 最近一次源更新检查。用户报"源空/直播黑屏"时，
+                     * 这一份就能判断是不是部署机出站被拦。
+                     */
+                    o.put("egress", egressDiagnosticsJson());
                 } catch (Throwable ignored) {
                 }
                 return o;
@@ -327,6 +333,8 @@ public class ApiServer {
         // 缓存任务清单：重启后仍要能列出"上一轮没下完的"，否则用户在离线页
         // 找不到自己点过的整季下载，只能重新点一遍（然后重下已经有的分片）。
         core.VideoCache.loadManifest();
+        // 源更新定时检查（默认关闭，policy.sourceAutoCheck 控制）；只提示不自动应用
+        startSourceCheckScheduler();
     }
 
     /**
@@ -1522,6 +1530,9 @@ public class ApiServer {
                 || path.equals("/api/_clientlog")
                 || path.equals("/api/posters")
                 || path.equals("/api/scrape")
+                || path.startsWith("/api/source/")
+                || path.equals("/api/egress/scan")
+                || path.equals("/api/egress/audit")
                 || path.equals("/api/search/cache");
     }
 
@@ -1880,7 +1891,56 @@ public class ApiServer {
                     sendJson(ex, 405, "{\"code\":-1,\"msg\":\"use POST\"}");
                     return;
                 }
-                sendJson(ex, 200, egressAuditJson());
+                String body = read(ex.getRequestBody());
+                sendJson(ex, 200, egressAuditJson(body));
+                return;
+            }
+            /*
+             * 深度扫描：逐站触发 home（可选 detail），同时观测本进程真实出站连接。
+             *
+             * 与 /api/egress/audit 的区别：audit 只探"配置里写了什么"，秒级；
+             * scan 真跑站点，慢（每站最多 8s），但能覆盖 ext/池子/jar 里
+             * 配置层看不到的地址。必须由用户手动触发，不放进导入流程。
+             */
+            if ("/api/egress/scan".equals(path)) {
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    sendJson(ex, 405, "{\"code\":-1,\"msg\":\"use POST\"}");
+                    return;
+                }
+                sendJson(ex, 200, egressScanJson(read(ex.getRequestBody())));
+                return;
+            }
+            if ("/api/egress/observe".equals(path)) {
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    sendJson(ex, 405, "{\"code\":-1,\"msg\":\"use POST\"}");
+                    return;
+                }
+                long ms = 3000L;
+                try {
+                    JSONObject in = new JSONObject(read(ex.getRequestBody()));
+                    ms = in.optLong("durationMs", 3000L);
+                } catch (Throwable ignored) {
+                }
+                sendJson(ex, 200, core.EgressObserver.observe(ms).toString());
+                return;
+            }
+            /*
+             * 源生命周期：刷新实例 / 检查上游配置。
+             *
+             * 这两件事解决的是另一类问题：ext 指向的域名池会轮换、上游源包会更新，
+             * 但 Spider 实例按站点缓存且 init 只跑一次（见 instance()），
+             * 不重启就永远用旧 base。刷新接口只清缓存，不动配置文件。
+             */
+            if ("/api/source/refresh".equals(path)) {
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    sendJson(ex, 405, "{\"code\":-1,\"msg\":\"use POST\"}");
+                    return;
+                }
+                sendJson(ex, 200, sourceRefreshJson());
+                return;
+            }
+            if ("/api/source/check-update".equals(path)) {
+                sendJson(ex, 200, sourceCheckUpdateJson());
                 return;
             }
             /*
@@ -4322,8 +4382,9 @@ public class ApiServer {
      *   <li>不解析 ext 里的子 URL：形状太杂（对象/数组/转义），v1 不做猜测。</li>
      * </ul>
      */
-    private static JSONArray egressTargets() {
+    private static JSONArray egressTargets(boolean resolvePools) {
         Map<String, JSONObject> map = new LinkedHashMap<>();
+        JSONArray extPoolSites = new JSONArray();
         try {
             JSONObject cfg = loadConfigSites();
             JSONArray sites = cfg.optJSONArray("sites");
@@ -4333,23 +4394,205 @@ public class ApiServer {
                     if (s == null) continue;
                     String api = s.optString("api", "").trim();
                     String name = s.optString("name", s.optString("key", ""));
-                    addEgressTarget(map, api, "站点 " + name);
+                    String key = s.optString("key", name);
+                    addEgressTarget(map, api, "站点 " + name, "api", key);
+                    /*
+                     * ext 是站点初始化参数，形状很杂：字符串、JSON 对象、数组。
+                     * 肥猫系的真实 API 地址就在 ext 指向的域名池里（2026-12-03
+                     * 解包确认：jar 里只有路径，host 由池子第一行下发）。
+                     * 递归取 http(s)，只用于探活，不解释业务含义。
+                     */
+                    java.util.List<String> extUrls = new java.util.ArrayList<>();
+                    collectHttpUrls(s.opt("ext"), extUrls, 0);
+                    for (String u : extUrls) {
+                        if (isMediaUrl(u)) continue;
+                        addEgressTarget(map, u, "ext 站点 " + name, "ext", key);
+                        if (resolvePools) extPoolSites.put(new JSONObject()
+                                .put("url", u).put("site", key).put("name", name));
+                    }
                 }
             }
             JSONArray lives = livesWithBuiltin();
             for (int i = 0; i < lives.length(); i++) {
                 JSONObject l = lives.optJSONObject(i);
                 if (l == null) continue;
-                addEgressTarget(map, l.optString("url", ""), "直播 " + l.optString("name", ""));
+                addEgressTarget(map, l.optString("url", ""), "直播 " + l.optString("name", ""), "live", "");
             }
             // jar 站（csp_*）的真实域名藏在 spider jar 里，配置上看不到——
             // 肥猫这类配置导入后探活几乎为空（2026-12-03 用户追问"怎么只有 4 个"）。
             addSpiderJarTargets(map);
+            if (resolvePools) resolveExtPools(extPoolSites, map);
         } catch (Throwable t) {
             System.out.println("[egress] targets failed: " + t);
         }
         JSONArray out = new JSONArray();
         for (JSONObject o : map.values()) out.put(o);
+        return out;
+    }
+
+    /**
+     * 从 ext 里递归提取 http(s) URL。
+     *
+     * <p>不解析语义、不猜字段名：ext 在猫窝眼里一直是黑盒，这里只做"找地址"。
+     * 深度限制 3 层，防异常 JSON 递归；网盘分享链接跳过（它们不是源 API，
+     * 拿去探活只会制造噪声）。
+     */
+    private static void collectHttpUrls(Object v, java.util.List<String> out, int depth) {
+        if (v == null || depth > 3 || out.size() >= 24) return;
+        if (v instanceof String) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("https?://[^\\s\"'<>|\\\\]+")
+                    .matcher((String) v);
+            while (m.find() && out.size() < 24) {
+                String u = m.group().replaceAll("[,.;)\\]}]+$", "");
+                if (isShareLink(u)) continue;
+                if (!out.contains(u)) out.add(u);
+            }
+            return;
+        }
+        if (v instanceof JSONObject) {
+            JSONObject o = (JSONObject) v;
+            java.util.Iterator<String> it = o.keys();
+            while (it.hasNext() && out.size() < 24) collectHttpUrls(o.opt(it.next()), out, depth + 1);
+            return;
+        }
+        if (v instanceof JSONArray) {
+            JSONArray a = (JSONArray) v;
+            for (int i = 0; i < a.length() && out.size() < 24; i++) {
+                collectHttpUrls(a.opt(i), out, depth + 1);
+            }
+        }
+    }
+
+    private static boolean isShareLink(String url) {
+        String u = url == null ? "" : url.toLowerCase(java.util.Locale.ROOT);
+        return u.contains("pan.quark.cn/s/") || u.contains("pan.baidu.com/s/")
+                || u.contains("aliyundrive.com/s/") || u.contains("alipan.com/s/");
+    }
+
+    /**
+     * 解析 ext 指向的域名池：GET 一次，取第一行当 base。
+     *
+     * <p>为什么值得发这一次请求：肥猫的 ext 是
+     * {@code https://.../lyjszx.txt|key}，池子第一行才是真正的
+     * {@code http://43.248.117.94:7788}。不解析池子，出站检测永远只能看到
+     * 443/80，看不到用户实际要放行的非常规端口（2026-12-03 .34 实测）。
+     *
+     * <p>只对 ext 里的 URL 发 GET，最多 12 个、并发 4、单个 2.5s，结果缓存 5 分钟。
+     */
+    private static void resolveExtPools(JSONArray poolSites, Map<String, JSONObject> map) {
+        if (poolSites == null || poolSites.length() == 0) return;
+        java.util.LinkedHashMap<String, String> uniq = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < poolSites.length() && uniq.size() < 12; i++) {
+            JSONObject o = poolSites.optJSONObject(i);
+            if (o == null) continue;
+            String u = o.optString("url", "");
+            if (u.isEmpty() || uniq.containsKey(u)) continue;
+            if (isMediaUrl(u)) continue;
+            uniq.put(u, o.optString("site", ""));
+        }
+        if (uniq.isEmpty()) return;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(
+                Math.min(4, uniq.size()));
+        try {
+            java.util.List<java.util.concurrent.Future<?>> fs = new java.util.ArrayList<>();
+            for (Map.Entry<String, String> e : uniq.entrySet()) {
+                fs.add(pool.submit(() -> {
+                    JSONObject r = resolvePoolBase(e.getKey());
+                    if (r != null) {
+                        POOL_SITE.put(e.getKey(), e.getValue() == null ? "" : e.getValue());
+                        synchronized (map) {
+                            addEgressTarget(map, r.optString("base", ""),
+                                    "池解析 " + e.getValue(), "pool", e.getValue());
+                        }
+                    }
+                }));
+            }
+            for (java.util.concurrent.Future<?> f : fs) {
+                try {
+                    f.get(4, TimeUnit.SECONDS);
+                } catch (Throwable ignored) {
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static boolean isMediaUrl(String url) {
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        return u.endsWith(".png") || u.endsWith(".jpg") || u.endsWith(".jpeg")
+                || u.endsWith(".webp") || u.endsWith(".gif") || u.endsWith(".svg")
+                || u.endsWith(".mp4") || u.endsWith(".m3u8");
+    }
+
+    private static final Map<String, long[]> POOL_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<String, JSONObject> POOL_RESOLVED = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<String, String> POOL_SITE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 池子 GET → 第一行 → host:port。失败返回 null，缓存 60s 防连点。 */
+    private static JSONObject resolvePoolBase(String url) {
+        long now = System.currentTimeMillis();
+        long[] cached = POOL_CACHE.get(url);
+        JSONObject hit = POOL_RESOLVED.get(url);
+        if (cached != null && now - cached[0] < cached[1]) return hit;
+        JSONObject out = null;
+        java.net.HttpURLConnection c = null;
+        try {
+            java.net.URL u = new java.net.URL(url);
+            if (!"http".equalsIgnoreCase(u.getProtocol()) && !"https".equalsIgnoreCase(u.getProtocol())) {
+                return null;
+            }
+            if (u.getHost() != null && ("127.0.0.1".equals(u.getHost()) || "localhost".equalsIgnoreCase(u.getHost()))) {
+                return null;
+            }
+            c = (java.net.HttpURLConnection) u.openConnection();
+            c.setConnectTimeout(2500);
+            c.setReadTimeout(2500);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("Accept-Encoding", "identity");
+            c.setRequestProperty("User-Agent", "meow-egress/1");
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            byte[] buf = new byte[4096];
+            int n = 0;
+            try (java.io.InputStream in = c.getInputStream()) {
+                int off = 0;
+                while (off < buf.length) {
+                    int r = in.read(buf, off, buf.length - off);
+                    if (r < 0) break;
+                    off += r;
+                }
+                n = off;
+            }
+            String text = new String(buf, 0, n, StandardCharsets.UTF_8);
+            String first = "";
+            for (String line : text.split("\\r?\\n")) {
+                String s = line.trim().replaceAll("^[\"'`]+|[\"'`]+$", "");
+                if (!s.isEmpty()) {
+                    first = s;
+                    break;
+                }
+            }
+            if (first.isEmpty()) return null;
+            if (!first.startsWith("http://") && !first.startsWith("https://")) first = "http://" + first;
+            String[] hp = core.EgressStats.hostPort(first);
+            if (hp == null) return null;
+            out = new JSONObject()
+                    .put("url", url)
+                    .put("base", first)
+                    .put("host", hp[0])
+                    .put("port", Integer.parseInt(hp[1]))
+                    .put("at", now);
+            POOL_RESOLVED.put(url, out);
+        } catch (Throwable ignored) {
+            out = null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+        POOL_CACHE.put(url, new long[]{now, out == null ? 60_000L : 300_000L});
         return out;
     }
 
@@ -4396,7 +4639,7 @@ public class ApiServer {
                             urlPattern.matcher(new String(b, StandardCharsets.ISO_8859_1));
                     while (m.find() && budget > 0) {
                         int before = map.size();
-                        addEgressTarget(map, m.group(), "jar 站点包");
+                        addEgressTarget(map, m.group(), "jar 站点包", "jar", "");
                         if (map.size() > before) budget--;
                     }
                 }
@@ -4406,9 +4649,14 @@ public class ApiServer {
         }
     }
 
-    private static void addEgressTarget(Map<String, JSONObject> map, String url, String ref) {
+    private static void addEgressTarget(Map<String, JSONObject> map, String url, String ref,
+                                        String source, String site) {
         String[] hp = core.EgressStats.hostPort(url);
         if (hp == null) return;
+        // 127.0.0.1/::1 是"假 target"：米搜/盘搜的 ext 里就写着本地代理端口，
+        // 探它只会得到 refused，对"放行出站"没有任何指导意义。
+        if (hp[0].startsWith("127.") || "localhost".equalsIgnoreCase(hp[0])
+                || "::1".equals(hp[0]) || "0.0.0.0".equals(hp[0])) return;
         String key = hp[0] + ":" + hp[1];
         try {
             JSONObject o = map.get(key);
@@ -4416,8 +4664,14 @@ public class ApiServer {
                 o = new JSONObject()
                         .put("host", hp[0])
                         .put("port", Integer.parseInt(hp[1]))
+                        .put("source", source == null ? "" : source)
+                        .put("site", site == null ? "" : site)
                         .put("refs", new JSONArray());
                 map.put(key, o);
+            } else if (o.optString("source", "").isEmpty() && source != null) {
+                // 同一 host:port 先由配置发现、后由 ext/池子提到：优先保留更"可归因"的来源
+                o.put("source", source);
+                if (site != null && !site.isEmpty()) o.put("site", site);
             }
             if (ref == null || ref.trim().isEmpty()) return;
             JSONArray refs = o.optJSONArray("refs");
@@ -4435,10 +4689,55 @@ public class ApiServer {
     private static String egressReportJson() throws Exception {
         JSONObject out = new JSONObject()
                 .put("ok", true)
-                .put("observed", core.EgressStats.snapshot());
+                .put("observed", core.EgressStats.snapshot())
+                .put("pools", poolSnapshotJson());
         JSONObject last = lastEgressAudit;
         out.put("lastAudit", last == null ? JSONObject.NULL : last);
+        JSONObject sc = lastSourceCheckJson();
+        out.put("lastSourceCheck", sc == null ? JSONObject.NULL : sc);
         return out.toString();
+    }
+
+    private static JSONObject lastSourceCheckJson() {
+        JSONObject sc = LAST_SOURCE_CHECK;
+        if (sc != null) return sc;
+        try {
+            String s = core.DataPaths.read(SOURCE_CHECK_FILE);
+            if (s != null && !s.trim().isEmpty()) {
+                sc = new JSONObject(s);
+                LAST_SOURCE_CHECK = sc;
+            }
+        } catch (Throwable ignored) {
+        }
+        return sc;
+    }
+
+    /** 诊断包用的出站快照：不触发网络、不写盘。 */
+    private static JSONObject egressDiagnosticsJson() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("observed", core.EgressStats.snapshot());
+            o.put("pools", poolSnapshotJson());
+            o.put("lastAudit", lastEgressAudit == null ? JSONObject.NULL : lastEgressAudit);
+            JSONObject sc = lastSourceCheckJson();
+            o.put("lastSourceCheck", sc == null ? JSONObject.NULL : sc);
+            o.put("observerAvailable", core.EgressObserver.available());
+        } catch (Throwable ignored) {
+        }
+        return o;
+    }
+
+    private static JSONArray poolSnapshotJson() {
+        JSONArray out = new JSONArray();
+        try {
+            for (Map.Entry<String, JSONObject> e : POOL_RESOLVED.entrySet()) {
+                JSONObject o = new JSONObject(e.getValue().toString());
+                o.put("site", POOL_SITE.getOrDefault(e.getKey(), ""));
+                out.put(o);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     /**
@@ -4451,8 +4750,15 @@ public class ApiServer {
      * <p>2 秒超时 + 12 并发：41 个源通常 20 多个唯一 host:port，
      * 最坏 2~4 秒出结果，设置页点一下不会觉得卡。
      */
-    private static String egressAuditJson() throws Exception {
-        JSONArray targets = egressTargets();
+    private static String egressAuditJson(String body) throws Exception {
+        boolean resolvePools = true;
+        try {
+            if (body != null && !body.trim().isEmpty()) {
+                resolvePools = new JSONObject(body).optBoolean("resolvePools", true);
+            }
+        } catch (Throwable ignored) {
+        }
+        JSONArray targets = egressTargets(resolvePools);
         List<JSONObject> results = new ArrayList<>();
         ExecutorService pool = Executors.newFixedThreadPool(
                 Math.min(12, Math.max(2, targets.length())));
@@ -4495,9 +4801,405 @@ public class ApiServer {
                 .put("refusedCount", refused)
                 .put("dnsCount", dns)
                 .put("otherCount", other)
-                .put("targets", arr);
+                .put("targets", arr)
+                .put("pools", poolReportJson());
         lastEgressAudit = out;
         return out.toString();
+    }
+
+    /**
+     * 池子解析结果 + 与上次记录的对比。
+     *
+     * <p>域名池会轮换，但 Spider 实例缓存钉住旧 base；这里只负责把
+     * "池子现在指向哪、和上次比变没变"展示出来，不改运行中的实例。
+     * 用户据此点「刷新源地址」才会真正重拉。
+     */
+    private static JSONArray poolReportJson() {
+        try {
+            JSONObject prev = loadPoolPrev();
+            JSONArray out = new JSONArray();
+            for (Map.Entry<String, JSONObject> e : POOL_RESOLVED.entrySet()) {
+                JSONObject r = e.getValue();
+                String site = POOL_SITE.getOrDefault(e.getKey(), "");
+                String base = r.optString("base", "");
+                String old = prev.optString(site, "");
+                JSONObject o = new JSONObject(r.toString());
+                o.put("site", site);
+                o.put("prevBase", old);
+                o.put("changed", !old.isEmpty() && !old.equals(base));
+                out.put(o);
+                if (!site.isEmpty() && !base.isEmpty()) {
+                    try {
+                        prev.put(site, base);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            savePoolPrev(prev);
+            return out;
+        } catch (Throwable t) {
+            return new JSONArray();
+        }
+    }
+
+    private static final String EGRESS_POOLS_FILE = "egress-pools.json";
+    private static volatile JSONObject POOL_PREV;
+
+    private static JSONObject loadPoolPrev() {
+        JSONObject cached = POOL_PREV;
+        if (cached != null) {
+            try {
+                return new JSONObject(cached.toString());
+            } catch (Throwable ignored) {
+                return new JSONObject();
+            }
+        }
+        JSONObject out = new JSONObject();
+        try {
+            String s = core.DataPaths.read(EGRESS_POOLS_FILE);
+            if (s != null && !s.trim().isEmpty()) {
+                JSONObject o = new JSONObject(s).optJSONObject("sites");
+                if (o != null) out = o;
+            }
+        } catch (Throwable ignored) {
+        }
+        POOL_PREV = out;
+        try {
+            return new JSONObject(out.toString());
+        } catch (Throwable ignored) {
+            return new JSONObject();
+        }
+    }
+
+    private static void savePoolPrev(JSONObject sites) {
+        try {
+            JSONObject o = new JSONObject().put("updatedAt", System.currentTimeMillis())
+                    .put("sites", sites);
+            core.DataPaths.write(EGRESS_POOLS_FILE, o.toString());
+            POOL_PREV = new JSONObject(sites.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ---------------------------------------------------------------- 源生命周期
+
+    /**
+     * POST /api/source/refresh：清掉 Spider 实例缓存。
+     *
+     * <p>不碰配置文件、不重新导入。解决的是"域名池换了地址但实例还钉着旧 base"：
+     * 下次请求会重新 new + init，从而重拉池子（2026-12-03 与 Fongmi 的生命周期
+     * 对比后确认：猫窝与 Fongmi 都按实例缓存，区别只是 Fongmi 冷启动才重建）。
+     */
+    private static String sourceRefreshJson() {
+        try {
+            int n = CACHE.size();
+            CACHE.clear();
+            int sc = SEARCH_CACHE.clear();
+            lastEgressAudit = null;
+            core.LogBuffer.info("source", "刷新源地址：清空 " + n + " 个实例缓存、" + sc + " 条搜索缓存");
+            return new JSONObject().put("ok", true)
+                    .put("cleared", n)
+                    .put("searchCleared", sc)
+                    .put("at", System.currentTimeMillis())
+                    .toString();
+        } catch (Throwable t) {
+            try {
+                return new JSONObject().put("ok", false).put("msg", String.valueOf(t)).toString();
+            } catch (Throwable ignored) {
+                return "{\"ok\":false,\"msg\":\"refresh failed\"}";
+            }
+        }
+    }
+
+    /** 当前生效的源配置地址：配置里记的 _activeUrl 优先，其次导入历史第一条。 */
+    private static String activeSourceUrl() {
+        try {
+            String u = loadConfigSites().optString("_activeUrl", "").trim();
+            if (!u.isEmpty()) return u;
+        } catch (Throwable ignored) {
+        }
+        JSONArray h = importHistoryRead();
+        for (int i = 0; i < h.length(); i++) {
+            JSONObject e = h.optJSONObject(i);
+            if (e != null) {
+                String u = e.optString("url", "").trim();
+                if (!u.isEmpty()) return u;
+            }
+        }
+        return "";
+    }
+
+    private static volatile JSONObject LAST_SOURCE_CHECK;
+    private static final String SOURCE_CHECK_FILE = "source-check.json";
+
+    /**
+     * 按导入流程拉一份源配置：UA 兜底、HTML→/tv 补路径、base64/图片包解码、
+     * 多仓取第一个仓。检查更新必须与真实导入走同一条路，否则会出现
+     * "导入能成功、检查说不是 JSON"的假阴性（2026-12-03 肥猫首页实测）。
+     */
+    private static JSONObject fetchSourceDoc(String url) throws Exception {
+        String base = url;
+        String raw = fetchTextAccel(base, IMPORT_TIMEOUT_MS, null);
+        if (raw == null || raw.trim().isEmpty()) return null;
+        if (looksLikeHtml(raw)) {
+            String alt = appendTvPath(base);
+            if (!alt.equals(base)) {
+                String retry = fetchTextAccel(alt, IMPORT_TIMEOUT_MS, null);
+                if (retry != null && !retry.trim().isEmpty() && !looksLikeHtml(retry)) {
+                    raw = retry;
+                    base = alt;
+                }
+            }
+        }
+        JSONObject doc = parseJsonLoose(raw);
+        JSONArray urls = doc.optJSONArray("urls");
+        if (urls != null && urls.length() > 0) {
+            String[] first = repoOf(urls, 0);
+            String innerUrl = first == null ? "" : first[1];
+            if (innerUrl.isEmpty()) throw new Exception("多仓索引没有可用地址");
+            String inner = fetchTextAccel(innerUrl, IMPORT_TIMEOUT_MS, null);
+            if (inner == null || inner.trim().isEmpty()) throw new Exception("仓地址拉取失败");
+            doc = parseJsonLoose(inner);
+            base = innerUrl;
+        }
+        return new JSONObject().put("doc", doc).put("url", base);
+    }
+
+    /**
+     * GET /api/source/check-update：用导入来源 URL 重拉一次配置，只 diff 不落盘。
+     *
+     * <p>对比 ext / api / jar / 站点增删。ext 是肥猫这类源的"域名池入口"，
+     * 上游换池子时这里能看出来；jar 带 ;md5; 时 spec 变化也在这里体现。
+     * 结果同时落盘，供设置页展示和定时任务复用。
+     */
+    private static synchronized String sourceCheckUpdateJson() {
+        JSONObject out = new JSONObject();
+        long now = System.currentTimeMillis();
+        try {
+            String url = activeSourceUrl();
+            out.put("ok", false).put("url", url).put("checkedAt", now);
+            if (url.isEmpty()) {
+                out.put("msg", "没有可检查的源配置地址（本地文件导入无法检查）");
+                saveSourceCheck(out);
+                return out.toString();
+            }
+            JSONObject docWrap;
+            try {
+                docWrap = fetchSourceDoc(url);
+            } catch (Throwable t) {
+                out.put("msg", "拉取源配置失败：" + t.getMessage());
+                saveSourceCheck(out);
+                return out.toString();
+            }
+            if (docWrap == null) {
+                out.put("msg", "拉取源配置失败（网络不可达或地址已失效）");
+                saveSourceCheck(out);
+                return out.toString();
+            }
+            JSONObject fresh = docWrap.getJSONObject("doc");
+            if (fresh == null) {
+                out.put("msg", "上游返回的不是 JSON 配置");
+                saveSourceCheck(out);
+                return out.toString();
+            }
+            String cfgBase = docWrap.optString("url", url);
+            out.put("url", cfgBase);
+            if (!fresh.has("sites")) {
+                out.put("msg", "上游是多仓索引（urls），请在应用内选择仓库后再检查");
+                saveSourceCheck(out);
+                return out.toString();
+            }
+            JSONObject old = loadConfigSites();
+            Map<String, JSONObject> a = sitesByKey(old);
+            Map<String, JSONObject> b = sitesByKey(fresh);
+            JSONArray extChanges = new JSONArray();
+            JSONArray apiChanges = new JSONArray();
+            JSONArray jarChanges = new JSONArray();
+            int added = 0, removed = 0;
+            for (Map.Entry<String, JSONObject> e : b.entrySet()) {
+                JSONObject o = a.get(e.getKey());
+                if (o == null) {
+                    added++;
+                    continue;
+                }
+                JSONObject n = e.getValue();
+                String oldExt = String.valueOf(normalizeExtValue(o.opt("ext"), cfgBase));
+                String newExt = String.valueOf(normalizeExtValue(n.opt("ext"), cfgBase));
+                if (!oldExt.equals(newExt)) {
+                    putChange(extChanges, e.getKey(), oldExt, newExt);
+                }
+                String oldApi = String.valueOf(normalizeExtValue(o.opt("api"), cfgBase));
+                String newApi = String.valueOf(normalizeExtValue(n.opt("api"), cfgBase));
+                if (!oldApi.equals(newApi)) {
+                    putChange(apiChanges, e.getKey(), oldApi, newApi);
+                }
+                if (!o.optString("jar", "").equals(n.optString("jar", ""))) {
+                    putChange(jarChanges, e.getKey(), o.optString("jar", ""), n.optString("jar", ""));
+                }
+            }
+            for (String k : a.keySet()) {
+                if (!b.containsKey(k)) removed++;
+            }
+            /*
+             * 只比上游的 spider 字段。spiderJvm 是 JVM 导入时写的本地转换产物
+             * （file:/.../converted/...），拿它跟上游比必然"变更"，是假阳性。
+             */
+            String oldSpider = old.optString("spider", "");
+            String newSpider = fresh.optString("spider", "");
+            boolean spiderChanged = !oldSpider.equals(newSpider);
+            boolean update = added > 0 || removed > 0 || extChanges.length() > 0
+                    || apiChanges.length() > 0 || jarChanges.length() > 0 || spiderChanged;
+            out.put("ok", true)
+                    .put("updateAvailable", update)
+                    .put("added", added)
+                    .put("removed", removed)
+                    .put("extChanges", extChanges)
+                    .put("apiChanges", apiChanges)
+                    .put("jarChanges", jarChanges)
+                    .put("spiderChanged", spiderChanged)
+                    .put("oldSites", a.size())
+                    .put("newSites", b.size());
+            saveSourceCheck(out);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false).put("msg", "检查失败：" + t);
+            } catch (Throwable ignored) {
+            }
+            saveSourceCheck(out);
+        }
+        return out.toString();
+    }
+
+    private static void putChange(JSONArray arr, String key, String before, String after) {
+        try {
+            if (arr.length() >= 20) return;
+            arr.put(new JSONObject()
+                    .put("key", key)
+                    .put("before", cut(before, 240))
+                    .put("after", cut(after, 240)));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String cut(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(0, max) + "…";
+    }
+
+    private static String normExt(Object v) {
+        if (v == null || v == JSONObject.NULL) return "";
+        if (v instanceof JSONObject) return ((JSONObject) v).toString();
+        if (v instanceof JSONArray) return ((JSONArray) v).toString();
+        return String.valueOf(v);
+    }
+
+    /**
+     * ext 比对前把相对路径解析成绝对 URL。
+     *
+     * 导入期会把 `./js/x.js` 解析成 `http://源站/js/x.js` 再落盘；上游配置里
+     * 仍是相对写法。直接字符串比对会每次检查都报"ext 变化"（2026-12-03 实测）。
+     */
+    private static Object normalizeExtValue(Object v, String base) {
+        if (v instanceof String) {
+            String s = (String) v;
+            if (base != null && !base.isEmpty()
+                    && (s.startsWith("./") || s.startsWith("/"))) {
+                try {
+                    // URI.resolve 会处理 ./ 与 ../；URL 不会，会留下 /./ 造成假变更
+                    return new java.net.URI(base).resolve(s).normalize().toString();
+                } catch (Throwable ignored) {
+                    return s;
+                }
+            }
+            return s;
+        }
+        if (v instanceof JSONArray) {
+            JSONArray a = (JSONArray) v;
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < a.length(); i++) out.put(normalizeExtValue(a.opt(i), base));
+            return out;
+        }
+        if (v instanceof JSONObject) {
+            JSONObject o = (JSONObject) v;
+            JSONObject out = new JSONObject();
+            java.util.Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                try {
+                    out.put(k, normalizeExtValue(o.opt(k), base));
+                } catch (Throwable ignored) {
+                }
+            }
+            return out;
+        }
+        return v == null ? "" : v;
+    }
+
+    private static Map<String, JSONObject> sitesByKey(JSONObject cfg) {
+        Map<String, JSONObject> out = new LinkedHashMap<>();
+        JSONArray sites = cfg.optJSONArray("sites");
+        if (sites == null) return out;
+        for (int i = 0; i < sites.length(); i++) {
+            JSONObject s = sites.optJSONObject(i);
+            if (s == null) continue;
+            String k = s.optString("key", "").trim();
+            if (k.isEmpty()) k = s.optString("name", "") + "|" + s.optString("api", "");
+            out.put(k, s);
+        }
+        return out;
+    }
+
+    private static void saveSourceCheck(JSONObject out) {
+        LAST_SOURCE_CHECK = out;
+        try {
+            core.DataPaths.write(SOURCE_CHECK_FILE, out.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 定时检查源更新（默认关闭，policy: {@code sourceAutoCheck:{enabled,intervalHours}}）。
+     *
+     * <p>只检查、不自动应用：自动替换会冲掉本地多实例与手动改过的 ext，
+     * 因此默认只把结果写进 source-check.json，前端据此提示。
+     */
+    private static void startSourceCheckScheduler() {
+        if (!core.Jars.isJvmHost()) return;
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(90_000L);
+            } catch (InterruptedException e) {
+                return;
+            }
+            while (true) {
+                try {
+                    JSONObject sc = loadPolicy().optJSONObject("sourceAutoCheck");
+                    if (sc != null && sc.optBoolean("enabled", false)) {
+                        int hours = Math.max(1, Math.min(24 * 30, sc.optInt("intervalHours", 24)));
+                        JSONObject last = LAST_SOURCE_CHECK;
+                        if (last == null) {
+                            try {
+                                String s = core.DataPaths.read(SOURCE_CHECK_FILE);
+                                if (s != null && !s.trim().isEmpty()) last = new JSONObject(s);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        long at = last == null ? 0 : last.optLong("checkedAt", 0);
+                        if (System.currentTimeMillis() - at >= hours * 3600_000L) {
+                            sourceCheckUpdateJson();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Thread.sleep(30 * 60_000L);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "meow-source-check");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** 排序权重：越可能"被出站拦"越靠前。 */
@@ -4512,6 +5214,150 @@ public class ApiServer {
             case "other": return 6;
             default: return 7;   // ok
         }
+    }
+
+    /**
+     * POST /api/egress/scan：逐站触发 home（可选 detail），同时观测本进程出站连接。
+     *
+     * <p>与 audit 的分工：audit 是"配置里写了什么"的秒级探活；scan 是"站点实际
+     * 会连什么"的抽样，慢且只承诺端口并集。默认只跑 home；detail 需要先从 home
+     * 结果里取第一条 vod_id。play 不放进来：解析慢、且容易触发源站风控。
+     */
+    private static String egressScanJson(String body) {
+        JSONObject out = new JSONObject();
+        java.util.concurrent.ExecutorService obsPool = null;
+        try {
+            JSONObject in = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+            JSONArray actionArr = in.optJSONArray("actions");
+            boolean deep = false;
+            if (actionArr != null) {
+                for (int i = 0; i < actionArr.length(); i++) {
+                    if ("detail".equals(actionArr.optString(i, ""))) deep = true;
+                }
+            }
+            int limit = Math.max(1, Math.min(80, in.optInt("limit", 40)));
+            long perSite = Math.max(2000L, Math.min(20_000L, in.optLong("timeoutMs", 8_000L)));
+            java.util.List<String> keys = implementedSiteKeys();
+            if (keys.size() > limit) keys = keys.subList(0, limit);
+            boolean observe = in.optBoolean("observe", true) && core.EgressObserver.available();
+            java.util.concurrent.Future<JSONObject> obsFuture = null;
+            if (observe) {
+                obsPool = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "meow-egress-observe");
+                    t.setDaemon(true);
+                    return t;
+                });
+                long window = Math.min(15_000L, Math.max(2_000L, perSite * Math.max(1, keys.size() / 4) + 1_500L));
+                obsFuture = obsPool.submit(() -> core.EgressObserver.observe(window));
+            }
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4, r -> {
+                Thread t = new Thread(r, "meow-egress-scan");
+                t.setDaemon(true);
+                return t;
+            });
+            JSONArray sites = new JSONArray();
+            java.util.List<java.util.concurrent.Future<JSONObject>> fs = new java.util.ArrayList<>();
+            try {
+                for (String k : keys) {
+                    final String key = k;
+                    final boolean d = deep;
+                    fs.add(pool.submit(() -> scanOneSite(key, d, perSite)));
+                }
+                for (java.util.concurrent.Future<JSONObject> f : fs) {
+                    try {
+                        sites.put(f.get(perSite + 3_000L, TimeUnit.MILLISECONDS));
+                    } catch (Throwable t) {
+                        /* 单站超时：不拖垮整轮 */
+                    }
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+            int ok = 0;
+            for (int i = 0; i < sites.length(); i++) {
+                if (sites.optJSONObject(i) != null && sites.optJSONObject(i).optBoolean("ok", false)) ok++;
+            }
+            JSONObject obs = null;
+            if (obsFuture != null) {
+                try {
+                    obs = obsFuture.get(18, TimeUnit.SECONDS);
+                } catch (Throwable ignored) {
+                }
+            }
+            out.put("ok", true)
+                    .put("generatedAt", System.currentTimeMillis())
+                    .put("total", sites.length())
+                    .put("okCount", ok)
+                    .put("deep", deep)
+                    .put("observeAvailable", core.EgressObserver.available())
+                    .put("sites", sites)
+                    .put("observed", obs == null ? new JSONArray() : obs.optJSONArray("endpoints"));
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false).put("msg", "扫描失败：" + t);
+            } catch (Throwable ignored) {
+            }
+        } finally {
+            if (obsPool != null) obsPool.shutdownNow();
+        }
+        return out.toString();
+    }
+
+    /**
+     * 单站扫描：home →（可选）detail。
+     *
+     * <p>用 {@link core.MemoryExchange} 走内部 dispatch，不经过真实网络和鉴权；
+     * 站点 key 里的 {@code #} 是 URI fragment 分隔符，必须编码成 %23，
+     * 否则多实例（AppQi#2）会被截成 AppQi。
+     */
+    private static JSONObject scanOneSite(String key, boolean deep, long timeoutMs) {
+        JSONObject out = new JSONObject();
+        long t0 = System.currentTimeMillis();
+        try {
+            out.put("key", key).put("ok", false).put("count", 0).put("detail", 0);
+            String path = "/api/" + key.replace("#", "%23") + "/home";
+            core.MemoryExchange home = new core.MemoryExchange(path, "GET", null);
+            handleInner(home);
+            JSONObject hj = home.responseJson();
+            int count = 0;
+            String id = "";
+            if (hj != null) {
+                JSONArray list = hj.optJSONArray("list");
+                if (list != null) {
+                    count = list.length();
+                    if (count > 0) {
+                        JSONObject first = list.optJSONObject(0);
+                        if (first != null) id = first.optString("vod_id", "");
+                    }
+                }
+            }
+            out.put("count", count);
+            if (home.responseCode() >= 400 || hj == null) {
+                out.put("error", cut(home.responseText(), 160));
+            }
+            if (deep && !id.isEmpty()) {
+                core.MemoryExchange detail = new core.MemoryExchange(
+                        "/api/" + key.replace("#", "%23") + "/detail", "POST",
+                        new JSONObject().put("id", id).toString());
+                handleInner(detail);
+                JSONObject dj = detail.responseJson();
+                if (dj != null) {
+                    JSONArray list = dj.optJSONArray("list");
+                    out.put("detail", list == null ? 0 : list.length());
+                }
+            }
+            out.put("ok", count > 0 || out.optInt("detail", 0) > 0);
+        } catch (Throwable t) {
+            try {
+                out.put("error", cut(String.valueOf(t), 160));
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            out.put("ms", System.currentTimeMillis() - t0);
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     private static JSONObject probeEgressTarget(JSONObject t) throws Exception {

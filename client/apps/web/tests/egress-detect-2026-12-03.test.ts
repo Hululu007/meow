@@ -35,18 +35,29 @@ describe('后端：出站体检路由与探活', () => {
   })
 
   it('探活只收配置派生的目标，不接收任意目标（不能变成端口扫描器）', () => {
-    expect(api).toContain('private static JSONArray egressTargets()')
+    expect(api).toContain('private static JSONArray egressTargets(boolean resolvePools)')
     // audit 处理器里不读 body 的 targets 字段
-    const audit = api.slice(api.indexOf('private static String egressAuditJson()'))
+    const audit = api.slice(api.indexOf('private static String egressAuditJson'))
     expect(audit).not.toContain('optJSONArray("targets")')
     expect(api).toContain('s.connect(new java.net.InetSocketAddress(host, port), 2000)')
   })
 
-  it('目标来源 = 站点 api(http) + 直播源 url + spider jar 内提取', () => {
+  it('目标来源 = 站点 api + ext 递归 + 池子解析 + 直播源 + jar 内提取', () => {
     expect(api).toContain('addEgressTarget(map, api, "站点 "')
     expect(api).toContain('addEgressTarget(map, l.optString("url", ""), "直播 "')
+    expect(api).toContain('collectHttpUrls(s.opt("ext"), extUrls, 0)')
+    expect(api).toContain('resolveExtPools(extPoolSites, map)')
+    expect(api).toContain('.put("source", source == null ? "" : source)')
     // jar 站（csp_*）由 addSpiderJarTargets 从 jar 字节里提取，配置层没有 URL
     expect(api).toContain('addSpiderJarTargets(map)')
+  })
+
+  it('ext 指向的域名池：GET 第一行 + 5 分钟缓存 + 记录变化', () => {
+    expect(api).toContain('private static JSONObject resolvePoolBase(String url)')
+    expect(api).toContain('Accept-Encoding", "identity"')
+    expect(api).toContain('out == null ? 60_000L : 300_000L')
+    expect(api).toContain('private static JSONArray poolReportJson()')
+    expect(api).toContain('.put("changed", !old.isEmpty() && !old.equals(base))')
   })
 
   it('EgressStats 分类：timeout=被拦疑似，refused=源站没开', () => {
@@ -113,5 +124,73 @@ describe('前端：设置页出站体检 + 导入后提示', () => {
     expect(settings).toContain('cfgEgressHint')
     // 模板里渲染提示
     expect(settings).toContain('v-if="cfgEgressHint"')
+  })
+
+  it('新开关复用设置页 ToggleSwitch（不用裸 checkbox）', () => {
+    expect(settings).toContain('label="每天检查源更新"')
+    expect(settings).toContain('label="深度扫描包含详情"')
+    expect(settings).toContain('<ToggleSwitch')
+  })
+
+  it('出站卡片：复制端口 / 深度扫描 / 池子变化提示', () => {
+    expect(settings).toContain('复制端口')
+    expect(settings).toContain('copyEgressPorts')
+    expect(settings).toContain('深度扫描')
+    expect(settings).toContain('runEgressScan')
+    expect(settings).toContain('域名池地址已变化')
+  })
+})
+
+describe('后端：源生命周期（刷新/检查更新/定时）', () => {
+  it('三条源路由显式注册且在站点分派之前', () => {
+    expect(api).toContain('"/api/source/refresh".equals(path)')
+    expect(api).toContain('"/api/source/check-update".equals(path)')
+    const idx = api.indexOf('"/api/source/refresh".equals(path)')
+    const idxSites = api.indexOf('if ("/api/sites".equals(path))')
+    expect(idx).toBeGreaterThan(-1)
+    expect(idx).toBeLessThan(idxSites)
+  })
+
+  it('刷新源地址 = 清实例缓存 + 清搜索缓存，不碰配置', () => {
+    const start = api.indexOf('private static String sourceRefreshJson()')
+    const fn = api.slice(start, api.indexOf('private static String activeSourceUrl()', start))
+    expect(fn).toContain('CACHE.clear()')
+    expect(fn).toContain('SEARCH_CACHE.clear()')
+    expect(fn).not.toContain('backupConfigBeforeImport')
+  })
+
+  it('检查更新复用导入的抓取管线（HTML→/tv、base64、多仓）', () => {
+    expect(api).toContain('private static JSONObject fetchSourceDoc(String url)')
+    expect(api).toContain('fetchTextAccel(base, IMPORT_TIMEOUT_MS, null)')
+    expect(api).toContain('looksLikeHtml(raw)')
+    expect(api).toContain('appendTvPath(base)')
+    expect(api).toContain('repoOf(urls, 0)')
+  })
+
+  it('定时检查默认关闭，只提示不自动应用', () => {
+    expect(api).toContain('startSourceCheckScheduler()')
+    expect(api).toContain('sc.optBoolean("enabled", false)')
+    expect(api).toContain('sourceAutoCheck')
+  })
+})
+
+describe('后端：深度扫描 + /proc 观测', () => {
+  it('扫描逐站走内部 dispatch，home 可选 detail', () => {
+    expect(api).toContain('private static String egressScanJson(String body)')
+    expect(api).toContain('private static JSONObject scanOneSite(')
+    expect(api).toContain('"/home"')
+    expect(api).toContain('"/detail"')
+    expect(api).toContain('core.MemoryExchange')
+    // 多实例 key 的 # 必须编码，否则 URI 当 fragment 截掉
+    expect(api).toContain('key.replace("#", "%23")')
+  })
+
+  it('观测读 /proc/self，非 Linux 明确 unavailable', () => {
+    const obs = read('server', 'host', 'src', 'shared', 'core', 'EgressObserver.java')
+    expect(obs).toContain('/proc/self/net/tcp')
+    expect(obs).toContain('/proc/self/fd')
+    expect(obs).toContain('socket:[')
+    expect(obs).toContain('available()')
+    expect(sourcesTxt).toContain('server/host/src/shared/core/EgressObserver.java')
   })
 })
