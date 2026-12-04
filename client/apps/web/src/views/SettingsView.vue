@@ -2828,47 +2828,16 @@ const importMode = ref<ImportMode>('replace')
 /** 追加模式下同 key 冲突：留现有的（保守）/ 用导入的 / 两个都要 */
 const importConflict = ref<ImportConflict>('keep')
 /**
- * 用导入配置的顶层 spider 覆盖本地。
+ * 导入策略：站点 / jar / 全局表 永远成套，不再作为用户选项（2026-12-04 收敛）。
  *
- * <p>默认关：本地手改过的 jar 地址不该被一次导入冲掉。
- * 但「从全量版迁移到纯壳」时必须开——老配置的 spider 指向已失效的上游
- * dex 包，不覆盖就永远 ClassNotFoundException（实测）。
- */
-const cfgReplaceSpider = ref(false)
-/**
- * replace 模式：连 parses / rules / hosts / doh / headers / ads / proxy / flags
- * 一起换成这份配置里的。默认关（保护手改）；lives 永远不会被它冲掉。
- */
-const cfgReplaceTables = ref(false)
-/**
- * 「高级选项」折叠开关（2026-12-04）。
+ * <p>切换 = 整份换：站点、顶层 spider（jar）、八张全局表全部跟随新配置；
+ * 并入 = 只追加站点，jar 与全局表一律不动（两边 jar 不同时并入直接禁用）。
  *
- * 预览卡上原来一次摆 4 个决策点（切换/并入、同名站点三选一、jar、附加表），
- * 用户眼里的问题是"这俩复选框到底管什么"。默认只给「怎么导入」+ 一句后果，
- * jar 与附加表收进这里；切仓时 jar 已自动勾选，普通用户不用打开。
+ * <p>为什么不再暴露开关：配置是配套出厂的，站点靠它的 jar 实现、靠它的
+ * parses/rules 解析；让用户勾"只换一半"等于让他把系统弄成作者没测过的组合。
+ * 也不存在"手改保护"的需求 —— 界面没有编辑 jar/表的入口，手改磁盘 JSON
+ * 是不支持的操作。误覆盖用「撤回上一次配置」兜底（导入前整份备份）。
  */
-const showImportAdvanced = ref(false)
-/** 折叠按钮本身：收起时要把电视焦点送回这里（见 toggleImportAdvanced）。 */
-const importAdvBtn = ref<HTMLElement | null>(null)
-
-/**
- * 展开/收起「高级选项」，并处理电视焦点。
- *
- * <p>为什么必须主动迁移：收起时 jar / 附加表两个控件被 v-if 移除。如果用户
- * 正聚焦在它们上面，tv-nav 只能靠 MutationObserver 兜底重选，落点不可控
- * （实测会跳回分区第一项，遥控器像"自己跑了"）。这里把焦点送回折叠按钮本身。
- * 展开不迁移：焦点留在按钮上，往下按 ↓ 自然进入新出现的控件。
- */
-function toggleImportAdvanced() {
-  const willShow = !showImportAdvanced.value
-  showImportAdvanced.value = willShow
-  if (willShow) return
-  void nextTick(() => {
-    const el = importAdvBtn.value
-    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
-    if (el && typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
-  })
-}
 /** 给 TileSelect 用（设置页禁止原生 select，深色主题下它会弹白底系统菜单） */
 const conflictOptions = [
   { value: 'keep', label: '保留现有的', hint: '导入的同名站被忽略' },
@@ -2907,18 +2876,17 @@ const cfgPreview = ref<{
  * 「并入」是否被顶层 jar 冲突挡住。
  *
  * 两边都有顶层 spider 且不同时，并入只会保留本地 jar，新配置里依赖自己 jar
- * 的站会加载失败。勾了「覆盖顶层 spider」就不再挡（此时本来就要换 jar）。
+ * 的站会加载失败。并入没有"换一半"的选项，所以这种情况直接禁用并入，
+ * 要导入这份配置只能用「切换」（整份成套换）。
  */
 const mergeBlocked = computed(() => {
   const p = cfgPreview.value
   if (!p) return false
-  return !!p.importedSpider && !!p.localSpider && !p.spiderSame && !cfgReplaceSpider.value
+  return !!p.importedSpider && !!p.localSpider && !p.spiderSame
 })
 /*
- * 并入被 jar 冲突挡住时直接禁用，并在按钮下方给两条出路（换「切换」或去高级
- * 选项勾换 jar）。2026-12-04 第二轮：上一版是"点并入就偷偷换成配置的 jar"，
- * 用户看不出自己按的其实是另一件事；现在把决策留在用户手里，但把两条路写明。
- * 切子仓走的是 replace 且 jar 默认勾，正常路径不会撞到这里。
+ * 并入被 jar 冲突挡住时直接禁用：没有"换一半"的选项了，提示只指向「切换」。
+ * 2026-12-04 第三轮收敛：折叠选择区整块删除，用户不再需要理解 jar/表。
  */
 
 const EMPTY_IMPORT_DIFF: ConfigImportDiff = {
@@ -3190,7 +3158,6 @@ async function importDepotEntry(e: DepotEntry) {
   if (e.ok === false) return
   // 切仓 = 换整份配置，必须走 replace；并入会把旧仓站点留下，看起来像没切
   importMode.value = 'replace'
-  cfgReplaceSpider.value = true
   pendingRepoName.value = e.name
   await doPreviewImport(e.url)
 }
@@ -3323,7 +3290,7 @@ const noiseMsg = ref('')
  *   filter —— 命中即隐藏（默认）
  *   rank   —— 保留但沉到最后
  * 两者的差别对用户是"要不要看到"，不是技术细节，所以放在编辑器上方而不是
- * 藏进高级选项。
+ * 藏进折叠区。
  */
 const noiseMode = ref<'filter' | 'rank'>('filter')
 const noiseModeOptions = [
@@ -3420,7 +3387,6 @@ async function doPreviewImport(urlOverride?: string) {
       mode: importMode.value,
       onConflict: importConflict.value,
       dryRun: true,
-      replaceSpider: cfgReplaceSpider.value,
     })
     if (!r.ok) {
       cfgMsgOk.value = false
@@ -3480,15 +3446,6 @@ async function doPreviewImport(urlOverride?: string) {
       plans: r.plans,
       readMode: importMode.value,
       readConflict: importConflict.value,
-    }
-    /*
-     * 整份替换时站点与 jar 必须成套：新配置的站点多数靠它自己的 jar 实现，
-     * 保留旧 jar 的结果是「导入成功但站点全空 / 加载失败」（用户报障的典型形态）。
-     * 两边 jar 不同就默认跟着配置走，用户仍可在高级选项取消；相同则不动，不打扰。
-     */
-    const pv = cfgPreview.value
-    if (pv && importMode.value === 'replace' && pv.importedSpider && pv.localSpider && !pv.spiderSame) {
-      cfgReplaceSpider.value = true
     }
     // 消息只说"读到了什么"，不再提某种策略——策略改成读完再选（见 cfgDiff）
     cfgMsg.value = `读到了 ${r.sites || 0} 个可用站点，选好并法再确认`
@@ -3567,8 +3524,7 @@ async function doImportConfig() {
   // 并入要保留本地 jar，但这份配置的站点依赖它自己的 jar → 导了也播不了
   if (importMode.value === 'merge' && mergeBlocked.value) {
     cfgMsgOk.value = false
-    cfgMsg.value =
-      '这份配置的 jar 与本地不同，并入会有站点加载失败：请改选「切换（替换）」，或在「高级选项」勾上「用这份配置的 jar」'
+    cfgMsg.value = '这份配置的 jar 与本地不同，并入会有站点加载失败：请改选「切换（替换）」'
     return
   }
   cfgBusy.value = true
@@ -3577,8 +3533,9 @@ async function doImportConfig() {
     const started = await importConfig(url, {
       mode: importMode.value,
       onConflict: importConflict.value,
-      replaceSpider: cfgReplaceSpider.value,
-      replaceTables: importMode.value === 'replace' && cfgReplaceTables.value,
+      // 整份换 = 站点 / jar / 全局表 成套跟随；并入只追加站点，基础设施一律不动
+      replaceSpider: importMode.value === 'replace',
+      replaceTables: importMode.value === 'replace',
       background: true,
     })
     if (!started.ok) {
@@ -8042,7 +7999,7 @@ onBeforeUnmount(() => {
           <template v-if="cfgPreview.importedSpider">
             站点实现包（jar）：
             <span :class="cfgPreview.spiderSame ? 'text-ok' : 'text-warn'">
-              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同 —— 切仓时会换成这份配置的' }}
+              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同 —— 切换时跟随这份配置' }}
             </span>
           </template>
           <template v-else>站点实现包（jar）：这份配置没带（继续用本地的）</template>
@@ -8084,21 +8041,13 @@ onBeforeUnmount(() => {
               }}
             </span>
           </div>
-          <!-- 并入被 jar 冲突挡住：给出两条明确出路，不让人自己猜该动哪个开关 -->
+          <!-- 并入被 jar 冲突挡住：并入没有"换一半"的选项，只能改选切换 -->
           <p
             v-if="mergeBlocked"
             class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
           >
             这份配置的 jar 与本地不同：并入会保留本地 jar，新配置里的站点会加载失败。
-            要用它请选「切换（替换）」；确实要并入，先在「高级选项」勾上「用这份配置的 jar」。
-          </p>
-          <!-- 并入 + 用户已在高级选项勾了换 jar：只说一次后果 -->
-          <p
-            v-else-if="importMode === 'merge' && cfgReplaceSpider"
-            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
-          >
-            两边 jar 不同：本次会改用这份配置的 jar（现有站点里依赖旧 jar 的会失效）。
-            换回原配置要重新导入。
+            要用它请选「切换（替换）」。
           </p>
           <div
             v-if="importMode === 'merge'"
@@ -8124,66 +8073,18 @@ onBeforeUnmount(() => {
             <span class="text-[11px] text-ink-3">同一个 key 但 api 不同时怎么处理</span>
           </div>
           <!--
-            高级选项（2026-12-04）：jar 与附加表默认收起。
-            「这俩复选框到底管什么」是用户原话 —— 普通换源根本不用碰它们：
-            切仓时 jar 已自动勾选，附加表只在换整套解析器时才需要。
+            2026-12-04 收敛：不再提供「换不换 jar / 换不换全局表」的选项。
+            配置是配套出厂的（站点靠它自己的 jar 实现、靠 parses/rules 解析），
+            只换一半会得到作者没测过的组合；界面也没有编辑 jar/表的入口，
+            不存在需要保护的"手改"。误操作由「撤回上一次配置」兜底。
           -->
-          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            <button
-              ref="importAdvBtn"
-              class="rounded-md px-1.5 py-0.5 text-[11px] underline decoration-dotted underline-offset-2 text-ink-3 transition hover:bg-card-hover hover:text-ink"
-              @click="toggleImportAdvanced"
-            >
-              {{ showImportAdvanced ? '收起高级选项' : '高级选项（jar / 附加表）' }}
-            </button>
-            <span v-if="!showImportAdvanced" class="text-[11px] text-ink-3">
-              jar：{{ cfgReplaceSpider ? '用这份配置的' : '保留本地' }}
-              <template v-if="importMode === 'replace'">
-                · 全局表：{{ cfgReplaceTables ? '整表覆盖' : '保留本机' }}
-              </template>
-            </span>
-          </div>
-          <template v-if="showImportAdvanced">
-            <!-- 源包迁移：老配置的顶层 spider 常指向已失效的上游 dex 包 -->
-            <div class="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
-              <span class="w-16 shrink-0 text-ink-3">jar</span>
-              <label class="flex items-center gap-2 text-ink-2">
-                <input
-                  v-model="cfgReplaceSpider"
-                  type="checkbox"
-                  class="h-3.5 w-3.5 accent-[var(--color-accent)]"
-                />
-                <span>用这份配置的 jar（站点实现包）</span>
-              </label>
-              <span class="text-[11px] text-ink-3">
-                切仓时自动勾上（站点靠它实现）；平时保留本地手改的地址
-              </span>
-            </div>
-            <!--
-              附加表 = 八张**全局表**（不是站点级 ext）。
-              默认不勾：本机已有的保留，本机缺的仍会自动补齐（后端 CONFIG_TABLES_TO_SEED）；
-              勾了才用这份配置整表覆盖，且只覆盖配置里真正带了的表。
-            -->
-            <div v-if="importMode === 'replace'" class="mt-2 rounded-md bg-field/60 p-2">
-              <label class="flex items-start gap-2 text-xs text-ink-2">
-                <input
-                  v-model="cfgReplaceTables"
-                  type="checkbox"
-                  class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--color-accent)]"
-                />
-                <span>整表覆盖「解析 / 规则 / hosts / DoH」等 8 张全局表</span>
-              </label>
-              <p class="mt-1 pl-[1.4rem] text-[11px] leading-relaxed text-ink-3">
-                parses · rules · hosts · doh · headers · ads · proxy · flags。
-                <span class="text-ink-2">不勾</span>：保留本机已有的，本机缺的仍会自动补上；
-                <span class="text-ink-2">勾</span>：用这份配置里的表整张替换（本机手改过的会被换掉）。
-              </p>
-              <p class="mt-1 pl-[1.4rem] text-[11px] leading-relaxed text-ink-3">
-                只有换到另一家源、新站点解析全不通（或你确实要它那套解析器）时才勾。
-                站点自己的 ext（域名池）跟着站点走，不在这个开关里。
-              </p>
-            </div>
-          </template>
+          <p v-if="importMode === 'replace'" class="mt-2 text-[11px] leading-relaxed text-ink-3">
+            整份换：站点与全局表（解析 / 规则 / hosts 等 8 张）都跟随这份配置，
+            配置里带了 jar 就用它的；旧配置自动备份，可撤回一次。
+          </p>
+          <p v-else class="mt-2 text-[11px] leading-relaxed text-ink-3">
+            只追加站点：现有 jar 与全局表都不动。
+          </p>
         </div>
 
         <!-- ⓷ 这样并会 -->

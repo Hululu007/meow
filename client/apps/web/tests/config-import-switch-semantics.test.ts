@@ -40,15 +40,18 @@ describe('源导入：切换为主、并入为辅', () => {
     expect(fnBody('async function pickImportHistory')).toContain("importMode.value = 'replace'")
   })
 
-  it('并入 + 两边 jar 不同：禁用并入，并给出「切换」/「勾换 jar」两条出路', () => {
+  it('并入 + 两边 jar 不同：禁用并入，只指向「切换」', () => {
     expect(view).toContain(':disabled="mergeBlocked"')
     expect(view).toContain('并入（需换 jar）')
     expect(view).toContain('并入（追加）')
     expect(view).toContain('切换（替换）')
-    expect(view).toContain('确实要并入')
+    expect(view).toContain('要用它请选「切换（替换）」。')
     // "点并入偷偷换成配置的 jar" 那版交互已撤（用户看不出自己按的是另一件事）
     expect(view).not.toContain('function chooseMerge()')
     expect(view).not.toContain('并入（会换 jar）')
+    // 「换一半」的开关也撤了：不允许用户单独决定 jar/表
+    expect(view).not.toContain('cfgReplaceSpider')
+    expect(view).not.toContain('cfgReplaceTables')
   })
 
   /*
@@ -61,8 +64,9 @@ describe('源导入：切换为主、并入为辅', () => {
     expect(body).not.toContain('cfgUrl.value = e.url')
     expect(body).toContain('doPreviewImport(e.url)')
     expect(body).toContain('pendingRepoName.value = e.name')
-    // 切仓 = 换运行包：必须自动勾上「改用这份配置的顶层 spider」
-    expect(body).toContain('cfgReplaceSpider.value = true')
+    // 切仓 = 换整份配置：jar/全局表的跟随由 doImportConfig 按 mode 固定传，
+    // 这里不再单独置开关（2026-12-04 收敛）
+    expect(view).toContain("replaceSpider: importMode.value === 'replace'")
   })
 
   /*

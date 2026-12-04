@@ -563,7 +563,11 @@ public class SetupActivity extends Activity {
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             String m = "replace".equals(mode) ? "replace" : "merge";
-            byte[] body = ("{\"url\":" + jsonStr(cfgUrl) + ",\"mode\":" + jsonStr(m) + "}")
+            // 与桌面端同一套规则：切换 = 站点 / jar / 全局表成套换；并入只追加站点。
+            // 手机页也不再提供"只换一半"的选项（2026-12-04 收敛）。
+            boolean full = "replace".equals(m);
+            byte[] body = ("{\"url\":" + jsonStr(cfgUrl) + ",\"mode\":" + jsonStr(m)
+                    + ",\"replaceSpider\":" + full + ",\"replaceTables\":" + full + "}")
                     .getBytes("UTF-8");
             c.getOutputStream().write(body);
             int code = c.getResponseCode();

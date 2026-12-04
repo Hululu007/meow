@@ -28,6 +28,14 @@ const server = readFileSync(
   join(REPO, 'server', 'host', 'src', 'shared', 'ApiServer.java'),
   'utf8',
 )
+const push = readFileSync(
+  join(REPO, 'client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'PushServer.java'),
+  'utf8',
+)
+const setup = readFileSync(
+  join(REPO, 'client', 'apps', 'tv', 'app', 'src', 'main', 'java', 'com', 'meow', 'tv', 'SetupActivity.java'),
+  'utf8',
+)
 
 describe('源导入优化 1~8', () => {
   it('1 站点级相对 jar 会补成绝对 URL', () => {
@@ -43,13 +51,13 @@ describe('源导入优化 1~8', () => {
     expect(view).toContain('cfgPreview.importedSpider')
   })
 
-  it('3 顶层 jar 不同时禁用「并入」，并在下方给两条出路', () => {
+  it('3 顶层 jar 不同时禁用「并入」，只指向「切换」', () => {
     expect(view).toContain('const mergeBlocked = computed(')
     expect(view).toContain(':disabled="mergeBlocked"')
     expect(view).toContain('并入（需换 jar）')
-    // 不能只禁用不给路：提示必须同时指出「切换」与「高级选项里的 jar」
     expect(view).toContain('这份配置的 jar 与本地不同：并入会保留本地 jar')
-    expect(view).toContain('「高级选项」勾上「用这份配置的 jar」')    // 提交路径也要挡（键盘/脚本可以绕过 disabled 的按钮）
+    expect(view).toContain('要用它请选「切换（替换）」。')
+    // 提交路径也要挡（键盘/脚本可以绕过 disabled 的按钮）
     expect(view).toContain("if (importMode.value === 'merge' && mergeBlocked.value)")
   })
 
@@ -68,11 +76,16 @@ describe('源导入优化 1~8', () => {
     expect(view).toContain('@click="removeSite(s)"')
   })
 
-  it('6 切换时可同时替换解析/规则等表（lives 除外）', () => {
+  /*
+   * 2026-12-04 收敛：切换 = 整套（站点/jar/全局表）跟随配置，并入只追加站点。
+   * 不再有"只换一半"的选项，前端固定按 mode 传参；后端逻辑保持可兼容老客户端。
+   */
+  it('6 切换固定带 jar + 全局表，并入一律不带', () => {
     expect(server).toContain('CONFIG_TABLES_TO_REPLACE_ON_SWITCH')
     expect(server).toContain('if (!isMerge && replaceTables)')
     expect(api).toContain('replaceTables?: boolean')
-    expect(view).toContain('v-model="cfgReplaceTables"')
+    expect(view).toContain("replaceSpider: importMode.value === 'replace'")
+    expect(view).toContain("replaceTables: importMode.value === 'replace'")
   })
 
   it('7 key 不变但 api 变了时清掉旧的健康/停用记录', () => {
@@ -85,47 +98,29 @@ describe('源导入优化 1~8', () => {
   })
 
   /*
-   * 2026-12-04 用户口径：「这俩复选框到底管什么」。
-   * 预览卡上一次摆 4 个决策点信息过载；jar 与附加表收进高级折叠，默认只看
-   * 「怎么导入」+ 一句后果（切仓时 jar 已自动勾选，普通用户不用打开）。
+   * 2026-12-04 第三轮：用户口径「用户为什么要做主」「顶层 jar 不该做选择」。
+   * 高级选项整块删除：界面不再出现 jar / 全局表复选框，也没有折叠按钮。
    */
-  it('9 jar / 附加表默认收进「高级选项」', () => {
-    expect(view).toContain('const showImportAdvanced = ref(false)')
-    expect(view).toContain('高级选项（jar / 附加表）')
-    const start = view.indexOf('v-if="showImportAdvanced"')
-    expect(start, '找不到高级选项的 v-if').toBeGreaterThan(-1)
-    const end = view.indexOf('⓷ 这样并会', start)
-    expect(end, '找不到「这样并会」分界').toBeGreaterThan(start)
-    const block = view.slice(start, end)
-    expect(block, 'jar 复选框不在高级选项里').toContain('v-model="cfgReplaceSpider"')
-    expect(block, '附加表复选框不在高级选项里').toContain('v-model="cfgReplaceTables"')
+  it('9 不再暴露 jar / 全局表 的选择', () => {
+    expect(view).not.toContain('高级选项')
+    expect(view).not.toContain('showImportAdvanced')
+    expect(view).not.toContain('cfgReplaceSpider')
+    expect(view).not.toContain('cfgReplaceTables')
+    expect(view).not.toContain('v-model="cfgReplaceTables"')
   })
-  /*
-   * 2026-12-04 用户口径：「jar、清单勾选是否设置为默认勾选」。
-   * 切换是整份替换，站点和 jar 必须成套 —— 两边 jar 不同时默认跟配置，
-   * 用户可在高级选项取消；同一份配置重复导入（jar 相同）时不动它。
-   */
-  it('10 切换且两边 jar 不同：预览后默认勾上「用这份配置的 jar」', () => {
-    expect(view).toContain(
-      "importMode.value === 'replace' && pv.importedSpider && pv.localSpider && !pv.spiderSame",
-    )
-    expect(view).toContain('cfgReplaceSpider.value = true')
-    // 折叠摘要要如实反映全局表状态，不能写死"保留本地"
-    expect(view).not.toContain('解析/规则等表：保留本地')
-    expect(view).toContain("cfgReplaceTables ? '整表覆盖' : '保留本机'")
+
+  it('10 预览用一行说明代替开关', () => {
+    expect(view).toContain('整份换：站点与全局表（解析 / 规则 / hosts 等 8 张）都跟随这份配置')
+    expect(view).toContain('配置里带了 jar 就用它的')
+    expect(view).toContain('只追加站点：现有 jar 与全局表都不动')
   })
 
   /*
-   * 2026-12-04 用户口径：「附加表什么内容、作用没看懂，不知道什么时间勾」。
-   * 文案必须同时给出：八张表的名字、不勾/勾各发生什么、什么时候才勾，
-   * 以及「ext 不在这里」（用户把它和站点 ext 搞混过）。
+   * 手机推送页必须同一套语义：手机上切仓 / 导入也不能只换一半。
    */
-  it('11 附加表的说明写清内容、两种结果与勾选时机', () => {
-    expect(view).toContain('整表覆盖「解析 / 规则 / hosts / DoH」等 8 张全局表')
-    expect(view).toContain('parses · rules · hosts · doh · headers · ads · proxy · flags')
-    expect(view).toContain('保留本机已有的，本机缺的仍会自动补上')
-    expect(view).toContain('用这份配置里的表整张替换')
-    expect(view).toContain('只有换到另一家源、新站点解析全不通')
-    expect(view).toContain('站点自己的 ext（域名池）跟着站点走，不在这个开关里')
+  it('11 推送页切仓与导入同样成套跟随', () => {
+    expect(push).toContain('"replaceTables\\":true')
+    expect(push).toContain('切换=站点/jar/全局表整套换')
+    expect(setup).toContain('replaceSpider\\":" + full + ",\\"replaceTables\\":" + full')
   })
 })

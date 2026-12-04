@@ -375,7 +375,8 @@ final class PushServer {
                             "{\"ok\":false,\"msg\":\"missing url\"}");
                 } else {
                     String payload = "{\"url\":" + jsonEscape(repoUrl.trim())
-                            + ",\"mode\":\"replace\",\"replaceSpider\":true,\"background\":true}";
+                            + ",\"mode\":\"replace\",\"replaceSpider\":true"
+                            + ",\"replaceTables\":true,\"background\":true}";
                     write(s, 200, "application/json; charset=utf-8",
                             proxyJson(backendBase(ctx) + "/api/config/import", "POST", payload));
                 }
@@ -694,7 +695,7 @@ final class PushServer {
             + "改完这些要重启后端才彻底生效的部分不在此列</small></h2> <div class=\"row\"><span class=\"k\">配置地址<small>CatVod 形状的 "
             + "JSON，可留空；多仓索引（含多个仓）请在电视上读取后选仓</small></span> <input type=\"text\" id=\"p_config\" "
             + "placeholder=\"http://ip:30011/config.json\"></div> <div class=\"row\"><span class=\"k\">导入方式<small>"
-            + "切换=整表换掉（旧配置自动备份）；并入=保留现有站点，jar 不同会改用新 jar</small></span><select id=\"p_importMode\"><option value=\"replace\">切换（推荐）</option><"
+            + "切换=站点/jar/全局表整套换（旧配置自动备份）；并入=只追加站点，jar 不同时不可用</small></span><select id=\"p_importMode\"><option value=\"replace\">切换（推荐）</option><"
             + "option value=\"merge\">并入（保留现有站点）</option></select></div>"
             /*
              * A1：检查源更新。只 diff 不落盘；应用更新仍在电视上点「读取」，

@@ -28,21 +28,9 @@ describe('设置页 TV 焦点', () => {
     )
   })
 
-  it('收起「高级选项」时把焦点送回折叠按钮', () => {
-    const at = view.indexOf('function toggleImportAdvanced()')
-    expect(at, '找不到 toggleImportAdvanced').toBeGreaterThan(-1)
-    const body = view.slice(at, at + 900)
-    expect(body, '展开时不迁移，收起时必须迁移').toContain('if (willShow) return')
-    expect(body, '收起后没有调用 __meowTvFocus').toContain('__meowTvFocus')
-    expect(body, '没有等 DOM 更新就找按钮').toContain('nextTick')
-    // 折叠按钮本身要有 ref，迁移才有落点
-    expect(view).toContain('ref="importAdvBtn"')
-  })
-
-  it('折叠按钮与其它按钮同级圆角（rounded-md，不是 4px 的 rounded）', () => {
-    const at = view.indexOf('ref="importAdvBtn"')
-    expect(at).toBeGreaterThan(-1)
-    const line = view.slice(at, at + 240)
-    expect(line).toContain('rounded-md')
+  it('导入卡没有折叠控件（jar/表选项已收敛，焦点迁移随之删除）', () => {
+    expect(view).not.toContain('toggleImportAdvanced')
+    expect(view).not.toContain('importAdvBtn')
+    expect(view).not.toContain('showImportAdvanced')
   })
 })
