@@ -43,10 +43,13 @@ describe('源导入优化 1~8', () => {
     expect(view).toContain('cfgPreview.importedSpider')
   })
 
-  it('3 顶层 jar 不同时禁用「并入」', () => {
+  it('3 顶层 jar 不同时，点「并入」自动改用配置的 jar（不再禁用）', () => {
     expect(view).toContain('const mergeBlocked = computed(')
-    expect(view).toContain(':disabled="mergeBlocked"')
-    expect(view).toContain('这份配置自带不同的顶层 jar，已禁用「并入」')
+    expect(view).toContain('if (mergeBlocked.value) cfgReplaceSpider.value = true')
+    expect(view).toContain('并入（换用新 jar）')
+    // 禁用 + "请先勾选下方开关"那套自相矛盾的交互必须消失（2026-12-04）
+    expect(view).not.toContain(':disabled="mergeBlocked"')
+    expect(view).not.toContain('已禁用「并入」')
   })
 
   it('4 历史能标出「使用中」', () => {

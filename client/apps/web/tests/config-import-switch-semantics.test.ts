@@ -11,7 +11,8 @@
  * 现在的契约：
  *  · 默认 importMode = replace（切换）；
  *  · 多仓「切到这个仓」与历史点击都强制 replace；
- *  · 并入模式必须提示顶层 jar 不会被更换（除非勾选覆盖）。
+ *  · 两边顶层 jar 不同时不再禁用「并入」，点它自动改用配置里的 jar
+ *    （2026-12-04 用户口径：按钮灰掉 + 提示去勾「平时不要勾」的开关，自相矛盾）。
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -39,9 +40,40 @@ describe('源导入：切换为主、并入为辅', () => {
     expect(fnBody('async function pickImportHistory')).toContain("importMode.value = 'replace'")
   })
 
-  it('并入模式明确提示顶层 jar 不更换', () => {
-    expect(view).toContain('并入不会更换顶层 jar')
-    expect(view).toContain('切换（替换）')
+  it('并入 + 两边 jar 不同：一次点击自动改用配置的 jar，而不是禁用按钮', () => {
+    expect(view).toContain('function chooseMerge()')
+    expect(view).toContain('if (mergeBlocked.value) cfgReplaceSpider.value = true')
+    expect(view).toContain('并入（换用新 jar）')
     expect(view).toContain('并入（追加）')
+    expect(view).toContain('切换（替换）')
+    // 旧的"禁用 + 让你去勾下面"交互必须消失
+    expect(view).not.toContain(':disabled="mergeBlocked"')
+    expect(view).not.toContain('已禁用「并入」')
+  })
+
+  /*
+   * 2026-12-04 用户报障：切到肥猫之后，"源配置区域没有多仓识别了，
+   * 源连接直接变成肥猫源连接"。根因是切仓把输入框改写成了子仓地址。
+   * 输入框必须始终是索引地址，子仓只作为本次预览的来源。
+   */
+  it('切仓不改写配置地址，也不清掉多仓列表', () => {
+    const body = fnBody('async function importDepotEntry', 1200)
+    expect(body).not.toContain('cfgUrl.value = e.url')
+    expect(body).toContain('doPreviewImport(e.url)')
+    expect(body).toContain('pendingRepoName.value = e.name')
+    // 切仓 = 换运行包：必须自动勾上「改用这份配置的顶层 spider」
+    expect(body).toContain('cfgReplaceSpider.value = true')
+  })
+
+  /*
+   * 同一个报障的第二条路径：**重开设置页** 时 loadLastImport 把"上次导入"
+   * 的地址回填进输入框。上次导入的是子仓 → 输入框又变回子仓地址。
+   * 必须识别"这是多仓里的子仓"，改回填索引地址。
+   */
+  it('重开设置页：上次导入的是子仓时，输入框回填索引地址', () => {
+    const body = fnBody('async function loadLastImport', 1500)
+    expect(body).toContain('const dep = await getCachedDepot()')
+    expect(body).toContain('sameRepoUrl(e.url, r.url')
+    expect(body).toContain('cfgUrl.value = dep.index')
   })
 })

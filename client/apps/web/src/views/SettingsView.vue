@@ -2702,6 +2702,14 @@ void loadDmLocal()
 // 连接设置弹层只在用户**改过**输入框时才沿用它，避免 TV 首连时被默认值带着走。
 const cfgUrl = ref('http://肥猫.net')
 const cfgUrlDirty = ref(false)
+/**
+ * 正在预览的是多仓里的哪个子仓（空 = 直接导入输入框地址）。
+ *
+ * <p>为什么单独记：切仓时**不能**把输入框改写成子仓地址——那样用户看到的是
+ * 「配置地址 = 肥猫」，多仓索引从界面上消失，之后也没法再切回来
+ * （2026-12-04 用户报障）。输入框始终是索引地址，切仓只是"从索引里挑一个"。
+ */
+const pendingRepoName = ref('')
 
 /**
  * 地址一改，之前的预览就不再对应当前地址。
@@ -2712,6 +2720,8 @@ const cfgUrlDirty = ref(false)
  */
 function onCfgUrlInput() {
   cfgUrlDirty.value = true
+  // 换了地址就不再是"从某个仓切过来"：来源标记与旧预览一起作废
+  pendingRepoName.value = ''
   const p = cfgPreview.value
   if (p && cfgUrl.value.trim() !== p.url) cfgPreview.value = null
 }
@@ -2795,9 +2805,15 @@ const mergeBlocked = computed(() => {
   if (!p) return false
   return !!p.importedSpider && !!p.localSpider && !p.spiderSame && !cfgReplaceSpider.value
 })
-watch(mergeBlocked, (blocked) => {
-  if (blocked && importMode.value === 'merge') importMode.value = 'replace'
-})
+/*
+ * 不再把「并入」禁用掉（2026-12-04 用户口径：按钮灰着 + 提示让你去勾下面
+ * 那个"平时不要勾"的开关，逻辑自相矛盾）。改成：点「并入」时若两边 jar 不同，
+ * 自动改用这份配置的 jar，并把后果写在按钮文案上——一次点击表达完整意图。
+ */
+function chooseMerge() {
+  if (mergeBlocked.value) cfgReplaceSpider.value = true
+  importMode.value = 'merge'
+}
 
 const EMPTY_IMPORT_DIFF: ConfigImportDiff = {
   toAdd: [],
@@ -2898,6 +2914,33 @@ const depotStale = ref(false)
  * 重新点「多仓探测」会清掉这个标记。
  */
 const depotDetached = ref(false)
+
+/**
+ * 两个仓地址是不是同一个仓（与后端 sameRepoUrl 同规则）。
+ *
+ * <p>导入时后端会把根地址补成 `/tv`，索引里存的是原地址；直接字符串比较会让
+ * 「当前仓」标记消失、也会让用户以为切仓后索引丢了（2026-12-04 报障）。
+ */
+function sameRepoUrl(a: string, b: string): boolean {
+  const key = (u: string) => {
+    let s = (u || '').trim()
+    if (!s) return ''
+    const q = s.indexOf('?')
+    if (q > 0) s = s.slice(0, q)
+    s = s.replace(/\/+$/, '')
+    try {
+      const x = new URL(s)
+      s = `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '')}`
+    } catch {
+      /* 非标准 URL 用原串 */
+    }
+    return s
+  }
+  const x = key(a)
+  const y = key(b)
+  if (!x || !y) return false
+  return x === y || x === y + '/tv' || y === x + '/tv'
+}
 /** 导入历史弹框（最近用过的配置地址） */
 const historyOpen = ref(false)
 const historyEntries = ref<ConfigHistoryEntry[]>([])
@@ -3018,17 +3061,24 @@ async function probeDepot() {
 }
 
 /**
- * 切到某个仓：URL 进输入框，走同一个预览→确认导入流程。
+ * 切到某个仓：走同一个预览→确认导入流程。
  *
- * <p>列表**不清空**：切错了/想切回来还要用，清掉就得重新探测一遍。
+ * <p>★ 不改写输入框（2026-12-04 用户报障）：输入框里是**索引地址**，
+ * 子仓只是索引里的一项。原来把它换成子仓 URL，界面上就变成
+ * 「配置地址 = 肥猫」、多仓块也跟着消失，用户再也找不到回索引的路。
+ * 现在只把子仓地址作为本次预览的来源，输入框与多仓列表都保持原样。
+ *
+ * <p>切仓必然换运行包：子仓的站点靠它自己的顶层 jar。所以自动勾上
+ * 「覆盖顶层 spider」——否则导入后站点在、类加载不到，一搜就空。
  */
 async function importDepotEntry(e: DepotEntry) {
   // 缓存里"直接导入索引"生成的条目没有探测数据（ok=undefined），一样允许切
   if (e.ok === false) return
   // 切仓 = 换整份配置，必须走 replace；并入会把旧仓站点留下，看起来像没切
   importMode.value = 'replace'
-  cfgUrl.value = e.url
-  await doPreviewImport()
+  cfgReplaceSpider.value = true
+  pendingRepoName.value = e.name
+  await doPreviewImport(e.url)
 }
 
 /** 探测时间的展示文案（分钟/小时前）。 */
@@ -3089,7 +3139,27 @@ async function loadLastImport() {
   const r = await getLastConfigImport()
   if (r?.imported && r.sites != null) {
     cfgSummary.value = { sites: r.sites, total: r.totalSites || r.sites, url: r.url || '' }
-    cfgUrl.value = r.url || cfgUrl.value
+    /*
+     * ★ 上次导入的是多仓里的子仓时，输入框要回填**索引地址**，不是子仓地址。
+     *
+     * 踩过（2026-12-04 用户报障）：切到肥猫后重开设置页，输入框显示
+     * 「配置地址 = 肥猫」，用户以为"源连接变成了肥猫源、多仓识别没了"。
+     * 子仓只是索引里的一项，索引才是这条源的身份。
+     */
+    let filled = false
+    try {
+      const dep = await getCachedDepot()
+      const isRepo = (dep.entries || []).some((e) => sameRepoUrl(e.url, r.url || ''))
+      if (dep.cached && dep.index && isRepo) {
+        depotIndex.value = dep.index
+        depotActive.value = dep.active || r.url || ''
+        cfgUrl.value = dep.index
+        filled = true
+      }
+    } catch {
+      /* 读缓存失败就走下面回填上次地址 */
+    }
+    if (!filled) cfgUrl.value = r.url || cfgUrl.value
   }
 }
 void loadLastImport()
@@ -3213,8 +3283,10 @@ function clearNoise() {
  * 为什么不让"导入"一键完成：导入是破坏性的，用户看不到自己会丢什么
  * 就点按钮，等于闭着眼换配置；而回滚只有一层 .bak，撤销机会只有一次。
  */
-async function doPreviewImport() {
-  const url = cfgUrl.value.trim()
+async function doPreviewImport(urlOverride?: string) {
+  const url = (urlOverride ?? cfgUrl.value).trim()
+  // 直接从输入框读 = 不是切仓：来源标记作废（切仓走 urlOverride 且先设好名字）
+  if (!urlOverride) pendingRepoName.value = ''
   if (!/^https?:\/\//i.test(url)) {
     cfgMsgOk.value = false
     cfgMsg.value = '请填 http(s) 开头的配置地址'
@@ -3239,13 +3311,38 @@ async function doPreviewImport() {
       cfgMsg.value = r.msg || '读取配置失败'
       return
     }
+    /*
+     * 读的是多仓索引（不是某个子仓）：后端为了兼容只取了第一个仓来算 diff。
+     * 直接把那份预览摆出来会误导——用户以为自己要导的是整个索引，
+     * 实际只导了第 1 个仓（2026-12-04 用户口径：「不知道这一步在干什么」）。
+     * 这里改成先摆仓列表，让用户明确挑一个仓再预览。
+     */
+    if (!urlOverride && (r.depot?.length || 0) > 1) {
+      /*
+       * 后端这次只回了 name/url（索引原文），没有探测数据。
+       * 不能直接覆盖：缓存里可能已经有一份探测结果，覆盖后每一行都会退回
+       * 「未探测」，用户会以为刚才的探测白做了。按归一化 URL 合并保留。
+       */
+      const prev = depotEntries.value
+      depotEntries.value = (r.depot || []).map((x) => {
+        const hit = prev.find((o) => sameRepoUrl(o.url, x.url || ''))
+        return hit
+          ? { ...hit, name: x.name || hit.name, url: x.url || hit.url }
+          : { name: x.name || x.url || '', url: x.url || '' }
+      })
+      depotIndex.value = r.url || url
+      depotDetached.value = false
+      cfgMsgOk.value = true
+      cfgMsg.value = `这是多仓索引，含 ${depotEntries.value.length} 个仓：先挑一个仓（或先探测看各仓能用几站），不要整包导入`
+      return
+    }
     cfgMsgOk.value = true
     cfgSkipped.value = r.skipped || []
     cfgJars.value = r.jars || []
     cfgHint.value = ''
     cfgPending.value = []
     cfgPreview.value = {
-      url,
+      url: r.url || url,
       sites: r.sites || 0,
       existing: r.existingSites ?? r.totalSites ?? 0,
       builtin: r.builtinSites || 0,
@@ -3379,8 +3476,11 @@ async function doImportConfig() {
     cfgPending.value = r.pendingSites || []
     cfgJars.value = r.jars || []
     cfgPreview.value = null
-    // 多仓：后端已把"当前仓/索引/仓列表"落盘，这里同步本地状态（「当前」标记）
+    // 多仓：后端已把"当前仓/索引/仓列表"落盘，这里同步本地状态（「当前」标记）。
+    // ★ 输入框保持索引地址：切仓只是从索引里挑一个，不是把源换成那个子仓
+    //   （2026-12-04 用户报障：切完肥猫后"源连接变成肥猫、多仓识别消失"）。
     if (r.active) depotActive.value = r.active
+    pendingRepoName.value = ''
     // 导入的是别的单仓地址 → 后端把仓列表标成"已切走"，本地立刻收起来
     depotDetached.value = r.detached === true
     void loadDepotCache()
@@ -7628,7 +7728,7 @@ onBeforeUnmount(() => {
           class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-field px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
           title="CatVod 形状的 JSON 配置地址；也接受多仓（含 urls 数组）"
           @input="onCfgUrlInput"
-          @keyup.enter="doPreviewImport"
+          @keyup.enter="doPreviewImport()"
         />
         <!--
           导入历史：回填之前用过的配置地址。
@@ -7651,7 +7751,7 @@ onBeforeUnmount(() => {
         <button
           class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
           :disabled="cfgBusy"
-          @click="doPreviewImport"
+          @click="doPreviewImport()"
         >
           {{ cfgBusy ? '读取中…' : '读取' }}
         </button>
@@ -7660,9 +7760,8 @@ onBeforeUnmount(() => {
       <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
         <span>GitHub 地址会自动尝试「网络与加速 → GitHub 加速」里的代理；其它站点直连。</span>
         <!--
-          多仓索引（含 urls 数组的地址）直接点「读取」只会取第一个仓。
-          探测要把每个仓都拉一遍才知道"导入后真正能用几站"，是个慢动作，
-          所以降到次级入口当链接用，不和主按钮抢位（用户多数时候不需要它）。
+          多仓探测：仓列表自己头上也有按钮（那块用户看得到）；
+          这里只留一个入口给"刚粘进索引地址、还没有列表"的场景。
         -->
         <button
           class="rounded px-1 py-0.5 underline decoration-dotted underline-offset-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
@@ -7670,7 +7769,7 @@ onBeforeUnmount(() => {
           title="地址里有多个仓时，先逐个探活，看每个仓能用几站"
           @click="probeDepot"
         >
-          {{ depotBusy ? '探测中…' : depotEntries.length ? '刷新探测' : '多仓探测' }}
+          {{ depotBusy ? '探测中…' : depotEntries.length ? '重新探测所有仓' : '多仓探测' }}
         </button>
       </div>
 
@@ -7751,11 +7850,23 @@ onBeforeUnmount(() => {
             {{ depotIndex }}
           </span>
           <span v-if="depotAgo" class="shrink-0">探测于 {{ depotAgo }}</span>
+          <!--
+            探测入口：原来只是顶部一行 11px 下划线链接，用户找不到（2026-12-04）。
+            探测才是"看每个仓能用几站"的唯一入口，放在仓列表自己的头上最直观。
+          -->
+          <button
+            class="shrink-0 rounded-md bg-card px-2.5 py-1 text-[11px] text-ink-2 transition hover:bg-accent/20 hover:text-accent disabled:opacity-40"
+            :disabled="depotBusy || cfgBusy"
+            title="逐个探活每个仓，统计导入后真正能加载几站（要十几秒）"
+            @click="probeDepot"
+          >
+            {{ depotBusy ? '探测中…' : depotEntries.some((e) => e.ok !== undefined) ? '重新探测' : '探测全部仓' }}
+          </button>
         </div>
         <div class="mt-0.5">
           当前仓：
           <span class="text-ink-2">
-            {{ depotEntries.find((x) => x.url === depotActive)?.name || (depotActive || '未记录') }}
+            {{ depotEntries.find((x) => sameRepoUrl(x.url, depotActive))?.name || (depotActive || '未导入') }}
           </span>
           <span v-if="depotStale" class="ml-1 text-warn">列表超过 24 小时，建议刷新</span>
         </div>
@@ -7787,12 +7898,17 @@ onBeforeUnmount(() => {
           </span>
         </div>
         <p class="mt-0.5 break-all text-[11px] text-ink-3">{{ cfgPreview.url }}</p>
+        <!-- 切仓来源：输入框里是索引地址，这里说清"这一份是索引里的哪个仓" -->
+        <p v-if="pendingRepoName" class="mt-0.5 text-[11px] text-ink-3">
+          来自仓：<span class="text-ink-2">{{ pendingRepoName }}</span>
+          <span class="ml-1 opacity-70">（索引里的一个仓；索引地址不变，随时可切回）</span>
+        </p>
         <!-- 运行包 / 站点构成：并入是否安全、还缺什么运行时，先摊开说 -->
         <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
           <template v-if="cfgPreview.importedSpider">
             运行包：
             <span :class="cfgPreview.spiderSame ? 'text-ok' : 'text-warn'">
-              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同（并入只保留本地 jar）' }}
+              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同（切仓/勾选时改用配置里的 jar）' }}
             </span>
           </template>
           <template v-else>运行包：这份配置没有顶层 jar（沿用本地）</template>
@@ -7817,39 +7933,29 @@ onBeforeUnmount(() => {
                 切换（替换）
               </button>
               <button
-                class="px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-40"
+                class="px-3 py-1 transition"
                 :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
-                :disabled="mergeBlocked"
-                :title="mergeBlocked ? '两份配置的顶层 jar 不同：并入会保留本地 jar，新配置依赖自己 jar 的站会失效。要合并请先勾选覆盖 jar，或改用切换' : ''"
-                @click="importMode = 'merge'"
+                :title="mergeBlocked ? '两边顶层 jar 不同：点这里会改用这份配置的 jar（保留现有站点，但依赖旧 jar 的站会失效）。只想换运行包请用「切换」' : '保留当前站点，只把新站点并进来'"
+                @click="chooseMerge"
               >
-                并入（追加）
+                {{ mergeBlocked ? '并入（换用新 jar）' : '并入（追加）' }}
               </button>
             </div>
             <span class="text-[11px] text-ink-3">
               {{
                 importMode === 'merge'
-                  ? '保留当前站点与顶层 jar，只把新站点并进来'
+                  ? '保留当前站点，只把新站点并进来'
                   : '整包切换：站点表换成这份；旧配置自动备份，可撤销一次'
               }}
             </span>
           </div>
+          <!-- 并入 + 两边 jar 不同：只说一次后果，不再让用户去勾下面的开关 -->
           <p
-            v-if="importMode === 'merge'"
+            v-if="importMode === 'merge' && cfgReplaceSpider"
             class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
           >
-            {{
-              cfgReplaceSpider
-                ? '已勾选覆盖顶层 jar：本次会改用这份配置的 jar；换回原配置要重新导入'
-                : '并入不会更换顶层 jar；新配置若自带不同的顶层 jar，依赖它的站点会加载失败。要换运行包请用「切换（替换）」'
-            }}
-          </p>
-          <p
-            v-if="mergeBlocked"
-            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
-          >
-            这份配置自带不同的顶层 jar，已禁用「并入」。想保留现有站点，请先勾选下方
-            「覆盖顶层 spider」；否则请用「切换（替换）」。
+            两边 jar 不同：本次会改用这份配置的 jar（现有站点里依赖旧 jar 的会失效）。
+            换回原配置要重新导入。
           </p>
           <div
             v-if="importMode === 'merge'"
@@ -7883,10 +7989,10 @@ onBeforeUnmount(() => {
                 type="checkbox"
                 class="h-3.5 w-3.5 accent-[var(--color-accent)]"
               />
-              <span>用这份配置的顶层 spider 覆盖本地</span>
+              <span>改用这份配置的顶层 spider</span>
             </label>
             <span class="text-[11px] text-ink-3">
-              从全量版迁移/装源包时勾选；平时不要勾，会冲掉你手改的 jar 地址
+              切仓 / 装源包时自动勾上并在导入时下载；平时保留本地手改的地址
             </span>
           </div>
           <!-- 切换整包：解析/规则等表默认保留本地，只有明确换解析器时才整表替换 -->
@@ -7923,22 +8029,29 @@ onBeforeUnmount(() => {
           <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
             写入后站点表共 {{ cfgDiff.total }} 条。
           </p>
-          <!-- 长 key / 长 url 必须 break-all：站点 key 动辄 drpy_js_xxx，会把卡片撑出容器 -->
+          <!--
+            消失 / 健康失效清单只给前 3 个 + 悬停看全量。
+            原来两张各 6 个 key 的长列表会把卡片撑到一屏，用户反而抓不到重点
+            （2026-12-04：「内容过于繁杂」）。
+          -->
           <p
-            v-if="cfgDiff.removed.length"
-            class="mt-1 break-all text-[11px] leading-relaxed text-hot"
+            v-if="cfgDiff.removed.length || cfgDiff.healthLost.length"
+            class="mt-1 break-all text-[11px] leading-relaxed"
           >
-            会消失 {{ cfgDiff.removed.length }} 个：
-            {{ cfgDiff.removed.slice(0, 6).join('、') }}
-            <template v-if="cfgDiff.removed.length > 6">…</template>
-          </p>
-          <p
-            v-if="cfgDiff.healthLost.length"
-            class="mt-1 break-all text-[11px] leading-relaxed text-warn"
-          >
-            停用/健康状态会失效 {{ cfgDiff.healthLost.length }} 个：
-            {{ cfgDiff.healthLost.slice(0, 6).join('、') }}
-            <template v-if="cfgDiff.healthLost.length > 6">…</template>
+            <span
+              v-if="cfgDiff.removed.length"
+              class="text-hot"
+              :title="cfgDiff.removed.join('、')"
+            >
+              会消失 {{ cfgDiff.removed.length }} 个（{{ cfgDiff.removed.slice(0, 3).join('、') }}<template v-if="cfgDiff.removed.length > 3">…</template>）
+            </span>
+            <span
+              v-if="cfgDiff.healthLost.length"
+              class="ml-2 text-warn"
+              :title="cfgDiff.healthLost.join('、')"
+            >
+              停用/健康状态失效 {{ cfgDiff.healthLost.length }} 个
+            </span>
           </p>
           <p
             v-if="cfgDiff.conflicts.length"
@@ -7978,8 +8091,8 @@ onBeforeUnmount(() => {
       <!-- 多仓候选：按"能用几站"排序，可用的排前面 -->
       <div v-if="!depotDetached && depotEntries.length" class="mt-2 space-y-1">
         <div
-          v-for="e in depotEntries"
-          :key="e.url"
+          v-for="(e, i) in depotEntries"
+          :key="e.url + '#' + i"
           class="flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5"
           :class="e.ok === false ? 'bg-field/50' : 'bg-field'"
         >
@@ -7990,9 +8103,10 @@ onBeforeUnmount(() => {
           >
             {{ e.name }}
           </span>
-          <!-- 当前生效的仓（导入成功时后端记录，重启后仍在） -->
+          <!-- 当前生效的仓（导入成功时后端记录，重启后仍在）。
+               归一化比较：导入会把根地址补成 /tv，索引里存的是原地址。 -->
           <span
-            v-if="depotActive === e.url"
+            v-if="sameRepoUrl(depotActive, e.url)"
             class="shrink-0 rounded-full bg-accent/20 px-2 py-0.5 text-[10px] text-accent"
           >
             当前
@@ -8017,12 +8131,14 @@ onBeforeUnmount(() => {
           </span>
           <span
             v-else-if="e.ok === false"
-            class="shrink-0 text-[10px] text-ink-3"
-          >{{ e.error || '不可用' }}</span>
+            class="shrink-0 text-[10px]"
+            :class="e.timeout ? 'text-warn' : 'text-ink-3'"
+            :title="e.url"
+          >{{ e.timeout ? '探测超时（仓可能只是慢）' : e.error || '不可用' }}</span>
           <!-- 缓存里"直接导入索引"生成的条目还没探测过：允许先切，数字等刷新探测 -->
           <span v-else class="shrink-0 text-[10px] text-ink-3">未探测</span>
           <button
-            v-if="e.ok !== false && depotActive !== e.url"
+            v-if="e.ok !== false && !sameRepoUrl(depotActive, e.url)"
             class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-accent/20 hover:text-accent disabled:opacity-40"
             :disabled="cfgBusy"
             @click="importDepotEntry(e)"
@@ -8031,8 +8147,8 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p class="text-[11px] leading-relaxed text-ink-3">
-          只列出"结构上能用"的站数（我们的 jar 里有没有这个类），不代表今天一定搜得到。
-          切仓会覆盖当前配置，旧配置会自动备份，可用下面的「恢复」撤回。
+          探测只算"结构上能用"（jar 里有没有这个类），不代表今天一定搜得到。
+          切仓会整包替换并改用该仓的 jar，旧配置自动备份。
         </p>
       </div>
       <p

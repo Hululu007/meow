@@ -17864,15 +17864,64 @@ public class ApiServer {
     private static boolean depotForeign(String importedUrl) {
         JSONObject c = depotCacheRead();
         if (c == null || importedUrl == null || importedUrl.trim().isEmpty()) return false;
-        if (importedUrl.equals(c.optString("index", ""))) return false;
+        if (sameRepoUrl(importedUrl, c.optString("index", ""))) return false;
         JSONArray entries = c.optJSONArray("entries");
         if (entries != null) {
             for (int i = 0; i < entries.length(); i++) {
                 JSONObject e = entries.optJSONObject(i);
-                if (e != null && importedUrl.equals(e.optString("url", ""))) return false;
+                if (e != null && sameRepoUrl(importedUrl, e.optString("url", ""))) return false;
             }
         }
         return true;
+    }
+
+    /**
+     * 两份仓地址是不是同一个仓。
+     *
+     * <p>为什么需要：导入时 {@code appendTvPath} 会把根地址补成 {@code /tv}
+     * （用户填 {@code http://x.com}、配置实际在 {@code /tv}），而多仓索引里
+     * 存的是原地址。直接字符串比较会把"同一个仓"判成"换了别的源"——
+     * 切完仓多仓列表就整块消失（2026-12-04 用户报障）。
+     * 比较时忽略查询串、尾斜杠、主机名大小写，并把 `/tv` 后缀视为等价。
+     */
+    private static boolean sameRepoUrl(String a, String b) {
+        String x = repoKey(a);
+        String y = repoKey(b);
+        if (x.isEmpty() || y.isEmpty()) return false;
+        if (x.equals(y)) return true;
+        return x.equals(y + "/tv") || y.equals(x + "/tv");
+    }
+
+    /**
+     * 仓地址归一化：IDN 转 punycode、scheme/host 小写、去查询串/尾斜杠。
+     *
+     * <p>★ IDN 这一步是必须的（2026-12-04 实测）：索引里写的是
+     * {@code http://肥猫.net/tv}，导入时 {@code idnUrl()} 会把它转成
+     * {@code http://xn--z7x900a.net/tv} 落进 active。不转就直接字符串比较，
+     * 同一个仓会被判成两个 —— 切完仓多仓列表立刻 disappears（用户报障）。
+     */
+    private static String repoKey(String url) {
+        if (url == null) return "";
+        String s = core.ConfigText.idnUrl(url.trim());
+        if (s.isEmpty()) return "";
+        try {
+            java.net.URI u = java.net.URI.create(s);
+            String host = u.getHost();
+            if (host != null) {
+                String path = u.getPath() == null ? "" : u.getPath();
+                while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+                int port = u.getPort();
+                String scheme = u.getScheme() == null
+                        ? "http" : u.getScheme().toLowerCase(java.util.Locale.ROOT);
+                return scheme + "://" + host.toLowerCase(java.util.Locale.ROOT)
+                        + (port > 0 ? ":" + port : "") + path;
+            }
+        } catch (Throwable ignored) {
+        }
+        int q = s.indexOf('?');
+        if (q > 0) s = s.substring(0, q);
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
     }
 
     /**
@@ -17989,26 +18038,44 @@ public class ApiServer {
             targets.add(repo[1]);
         }
         final JSONArray out = new JSONArray();
+        /*
+         * 并发度与等待预算（2026-12-04 实测修正）。
+         *
+         * 原来池子 6 线程 + 一个全局 deadline（15s + 8s）：16 个仓要分三轮，
+         * 前两轮各吃满 15s 就把总预算耗尽，后面 8 个仓全被判 timeout ——
+         * 前端显示成 8 行「? / timeout」（用户报的"乱码"就是这个）。
+         * 现在每个仓有自己的等待上限，总预算按批次数算（ceil(n/并发) × 每批上限），
+         * 只用来兜住整个池子卡死，不再一刀切掐掉排队中的仓。
+         */
+        final int workers = Math.max(1, Math.min(8, targets.size()));
+        final long perRepoWait = IMPORT_TIMEOUT_MS + 6_000L;
         // 用一个独立的小池子做限流并发，不用 FANOUT：探测是 IO 等待型，
         // 扔进 FANOUT 会跟正在跑的搜索抢线程（那个池子只有 cores*2）。
         java.util.concurrent.ExecutorService pool =
-                java.util.concurrent.Executors.newFixedThreadPool(6);
+                java.util.concurrent.Executors.newFixedThreadPool(workers);
         try {
             for (int i = 0; i < targets.size(); i++) {
                 final String nm = names.get(i);
                 final String uu = targets.get(i);
                 futures.add(pool.submit(() -> probeOneRepo(nm, uu, null, proxies)));
             }
-            long deadline = System.currentTimeMillis() + IMPORT_TIMEOUT_MS + 8_000L;
-            for (java.util.concurrent.Future<JSONObject> f : futures) {
+            long deadline = System.currentTimeMillis()
+                    + ((targets.size() + workers - 1L) / workers) * perRepoWait;
+            for (int i = 0; i < futures.size(); i++) {
+                java.util.concurrent.Future<JSONObject> f = futures.get(i);
                 long left = deadline - System.currentTimeMillis();
                 JSONObject o;
                 try {
                     if (left <= 0) throw new java.util.concurrent.TimeoutException();
                     o = f.get(left, TimeUnit.MILLISECONDS);
                 } catch (Exception e) {
-                    o = new JSONObject().put("name", "?").put("ok", false)
-                            .put("error", "timeout");
+                    // 名字在提交前就已知：超时也要带上，不能显示成「?」
+                    o = new JSONObject()
+                            .put("name", names.get(i))
+                            .put("url", targets.get(i))
+                            .put("ok", false)
+                            .put("timeout", true)
+                            .put("error", "探测超时（" + (perRepoWait / 1000) + " 秒无响应）");
                     try {
                         f.cancel(true);
                     } catch (Exception ignored) {
@@ -18099,7 +18166,9 @@ public class ApiServer {
             JSONObject c = depotCacheRead();
             if (isDepot) {
                 if (c == null) c = new JSONObject();
-                boolean sameIndex = importedUrl.equals(c.optString("index", ""));
+                // 归一化比较：`/tv` 自动补全、尾斜杠都不能把"同一份索引"判成新索引，
+                // 否则每次导入都会把已探测的仓列表重置成"未探测"
+                boolean sameIndex = sameRepoUrl(importedUrl, c.optString("index", ""));
                 c.put("index", importedUrl);
                 if (!sameIndex || c.optJSONArray("entries") == null) {
                     JSONArray entries = new JSONArray();
@@ -18123,8 +18192,8 @@ public class ApiServer {
             if (entries == null) return;
             for (int i = 0; i < entries.length(); i++) {
                 JSONObject e = entries.optJSONObject(i);
-                if (e != null && importedUrl.equals(e.optString("url", ""))) {
-                    c.put("active", importedUrl);
+                if (e != null && sameRepoUrl(importedUrl, e.optString("url", ""))) {
+                    c.put("active", e.optString("url", importedUrl));
                     depotCacheWrite(c);
                     return;
                 }

@@ -2192,6 +2192,8 @@ export interface DepotEntry {
    */
   ok?: boolean
   error?: string
+  /** true = 探测超时（仓可能只是慢，不是坏） */
+  timeout?: boolean
   /** 配置里的站点总数 */
   sites?: number
   /** 其中 csp_ 类的数量 */

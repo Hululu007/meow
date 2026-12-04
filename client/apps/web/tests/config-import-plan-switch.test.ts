@@ -44,7 +44,9 @@ describe('源导入：读完再选策略', () => {
   })
 
   it('切换导入方式不再清空预览（只是换索引）', () => {
-    expect(section).toContain('@click="importMode = \'merge\'"')
+    // 并入走 chooseMerge()（两边 jar 不同时要顺手把 replaceSpider 打开），
+    // 但它仍是"只改策略"：不得清预览、不得重新请求
+    expect(section).toContain('@click="chooseMerge"')
     expect(section).toContain('@click="importMode = \'replace\'"')
     expect(section).toContain('@click="importConflict = o.value as ImportConflict"')
     // 三处都不许再带 cfgPreview = null —— 带了就等于"切一次重读一次"
