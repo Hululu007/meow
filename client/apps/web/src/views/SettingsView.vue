@@ -570,7 +570,7 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
   { group: '连接', items: ['后端地址'] },
   {
     group: '搜索与源',
-    items: ['配置地址', '导入方式', '清空搜索缓存', '重置源健康'],
+    items: ['配置地址', '导入方式', '检查源更新', '清空搜索缓存', '重置源健康'],
   },
   {
     // 「换源」与「搜索怎么跑」是两件事：手机屏窄，混在一节要滚很久才能找到
@@ -2736,7 +2736,13 @@ const cfgBusy = ref(false)
 const cfgMsg = ref('')
 const cfgMsgOk = ref(false)
 const cfgSkipped = ref<ConfigSkippedSite[]>([])
-const cfgSummary = ref<{ sites: number; total: number; url: string } | null>(null)
+const cfgSummary = ref<{
+  sites: number
+  total: number
+  url: string
+  /** A4：这次导入来自多仓里的哪个仓（单仓导入为空） */
+  repoName?: string
+} | null>(null)
 /** 导入后的可行动结论（「已写入 N 站，当前只有 M 站可用」） */
 const cfgHint = ref('')
 /** 配置里有、本构建加载不了的站点（加密壳 / jar 未装载 / 缺类） */
@@ -3164,11 +3170,13 @@ async function loadLastImport() {
     let filled = false
     try {
       const dep = await getCachedDepot()
-      const isRepo = (dep.entries || []).some((e) => sameRepoUrl(e.url, r.url || ''))
-      if (dep.cached && dep.index && isRepo) {
+      const hit = (dep.entries || []).find((e) => sameRepoUrl(e.url, r.url || ''))
+      if (dep.cached && dep.index && hit) {
         depotIndex.value = dep.index
         depotActive.value = dep.active || r.url || ''
         cfgUrl.value = dep.index
+        // A4：摘要说"来自哪个仓"比显示子仓 punycode 地址直观
+        cfgSummary.value.repoName = hit.name || ''
         filled = true
       }
     } catch {
@@ -3485,7 +3493,13 @@ async function doImportConfig() {
       return
     }
     cfgMsgOk.value = true
-    cfgSummary.value = { sites: r.sites || 0, total: r.totalSites || 0, url }
+    // A4：切仓导入时记下仓名，摘要显示"来自「肥猫」"，不再甩一串 punycode
+    cfgSummary.value = {
+      sites: r.sites || 0,
+      total: r.totalSites || 0,
+      url,
+      repoName: pendingRepoName.value || undefined,
+    }
     cfgSkipped.value = r.skipped || []
     cfgHint.value = r.hint || ''
     cfgPending.value = r.pendingSites || []
@@ -6858,15 +6872,23 @@ onBeforeUnmount(() => {
             />
             {{ store.online ? '已连接' : '未连接' }}
           </span>
-          <span class="text-[11px] text-ink-3">
-            <template v-if="store.online">
-              {{ store.sites.length }} 源 · {{ extCount }} 个扩展<template v-if="badCount">
-                · {{ badCount }} 不可用</template><template v-if="unsupportedCount">
-                · {{ unsupportedCount }} 待配置</template><template v-if="skippedCount">
-                · {{ skippedCount }} 搜索时跳过</template>
-            </template>
-            <template v-else>{{ offlineHint }}</template>
-          </span>
+          <!--
+            A3（2026-12-04）：摘要直接点开站点明细。
+            同一组数字原来在摘要和「站点明细（N）」按钮各说一遍，
+            用户不知道该点哪个；现在摘要就是入口，按钮只留标题。
+          -->
+          <button
+            v-if="store.online"
+            class="text-left text-[11px] text-ink-3 underline decoration-dotted underline-offset-2 transition hover:text-ink"
+            title="打开站点明细：逐个看/停用源"
+            @click="toggleSites"
+          >
+            {{ store.sites.length }} 源 · {{ extCount }} 个扩展<template v-if="badCount">
+              · {{ badCount }} 不可用</template><template v-if="unsupportedCount">
+              · {{ unsupportedCount }} 待配置</template><template v-if="skippedCount">
+              · {{ skippedCount }} 搜索时跳过</template>
+          </button>
+          <span v-else class="text-[11px] text-ink-3">{{ offlineHint }}</span>
         </span>
       </div>
 
@@ -8169,7 +8191,8 @@ onBeforeUnmount(() => {
         >查看出站体检</button>
       </p>
       <p v-else-if="cfgSummary" class="mt-1.5 text-[11px] text-ink-3">
-        上次导入：{{ cfgSummary.sites }}/{{ cfgSummary.total }} 站
+        上次导入：<template v-if="cfgSummary.repoName">来自「{{ cfgSummary.repoName }}」·
+        </template>{{ cfgSummary.sites }}/{{ cfgSummary.total }} 站
         <span v-if="cfgSummary.url" class="ml-1 break-all font-mono opacity-70">
           {{ cfgSummary.url }}
         </span>
@@ -8273,7 +8296,7 @@ onBeforeUnmount(() => {
           class="rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover"
           @click="toggleSites"
         >
-          {{ showSites ? '收起站点' : `站点明细（${store.sites.length}）` }}
+          {{ showSites ? '收起站点' : '站点明细' }}
         </button>
         <!--
           出站体检面板本来在「维护 → 出站端口」。从"源搜不到"出发的用户
@@ -8317,7 +8340,11 @@ onBeforeUnmount(() => {
       <!-- 运行时：drpy / pyrt 地址；广告过滤是可选的后端策略 -->
       <div class="set-sub mt-3">
         <span class="font-medium text-ink-2">运行时与过滤</span>
-        <span>drpy / pyrt 地址（.js、.py 源都走它）；广告过滤是可选的后端策略</span>
+        <span>{{
+          tvMode
+            ? 'drpy / pyrt 地址；运行时状态与开关在「运行时」分区'
+            : 'drpy / pyrt 地址（.js、.py 源都走它）；广告过滤是可选的后端策略'
+        }}</span>
       </div>
       <div data-jsruntime class="flex min-w-0 flex-wrap items-center gap-2.5">
         <span class="w-16 shrink-0 text-xs text-ink-3">JS 运行时</span>

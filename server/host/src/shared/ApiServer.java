@@ -17975,6 +17975,9 @@ public class ApiServer {
                 out.put("cached", true)
                         .put("index", c.optString("index", ""))
                         .put("active", c.optString("active", ""))
+                        // 当前仓的展示名：手机扫码页没法做 IDN 归一化，由后端算好
+                        .put("activeName", depotActiveName(
+                                c.optJSONArray("entries"), c.optString("active", "")))
                         .put("probedAt", at)
                         // 已经换成别的源了：列表留着但前端不摆出来（见 depotMarkDetached）
                         .put("detached", c.optBoolean("detached", false))
@@ -18118,6 +18121,7 @@ public class ApiServer {
         depotCacheWrite(cache);
         sendJson(ex, 200, new JSONObject().put("ok", true)
                 .put("index", url).put("active", active).put("probedAt", cache.optLong("probedAt"))
+                .put("activeName", depotActiveName(sorted, active))
                 .put("detached", false)
                 .put("entries", sorted).toString());
     }
@@ -18237,6 +18241,22 @@ public class ApiServer {
         } catch (Throwable ignored) {
         }
         return url;
+    }
+
+    /**
+     * 当前仓的展示名（entries + active → name）。
+     *
+     * <p>为什么要后端算：手机扫码页是手写 ES5，做不了 IDN / 尾斜杠归一化，
+     * 直接比较中文域名与 punycode 会判不出"当前仓"。
+     */
+    private static String depotActiveName(JSONArray entries, String active) {
+        if (entries == null || active == null || active.trim().isEmpty()) return "";
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject e = entries.optJSONObject(i);
+            if (e == null) continue;
+            if (sameRepoUrl(active, e.optString("url", ""))) return e.optString("name", "");
+        }
+        return "";
     }
 
     /**
