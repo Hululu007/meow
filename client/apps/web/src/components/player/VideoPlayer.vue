@@ -605,6 +605,7 @@ function onPrefs(e: Event) {
   prefs.value = (e as CustomEvent<Prefs>).detail || getPrefs()
 }
 
+
 /**
  * 画面缩放 / 画面模式（2026-11-30 对齐大厂播放器的「画面控制」）。
  *
@@ -663,6 +664,47 @@ const video = ref<HTMLVideoElement>()
 const stage = ref<HTMLDivElement>()
 
 const playing = ref(false)
+
+/*
+ * 右上角信息（`showTimeBadge`）：**播放中显示进度，暂停时显示本机时间**
+ * （2026-12-04 用户口径）。暂停时用户想看的是几点，不是又一遍进度。
+ *
+ * 时钟 30 秒一跳：只显示到分钟，跳太勤只会白白触发重渲染 ——
+ * 播放页本身每 250ms 就有一次 timeupdate。暂停瞬间补一次 tick，
+ * 否则最多要等半分钟才更新。
+ */
+const clockText = ref('')
+let clockTimer: number | undefined
+function tickClock() {
+  try {
+    clockText.value = new Intl.DateTimeFormat(undefined, {
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date())
+  } catch {
+    // 老内核没有 Intl.DateTimeFormat 的 options 支持：退回 24 小时制
+    const d = new Date()
+    clockText.value = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  }
+}
+function syncClockTimer(on: boolean = prefs.value.showTimeBadge) {
+  if (on && !clockTimer) {
+    tickClock()
+    clockTimer = window.setInterval(tickClock, 30_000)
+  } else if (!on && clockTimer) {
+    clearInterval(clockTimer)
+    clockTimer = undefined
+  }
+}
+watch(
+  () => prefs.value.showTimeBadge,
+  (on) => syncClockTimer(on),
+  { immediate: true },
+)
+// 暂停那一刻立即对齐时钟（不然可能显示上半小时的分钟数）
+watch(playing, (now) => {
+  if (!now && prefs.value.showTimeBadge) tickClock()
+})
 
 /**
  * 暂停浮层的显示延迟。
@@ -8018,6 +8060,8 @@ onBeforeUnmount(() => {
   clearTimeout(seekHintTimer)
   clearTimeout(seekPreviewTimer)
   tvCancelSeek()
+  clearInterval(clockTimer)
+  clockTimer = undefined
   clearTimeout(backHintTimer)
   clearTimeout(clickTimer)
   clearTimeout(longPressTimer)
@@ -8871,10 +8915,24 @@ defineExpose({
       @dblclick="onStageDblClick"
     >
       <div class="flex flex-col items-center gap-2">
+        <!--
+          TV 上这里只是"暂停了"的视觉标记，不是按钮：方向键必须留给进度，
+          所以不能是可聚焦元素（`data-tv-skip` 也会让 tv-nav 跳过它）。
+          PC/触屏保留真按钮，hover 时主题色参与。
+        -->
+        <div
+          v-if="isTvEnv()"
+          class="grid h-16 w-16 place-items-center rounded-full bg-black/35 text-white ring-1 ring-white/15 backdrop-blur-md shadow-2xl sm:h-20 sm:w-20"
+          aria-hidden="true"
+        >
+          <svg class="ml-1 h-7 w-7 sm:h-8 sm:w-8" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M8 5v14l11-7z" />
+          </svg>
+        </div>
         <button
-          class="pointer-events-auto grid h-16 w-16 place-items-center rounded-full bg-accent text-on-accent shadow-2xl transition press-lift hover:bg-accent-dim sm:h-20 sm:w-20"
+          v-else
+          class="pointer-events-auto grid h-16 w-16 place-items-center rounded-full bg-black/35 text-white ring-1 ring-white/15 backdrop-blur-md shadow-2xl transition press-lift hover:bg-black/55 hover:text-accent hover:ring-accent focus-visible:text-accent focus-visible:ring-accent sm:h-20 sm:w-20"
           :aria-label="playing ? '暂停' : '播放'"
-          data-tv-skip
           @click.stop="onPauseOverlayClick"
           @dblclick.stop="onStageDblClick"
         >
@@ -8882,23 +8940,24 @@ defineExpose({
             <path d="M8 5v14l11-7z" />
           </svg>
         </button>
-        <div class="pointer-events-auto rounded-full bg-black/55 px-3 py-1 font-mono text-xs text-ink backdrop-blur">
+        <div
+          class="pointer-events-auto rounded-full bg-black/35 px-3 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
+        >
           {{ fmt(currentTime) }} / {{ fmt(duration) }}
         </div>
       </div>
     </div>
 
     <!--
-      右上角常驻时间（设置项 showTimeBadge）。
-      控制栏 5 秒后自动隐藏，想知道播到哪就得按键唤出；
-      开了这个开关就能随时读到「当前 / 总时长」。
-      pointer-events-none：不干扰点击与电视焦点。
+      右上角信息（设置项 showTimeBadge）：播放中显示「当前 / 总时长」，
+      暂停时显示本机时间。控制栏 5 秒后自动隐藏，想知道播到哪/几点就得按键，
+      这个开关让它们常驻。pointer-events-none：不干扰点击与电视焦点。
     -->
     <div
       v-if="prefs.showTimeBadge && duration > 0 && !errorMsg"
-      class="pointer-events-none absolute right-3 top-3 z-20 rounded-md bg-black/60 px-2 py-1 font-mono text-xs text-ink backdrop-blur"
+      class="pointer-events-none absolute right-3 top-3 z-20 rounded-lg bg-black/35 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
     >
-      {{ fmt(currentTime) }} / {{ fmt(duration) }}
+      {{ playing ? `${fmt(currentTime)} / ${fmt(duration)}` : clockText }}
     </div>
 
     <!-- 跳到指定时间：点底栏时间打开（数字键盘可用 1234 = 12:34） -->
