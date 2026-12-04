@@ -753,7 +753,7 @@ final class PushServer {
             + "/span> <input type=\"number\" id=\"p_skipCountdown\" min=\"0\" max=\"15\" step=\"1\"></div> <div "
             + "class=\"row\"><span class=\"k\">跳过中插广告<small>区间标错会吞剧情</small></span> <span class=\"sw\"><input "
             + "type=\"checkbox\" id=\"p_skipMiddle\"><i></i></span></div> <div class=\"row\"><span class=\"k\">"
-            + "右上角进度<small>控制栏隐藏时也能看到</small></span> <span class=\"sw\"><input type=\"checkbox\" "
+            + "右上角信息<small>播放看进度，暂停看时间</small></span> <span class=\"sw\"><input type=\"checkbox\" "
             + "id=\"p_showTimeBadge\"><i></i></span></div> <div class=\"row\"><span class=\"k\">底部迷你进度条</span> <"
             + "span class=\"sw\"><input type=\"checkbox\" id=\"p_showMiniProgress\"><i></i></span></div> </section>"
             + " <section> <h2>弹幕</h2></h2> <div class=\"row\"><span class=\"k\">显示弹幕</span> <span class=\"sw\"><"
