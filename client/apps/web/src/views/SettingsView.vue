@@ -8139,7 +8139,7 @@ onBeforeUnmount(() => {
             <span v-if="!showImportAdvanced" class="text-[11px] text-ink-3">
               jar：{{ cfgReplaceSpider ? '用这份配置的' : '保留本地' }}
               <template v-if="importMode === 'replace'">
-                · 解析/规则等表：{{ cfgReplaceTables ? '跟着换' : '保留本地' }}
+                · 全局表：{{ cfgReplaceTables ? '整表覆盖' : '保留本机' }}
               </template>
             </span>
           </div>
@@ -8159,20 +8159,29 @@ onBeforeUnmount(() => {
                 切仓时自动勾上（站点靠它实现）；平时保留本地手改的地址
               </span>
             </div>
-            <!-- 切换整包：解析/规则等表默认保留本地，只有明确换解析器时才整表替换 -->
-            <div v-if="importMode === 'replace'" class="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
-              <span class="w-16 shrink-0 text-ink-3">附加表</span>
-              <label class="flex items-center gap-2 text-ink-2">
+            <!--
+              附加表 = 八张**全局表**（不是站点级 ext）。
+              默认不勾：本机已有的保留，本机缺的仍会自动补齐（后端 CONFIG_TABLES_TO_SEED）；
+              勾了才用这份配置整表覆盖，且只覆盖配置里真正带了的表。
+            -->
+            <div v-if="importMode === 'replace'" class="mt-2 rounded-md bg-field/60 p-2">
+              <label class="flex items-start gap-2 text-xs text-ink-2">
                 <input
                   v-model="cfgReplaceTables"
                   type="checkbox"
-                  class="h-3.5 w-3.5 accent-[var(--color-accent)]"
+                  class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--color-accent)]"
                 />
-                <span>连解析 / 规则 / hosts / DoH 一起换</span>
+                <span>整表覆盖「解析 / 规则 / hosts / DoH」等 8 张全局表</span>
               </label>
-              <span class="text-[11px] text-ink-3">
-                一般不用勾：只有换到另一套解析器配置时才需要。直播源不受影响
-              </span>
+              <p class="mt-1 pl-[1.4rem] text-[11px] leading-relaxed text-ink-3">
+                parses · rules · hosts · doh · headers · ads · proxy · flags。
+                <span class="text-ink-2">不勾</span>：保留本机已有的，本机缺的仍会自动补上；
+                <span class="text-ink-2">勾</span>：用这份配置里的表整张替换（本机手改过的会被换掉）。
+              </p>
+              <p class="mt-1 pl-[1.4rem] text-[11px] leading-relaxed text-ink-3">
+                只有换到另一家源、新站点解析全不通（或你确实要它那套解析器）时才勾。
+                站点自己的 ext（域名池）跟着站点走，不在这个开关里。
+              </p>
             </div>
           </template>
         </div>

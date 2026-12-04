@@ -110,8 +110,22 @@ describe('源导入优化 1~8', () => {
       "importMode.value === 'replace' && pv.importedSpider && pv.localSpider && !pv.spiderSame",
     )
     expect(view).toContain('cfgReplaceSpider.value = true')
-    // 折叠摘要要如实反映附加表状态，不能写死"保留本地"
+    // 折叠摘要要如实反映全局表状态，不能写死"保留本地"
     expect(view).not.toContain('解析/规则等表：保留本地')
-    expect(view).toContain("cfgReplaceTables ? '跟着换' : '保留本地'")
+    expect(view).toContain("cfgReplaceTables ? '整表覆盖' : '保留本机'")
+  })
+
+  /*
+   * 2026-12-04 用户口径：「附加表什么内容、作用没看懂，不知道什么时间勾」。
+   * 文案必须同时给出：八张表的名字、不勾/勾各发生什么、什么时候才勾，
+   * 以及「ext 不在这里」（用户把它和站点 ext 搞混过）。
+   */
+  it('11 附加表的说明写清内容、两种结果与勾选时机', () => {
+    expect(view).toContain('整表覆盖「解析 / 规则 / hosts / DoH」等 8 张全局表')
+    expect(view).toContain('parses · rules · hosts · doh · headers · ads · proxy · flags')
+    expect(view).toContain('保留本机已有的，本机缺的仍会自动补上')
+    expect(view).toContain('用这份配置里的表整张替换')
+    expect(view).toContain('只有换到另一家源、新站点解析全不通')
+    expect(view).toContain('站点自己的 ext（域名池）跟着站点走，不在这个开关里')
   })
 })
