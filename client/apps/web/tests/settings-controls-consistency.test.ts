@@ -127,13 +127,14 @@ describe('设置页分区归属', () => {
     expect(blockOf('source'), 'DNS 又跑回搜索与源区了').not.toContain('dnsChoice')
   })
 
-  it('WebDAV 并入「存储与同步」，仍在同一页可推', () => {
-    const b = blockOf('storage')
-    expect(b, '存储与同步分区里没有 dav').toContain('dav.')
+  it('WebDAV 有独立分区，不与存储混在一起', () => {
+    const b = blockOf('sync')
+    expect(b, 'WebDAV 分区里没有 dav').toContain('dav.')
+    expect(blockOf('storage'), 'WebDAV 又混回存储区了').not.toContain('dav.url')
   })
 
-  it('应用更新在「维护」区（2026-12-04 并入），仍受平台身份门控', () => {
-    const b = blockOf('maint')
+  it('应用更新在「更新」区，且仍受平台身份门控（Web 端不显示灰按钮）', () => {
+    const b = blockOf('update')
     expect(b, '应用更新不在更新区').toContain('updFound')
     // 统一用平台身份：PC/TV/iOS 侧载都是非 web 身份，普通浏览器不显示。
     // 不写 `desktop || tvMode || ios` 这类散落特例（违反统一设备身份规则）。
@@ -263,7 +264,7 @@ describe('设置页字号层级与标签', () => {
   })
 
   it('WebDAV 四个字段有可见标签，不再只靠 placeholder', () => {
-    const at = src.indexOf('data-sec="storage"')
+    const at = src.indexOf('data-sec="sync"')
     const end = src.indexOf('data-sec="ai"', at)
     const block = src.slice(at, end)
     for (const label of ['服务地址', '目录', '用户名', '密码']) {
@@ -342,7 +343,7 @@ describe('设置页控件形态统一（2026-11-11）', () => {
 
   it('表单标签统一放左侧（不再一半在上一行）', () => {
     // WebDAV 四个字段
-    const at = src.indexOf('WebDAV 同步（并入存储与同步')
+    const at = src.indexOf('data-sec="sync"')
     const block = src.slice(at, at + 4000)
     expect(block).toContain('w-20 shrink-0 text-xs text-ink-3">服务地址')
     expect(block).toContain('w-12 shrink-0 text-xs text-ink-3">目录')

@@ -118,19 +118,16 @@ describe('设置页左侧导航与右侧分区一一对应', () => {
   })
 
   /*
-   * 2026-12-04 二次收敛：直播源并入源、桌面端行为并入外观与窗口、
-   * WebDAV 并入存储与同步、更新并入维护（用户口径：15 项太碎，看预览后拍板）。
+   * 2026-12-04：用户口径是"设置页摸不到头脑"。原来「桌面端行为」夹在
+   * 「运行时」和「搜索与源」之间 —— 它讲的是这个壳长什么样/怎么退出，
+   * 与「外观」同族，却把"换源"这条主路径打断了。
    */
-  it('分类收敛：旧分区不再独立出现，新归属成立', () => {
+  it('「桌面端行为」归在外观族（外观 → 桌面端行为 → 存储）', () => {
     const nav = parseNav(readSettings()).map((i) => i.id)
-    // 旧的四个独立分区不再在导航里
-    for (const gone of ['live', 'desktop', 'sync', 'update']) {
-      expect(nav, gone + ' 不应再是独立分区').not.toContain(gone)
-    }
-    const ia = nav.indexOf('appearance')
-    expect(ia, '找不到 appearance').toBeGreaterThan(-1)
-    expect(nav[ia + 1], '存储与同步应紧跟外观与窗口').toBe('storage')
-    expect(nav[ia + 2], 'AI 紧随存储与同步').toBe('ai')
+    const i = nav.indexOf('appearance')
+    expect(i, '找不到 appearance').toBeGreaterThan(-1)
+    expect(nav[i + 1], '桌面端行为应紧跟外观').toBe('desktop')
+    expect(nav[i + 2], '存储应紧跟桌面端行为').toBe('storage')
   })
 })
 
@@ -146,16 +143,15 @@ describe('「搜索与源」分组顺序', () => {
     const src = readSettings()
     const tpl = src.slice(src.indexOf('<template>'))
     const start = tpl.indexOf('data-sec="source"')
-    const end = tpl.indexOf('data-sec="play"')
+    const end = tpl.indexOf('data-sec="live"')
     expect(start, '找不到 source 分区').toBeGreaterThan(-1)
-    expect(end, '找不到 play 分区').toBeGreaterThan(start)
+    expect(end, '找不到 live 分区').toBeGreaterThan(start)
     const body = tpl.slice(start, end)
     const groups = [...body.matchAll(/<span class="font-medium text-ink-2">([^<]+)<\/span>/g)]
       .map((m) => m[1].trim())
     expect(groups).toEqual([
       '换源',
       '源更新',
-      '直播源',
       '站点明细与源健康',
       '运行时与过滤',
       '搜索行为',
