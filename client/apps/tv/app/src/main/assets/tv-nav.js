@@ -1911,7 +1911,7 @@
     }
   }
 
-  window.__meowTvNav = function (action) {
+  window.__meowTvNav = function (action, repeatCount) {
     if (disposed) return false
     /*
      * 遥控/键盘操作 = key 模式。
@@ -2010,6 +2010,9 @@
           code: key,
           bubbles: true,
           cancelable: true,
+          // 壳传进来的 repeatCount（2026-12-04）：播放页靠它区分
+          // "第一下单击" 和 "按住连发"，不再靠时间去猜。
+          repeat: (repeatCount | 0) > 0,
         })
         var target = document.activeElement || document.body
         var notCanceled = target.dispatchEvent(ev)

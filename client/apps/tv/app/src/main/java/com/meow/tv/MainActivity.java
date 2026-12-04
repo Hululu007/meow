@@ -1637,7 +1637,16 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_DPAD_RIGHT: action = "right"; break;
             default: action = "enter"; break;
         }
-        web.evaluateJavascript("window.__meowTvNav&&window.__meowTvNav('" + action + "')", null);
+        /*
+         * 把 repeatCount 一起传下去（2026-12-04）。
+         *
+         * 播放页的"按住方向键 = 连续 seek 预览"需要区分"第一下"和"按住"。
+         * 壳原来只传 action，tv-nav 派发的合成 KeyboardEvent 也没有 repeat，
+         * 前端只能靠"150ms 内又来一次"猜按住 —— Android 的首次 repeat 延迟
+         * 是 500ms，于是长按起手会被当成 1~2 次单击，多跳 10~20 秒。
+         */
+        web.evaluateJavascript("window.__meowTvNav&&window.__meowTvNav('" + action + "',"
+                + event.getRepeatCount() + ")", null);
         return true;
     }
 

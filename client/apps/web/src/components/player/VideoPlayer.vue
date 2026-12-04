@@ -2914,6 +2914,22 @@ let pressVisible = false
 let lastDownPointerType = ''
 let lastDownAt = 0
 /**
+ * 根节点 mousemove 的唤醒入口。
+ *
+ * <p>触屏设备上浏览器会在触摸过程中补发合成 mousemove，而根节点绑的是
+ * `@mousemove="wake"` —— 长按左右区 2x 时它一路把控制栏唤出来，盖住画面
+ * 下半截（2026-12-04 实测，屏幕上打调用栈定位到 HTMLDivElement 的 mousemove）。
+ *
+ * <p>判据用最近一次 pointerdown 的来源：手指/笔在按下后 2 秒内一律忽略
+ * （长按最长也就 1~2 秒）；鼠标或空闲悬停照常唤醒。不能用 `hasFinePointer()`
+ * —— 投影仪 Android 9 没接鼠标也报 fine（见 device-adaptive.md §4.15）。
+ */
+function onRootMouseMove() {
+  const recent = Date.now() - lastDownAt < 2000
+  if (recent && lastDownPointerType && lastDownPointerType !== 'mouse') return
+  wake()
+}
+/**
  * 上面快照的时间戳。
  *
  * 遥控器 tv-nav 的 `el.click()` 和脚本派发的 MouseEvent 都**没有 pointerdown**，
@@ -3779,6 +3795,14 @@ function endLongPress() {
   // ★ 长按结束后浏览器还会补发一次 click，那一下绝不能当成"切控制栏"。
   // 否则长按快进 → 松手 → 控制栏又弹出来（同类问题实测复现过）。
   suppressNextClick()
+  /*
+   * 但 `suppressClick` 是**一次性**布尔：WebView 在长按松手后可能补发不止
+   * 一次 click（pointer 一次 + 合成 mouse 一次），第一次把标志消费掉，
+   * 第二次就当成单击 → 220ms 后 wake() 把控制栏呼出来（2026-12-04 实测：
+   * 长按左区松手后控制栏出现，右区有时没有）。
+   * 用时间窗兜住整串迟到 click。
+   */
+  ignoreClicksUntil = Math.max(ignoreClicksUntil, Date.now() + 700)
   stopKeyScan()
 }
 
@@ -4198,8 +4222,16 @@ function tvArmIdle() {
 function tvEnterSession(dir: 1 | -1) {
   const v = video.value
   if (!v) return
-  // 会话内换方向：不提交旧目标，直接以当前位置重开
-  tvCancelSeek(false)
+  /*
+   * 幂等：已经在同向会话里就只续命，不能重置 baseT/target。
+   * 壳侧从 2026-12-04 起会为每个 repeat 传 repeatCount（合成事件带 repeat），
+   * 这条分支每次长按重复都会被调用 —— 重开会让 target 退回起点，推进失效。
+   */
+  if (tvSeek.active) {
+    if (tvSeek.dir === dir) return
+    // 会话内换方向：不提交旧目标，直接以当前位置重开
+    tvCancelSeek(false)
+  }
   // 会话结束后的第一次单击必须从 10 秒起，不能被上一轮的 5→20 累加带到 +20
   seekChain = 0
   tvSeek.active = true
@@ -6298,6 +6330,14 @@ let prevConsumeBack: (() => boolean) | null = null
 const CTRL_HIDE_MS = 5000
 
 function wake() {
+  /*
+   * 2x 扫描期间（触屏长按左右区 / PC 按住方向键）不唤控制栏。
+   *
+   * 实测（2026-12-04）：触屏长按右区 450ms 后控制栏会弹出来，盖住画面下半截；
+   * 它还会连带重置 5 秒自动隐藏，松手后一直挂着。此时用户正在看加速画面，
+   * 控制栏纯属挡视线 —— 暂停/恢复走 OK 键和暂停浮层，不需要控制栏。
+   */
+  if (keyScan.value !== 0) return
   // 锁定状态下任何"唤醒"都不该把控制栏放出来（点屏、合成 mousemove 都是）
   if (locked.value) return
   const wasHidden = !showCtrl.value
@@ -6635,7 +6675,18 @@ function onKey(e: KeyboardEvent) {
       // TV 壳：固定 10 秒一档 / 按住走"预览 + 松手提交"（见 tvSeekKeydown 的注释）。
       // PC/Web 不经过这里，保持下面原有的 5→20 累加与 e.repeat 倍速。
       if (isTvEnv()) {
-        tvSeekKeydown(-1)
+        /*
+         * 壳从 2026-12-04 起把 event.getRepeatCount() 带进来（合成 keydown
+         * 带 repeat）。有它就不用"150ms 内第二下"去猜按住：第一下单击 +10，
+         * 之后的 repeat 直接进会话。老 APK 没这个字段时 fallback 到
+         * tvSeekKeydown 的时间间隔判定。
+         */
+        if (e.repeat) {
+          tvEnterSession(-1)
+          tvArmIdle()
+        } else {
+          tvSeekKeydown(-1)
+        }
         break
       }
       if (e.repeat) {
@@ -6654,7 +6705,12 @@ function onKey(e: KeyboardEvent) {
     case 'ArrowRight':
       e.preventDefault()
       if (isTvEnv()) {
-        tvSeekKeydown(1)
+        if (e.repeat) {
+          tvEnterSession(1)
+          tvArmIdle()
+        } else {
+          tvSeekKeydown(1)
+        }
         break
       }
       if (e.repeat) {
@@ -8742,7 +8798,7 @@ defineExpose({
     class="meow-player-root group relative h-full w-full select-none overflow-hidden bg-black"
     :class="pseudoFs ? 'fixed inset-0 z-[100] h-full w-full' : ''"
     :style="rotStyle"
-    @mousemove="wake"
+    @mousemove="onRootMouseMove"
     @pointermove.passive="noteCursorActivity"
     @pointerdown.passive="noteCursorActivity"
     @click="onWrapClick"
@@ -8922,7 +8978,7 @@ defineExpose({
         -->
         <div
           v-if="isTvEnv()"
-          class="grid h-16 w-16 place-items-center rounded-full bg-black/35 text-white ring-1 ring-white/15 backdrop-blur-md shadow-2xl sm:h-20 sm:w-20"
+          class="grid h-16 w-16 place-items-center rounded-full bg-black/45 text-white ring-1 ring-white/15 backdrop-blur-md shadow-2xl sm:h-20 sm:w-20"
           aria-hidden="true"
         >
           <svg class="ml-1 h-7 w-7 sm:h-8 sm:w-8" viewBox="0 0 24 24" fill="currentColor">
@@ -8931,7 +8987,7 @@ defineExpose({
         </div>
         <button
           v-else
-          class="pointer-events-auto grid h-16 w-16 place-items-center rounded-full bg-black/35 text-white ring-1 ring-white/15 backdrop-blur-md shadow-2xl transition press-lift hover:bg-black/55 hover:text-accent hover:ring-accent focus-visible:text-accent focus-visible:ring-accent sm:h-20 sm:w-20"
+          class="pointer-events-auto grid h-16 w-16 place-items-center rounded-full bg-black/45 text-white ring-1 ring-white/15 backdrop-blur-md shadow-2xl transition press-lift hover:bg-black/60 hover:text-accent hover:ring-accent focus-visible:text-accent focus-visible:ring-accent sm:h-20 sm:w-20"
           :aria-label="playing ? '暂停' : '播放'"
           @click.stop="onPauseOverlayClick"
           @dblclick.stop="onStageDblClick"
@@ -8941,7 +8997,7 @@ defineExpose({
           </svg>
         </button>
         <div
-          class="pointer-events-auto rounded-full bg-black/35 px-3 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
+          class="pointer-events-auto rounded-full bg-black/45 px-3 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
         >
           {{ fmt(currentTime) }} / {{ fmt(duration) }}
         </div>
@@ -8955,7 +9011,7 @@ defineExpose({
     -->
     <div
       v-if="prefs.showTimeBadge && duration > 0 && !errorMsg"
-      class="pointer-events-none absolute right-3 top-3 z-20 rounded-lg bg-black/35 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
+      class="pointer-events-none absolute right-3 top-3 z-20 rounded-lg bg-black/45 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
     >
       {{ playing ? `${fmt(currentTime)} / ${fmt(duration)}` : clockText }}
     </div>
@@ -9052,7 +9108,7 @@ defineExpose({
       class="pointer-events-none absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2"
     >
       <div
-        class="flex flex-col items-center gap-1 rounded-xl bg-black/75 px-4 py-2.5 shadow-2xl backdrop-blur"
+        class="flex flex-col items-center gap-1 rounded-xl bg-black/45 px-4 py-2.5 shadow-2xl backdrop-blur"
         role="slider"
         :aria-valuenow="Math.round(seekBubble.to)"
         aria-valuemin="0"
@@ -9321,7 +9377,7 @@ defineExpose({
     <!-- 长按快退/快进 或 按住方向键扫描中：右上角提示，避免用户以为卡了 -->
     <div
       v-if="keyScan !== 0"
-      class="pointer-events-none absolute right-4 top-16 z-30 flex items-center gap-1.5 rounded-full bg-black/80 px-3 py-1.5 text-xs text-ink shadow-2xl backdrop-blur"
+      class="pointer-events-none absolute right-4 top-16 z-30 flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1.5 text-xs text-ink shadow-2xl backdrop-blur"
     >
       <svg
         class="h-3.5 w-3.5 text-player"
