@@ -6962,12 +6962,14 @@ onBeforeUnmount(() => {
         内容盒的部分裁掉：原来只有 pr-1，右边放得下、左边 padding 是 0，
         于是「左边那一竖被切掉，另外三边正常」。
         实测：card.left=248 与 scroller.left=248 完全重合，间隙 0px。
+        2026-12-04：竖向同理 —— 分区高亮 outline 向外扩 4px，首/尾分区
+        滚到头时上下被裁；容器加 py-1（4px）让位，环的形态保持原样。
       -->
       <div
         ref="contentRef"
         :data-tv-left="'#set-nav-' + lastNavSec"
         data-tv-col="settings-content"
-        class="flex min-w-0 flex-col gap-3 wide:-ml-1 wide:h-full wide:min-h-0 wide:overflow-y-auto wide:px-1"
+        class="flex min-w-0 flex-col gap-3 py-1 wide:-ml-1 wide:h-full wide:min-h-0 wide:overflow-y-auto wide:px-1"
       >
     <!-- ══════════ 连接 ══════════ -->
     <section data-sec="conn" class="set-card shrink-0">

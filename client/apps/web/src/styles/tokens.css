@@ -1878,15 +1878,14 @@ html[data-shell='ios'] .cat-chips {
    *   outline 不占布局、不影响圆角内的内容，且能和主题色一起走。
    */
   .set-card.is-flashing {
-    /* ★ 用 .5 之后这里曾经写 color-mix(... , transparent)，实测 outline-color
-       解析出来的 alpha 是 0（看不见）。outline 与 box-shadow 对 color-mix
-       的接受度不一致，这里直接给不透明主题色最稳。
-       ★ 2026-12-04：outline + offset(2px) 会向卡片外扩 4px，滚到首/尾分区时
-       被滚动容器边界裁掉（用户截图），只剩"单层"观感。
-       改成双层内缩：卡片边框变 accent（外层）+ outline 内缩 4px（内层），
-       两圈都在元素内，永不裁切。 */
+    /* ★ 主题色直接给不透明值：color-mix 的 alpha 在 outline 上解析不可靠。
+     * ★ 环的形态保持最初的"双层"：边框变 accent（内层）+ 外扩 outline
+     *   （外层）。2026-12-04 曾两次试图把环画进卡片内来避免首/尾被裁，
+     *   但内缩环/内阴影都和边框糊成一条粗带，观感变了 —— 用户要求还原。
+     *   被裁的问题改由滚动容器留白解决（contentRef 容器加 py-1，
+     *   见 SettingsView；和当初左侧 pr-1/pl-1 是同一类修法）。 */
     outline: 2px solid var(--color-accent);
-    outline-offset: -4px;
+    outline-offset: 2px;
     border-color: var(--color-accent);
   }
   .set-head {
