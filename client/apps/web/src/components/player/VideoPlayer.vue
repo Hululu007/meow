@@ -97,6 +97,7 @@ import { isDesktopShell } from '@/api/appUpdate'
 import { beginWindowDrag, toggleMaximizeOnDblClick } from '@/composables/useWindowDrag'
 import { createIdleCursor } from './idleCursor'
 import type { PlayErrorKind, PlayErrorPayload } from './playError'
+import { parseHlsError, type ParsedHlsError } from './playError'
 import { hasNativeHls, looksLikeHls } from './mediaKind'
 import {
   dmPlatformOf,
@@ -315,6 +316,8 @@ const emit = defineEmits<{
   }): void
   /** 元数据就绪（可以安全 seek 了）。续播恢复挂在这里 */
   (e: 'loaded', payload: { duration: number }): void
+  /** 起播确认（T3，2026-12-05）：画面真的出来了，父组件关错误页 */
+  (e: 'started'): void
   /** 慢源自动降档（2026-12-05）：父组件给一行轻提示，不打断播放 */
   (e: 'downshift', payload: { height: number }): void
   /** 分片中途 403/401（token 过期）：父组件应重新取 play 地址并在原位置续播 */
@@ -1883,6 +1886,14 @@ const lastHlsError = ref('')
  * 红字只留给真把播放打断的那一次。
  */
 const lastHlsFatal = ref(false)
+/**
+ * 最近这次 hls 错误的结构化结果（T1，2026-12-05）。
+ *
+ * <p>看门狗（onStartupTimeout/onStallTimeout）晚于 ERROR 回调触发，拿不到
+ * 当时的 data，只能靠这个存下来的 {kind, httpCode, human} 说人话；
+ * `lastHlsError` 字符串保留原文，继续喂诊断面板。
+ */
+const lastHlsParsed = ref<ParsedHlsError | null>(null)
 
 /** 带宽估算的展示格式（入参单位 kbps） */
 function fmtBandwidth(kbps: number): string {
@@ -2833,40 +2844,41 @@ function onStartupTimeout() {
   const v = video.value
   if (!v) return
   if (v.readyState >= 2 || v.currentTime > 0) return
-  const detail = lastHlsError.value
-  if (detail) {
-    failPlay(`无法播放：${detail}\n（该地址可能已失效，或源站拒绝本次请求）`,
-      classifyHlsDetail(detail))
+  /*
+   * T2（2026-12-05）：主文案 = parseHlsError 的映射结果（真实 HTTP 码说话），
+   * 删掉按看门狗位置猜的括号。妈祖案例：manifestLoadError(403) 旧文案
+   * "该地址可能已失效"是猜的，新文案"已被源站拒绝（403）"是它自己说的。
+   */
+  const parsed = lastHlsParsed.value
+  if (parsed) {
+    failPlay(parsed.human, parsed.kind)
     return
   }
   // 没有播放器错误：基本就是慢或断
-  failPlay('起播超时（清单/首帧一直没就绪）\n可能是源站太慢、地址已失效，或需要换线路',
+  failPlay('起播超时：清单/首帧一直没就绪\n可能是源站太慢、地址已失效，或需要换线路',
     'timeout')
 }
 
-/** 假死超时：清单能开、分片一个都没进来（或原生直链拿到 metadata 但不出画面） */
+/** 假死超时：分片一个都没进来（或原生直链拿到 metadata 但不出画面） */
 function onStallTimeout() {  stallTimer = null
   const v = video.value
   if (!v) return
   if (v.currentTime > 0 || v.readyState >= 3) return
-  const detail = lastHlsError.value
-  const tail = detail ? `\n（${detail}）` : ''
+  const parsed = lastHlsParsed.value
 
   // HLS 路径：readyState 恒 0，只能看分片计数
   if (hls.value) {
     if (fragLoadedCount > 0) return
-    failPlay(detail
-      ? `无法播放：${detail}\n（清单能打开但分片全部失败，该线路可能已失效）`
-      : '这条线路清单能打开，但 12 秒内一个分片都没加载成功',
-    detail ? classifyHlsDetail(detail) : 'stall')
+    failPlay(parsed ? parsed.human
+      : '这条线路 12 秒内一个分片都没加载成功，换一条试试',
+    parsed ? parsed.kind : 'stall')
     return
   }
   // 原生路径：拿到 metadata 才算"假死"；连 metadata 都没有的交给起播那条
   if (v.readyState < 1) return
-  failPlay(detail
-    ? `无法播放：${detail}${tail}\n（地址可达但拿不到画面，该线路可能已失效）`
+  failPlay(parsed ? parsed.human
     : '这条线路拿到信息但一直没画面（12 秒无进展），换一条试试',
-  detail ? classifyHlsDetail(detail) : 'stall')
+  parsed ? parsed.kind : 'stall')
 }
 
 /**
@@ -2918,6 +2930,9 @@ function setupSource(url: string) {
   firstFrameMs.value = null
   fragLog.value = []
   lastHlsError.value = ''
+  lastHlsParsed.value = null
+  // started 每条源只发一次（T3：父组件靠它关错误页）
+  startedSent = false
   // 每次换源/重试都从零开始计次
   recoverAttempts = 0
   fragLoadedCount = 0
@@ -3200,6 +3215,7 @@ function setupSource(url: string) {
         (data.response?.code ? ` (${data.response.code})` : '') +
         (data.fatal ? ' [fatal]' : '')
       lastHlsFatal.value = !!data.fatal
+      lastHlsParsed.value = parseHlsError(data)
       /*
        * 猜错方向了：这个地址不是清单（MP4/TS 等单文件），hls.js 解析不了。
        *
@@ -3212,6 +3228,8 @@ function setupSource(url: string) {
         nativeSrcFallbackTried = true
         destroyHls()
         lastHlsError.value = ''
+        // 回退原生后看门狗的文案别再用"清单层"的解析结果（那是 hls 路径的）
+        lastHlsParsed.value = null
         v.src = url
         v.load()
         armWatchdogs()
@@ -3259,7 +3277,7 @@ function setupSource(url: string) {
         // 先记 span 再 failPlay：emit error 会让父组件同步 endTrace，
         // 放后面会写进已收尾的链路（403/404 这条最重要的证据就丢了）
         noteHlsSpan(data)
-        failPlay(`无法播放：${data.details} (${httpCode})\n（源站返回 ${httpCode}，地址可能已失效）`, 'http')
+        failPlay(parseHlsError(data).human, 'http')
         return
       }
       /*
@@ -3300,7 +3318,7 @@ function setupSource(url: string) {
       const code = data.response?.code || 0
       if (code > 0) lastHttpCode = code
       if (code >= 400 && code < 500 && code !== 403) {
-        failPlay(`无法播放：${data.details} (${code})\n（源站返回 ${code}，地址可能已失效）`, 'http')
+        failPlay(parseHlsError(data).human, 'http')
         return
       }
       // 网络/媒体错误先尝试恢复，但要计次：
@@ -3311,7 +3329,7 @@ function setupSource(url: string) {
           h.startLoad()
           return
         }
-        failPlay(`网络错误：${data.details}`, 'network')
+        failPlay(parseHlsError(data).human, 'network')
         return
       }
       /*
@@ -3328,10 +3346,12 @@ function setupSource(url: string) {
           h.recoverMediaError()
           return
         }
-        failPlay(`解码错误：${data.details}`, 'media')
+        const pr = parseHlsError(data)
+        failPlay(pr.kind === 'media' ? pr.human : '浏览器解不了这条流的编码，换一条线路试试', 'media')
         return
       }
-      failPlay(`${data.type} / ${data.details}`, classifyHlsDetail(data.details))
+      const pr = parseHlsError(data)
+      failPlay(pr.human, pr.kind)
     })
     hls.value = h
     })()
@@ -3358,6 +3378,8 @@ let holeNudges = 0
 let staleTried = false
 /** 最近一次 HLS 错误里的 HTTP 状态码（卡住分类用；0 = 无） */
 let lastHttpCode = 0
+/** T3：本条源是否已经发过 started（每条源一次） */
+let startedSent = false
 /** 播放进度看门狗（2 秒一次）：播放中 currentTime 长期不动 → 跳洞/重拉/报停滞 */
 let progressTimer: number | null = null
 let lastProgressAt = 0
@@ -3372,16 +3394,9 @@ let lastProgressTime = 0
  * "找不到 ffmpeg"）。
  */
 function classifyHlsDetail(detail: string): PlayErrorKind {
-  const s = (detail || '').toLowerCase()
-  const m = s.match(/\((\d{3})\)/)
-  if (m) {
-    const code = Number(m[1])
-    if (code >= 400 && code < 500) return 'http'
-    if (code >= 500) return 'network'
-  }
-  if (/bufferstalled|stalled/.test(s)) return 'stall'
-  if (/bufferappend|decode|remux|append/.test(s)) return 'media'
-  return 'network'
+  // 分类逻辑收口在 parseHlsError（playError.ts，纯函数可单测）：
+  // 这里只是旧签名的薄壳，语义逐条等价（换线/转码决策依赖它，不能变）
+  return parseHlsError({ details: detail }).kind
 }
 
 /**
@@ -3458,6 +3473,23 @@ function failPlay(detail: string, kind: PlayErrorKind = 'unknown') {
   clearStartupWatchdog()
   buffering.value = false
   errorMsg.value = `播放失败：${detail}`
+  /*
+   * T7（2026-12-05）：最终失败落诊断事件。
+   *
+   * 以前"为什么播不了"只能翻 trace ndjson；play_fail 让 /api/state/
+   * player-events 里有一条 {线路原因, HTTP 码} 的持久记录（30 秒节流、
+   * 只传 host，完整 URL 与 token 不进日志）。
+   */
+  reportPlayerEvent({
+    kind: 'play_fail',
+    site: props.site,
+    vod: props.vodId,
+    ep: props.title,
+    pos: video.value?.currentTime || 0,
+    host: srcHost(),
+    msg: detail.slice(0, 120),
+    httpCode: lastHttpCode || undefined,
+  })
   emit('error', { kind, msg: errorMsg.value })
 }
 
@@ -8462,6 +8494,17 @@ onMounted(() => {
     onBufferEnd()
     // 真正出画面了，起播看门狗可以收工
     clearStartupWatchdog()
+    /*
+     * T3（2026-12-05）：起播确认事件。
+     *
+     * 父组件的错误页此前只在"换下一条线也失败"时才撤——妈祖案例里
+     * 西瓜失败留下的状态盖住了已经播起来的量子线。现在画面真的出来
+     * 就发一次 started，父组件据此无条件关错误页。
+     */
+    if (!startedSent) {
+      startedSent = true
+      emit('started')
+    }
   })
   v?.addEventListener('canplay', onBufferEnd)
   /*

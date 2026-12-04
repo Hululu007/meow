@@ -274,9 +274,19 @@ const error = ref('')
  */
 const errorSource = ref<'fetch' | 'play'>('fetch')
 const isFetchError = computed(() => errorSource.value === 'fetch')
-/** 拿到了地址但播不出来，且所有线路都试过了 */
+/**
+ * 拿到地址但播不出来，且所有线路都试过了。
+ *
+ * <p>T4 重定义（2026-12-05）：不再"数线路总数"，而是看**本轮线路清单**——
+ * 妈祖案例里量子线起播成功后这句"均失败"还挂着，就是旧定义只看
+ * `lines.length > 1` 造成的。现在：有失败的线路、且没有可换的候选，
+ * 才算"全都失败了"。
+ */
 const allLinesFailed = computed(
-  () => errorSource.value === 'play' && lines.value.length > 1,
+  () =>
+    errorSource.value === 'play' &&
+    lineAttempts.value.length > 0 &&
+    !nextLineCandidate.value,
 )
 
 // ---- 诊断（docs/47 §2.7：主入口就是这张错误页，不是悬浮按钮）----
@@ -926,6 +936,8 @@ async function load() {
   hopError.value = ''
   lastPlayKind.value = ''
   errorSource.value = 'fetch'
+  // 新一轮尝试：线路清单从头记（T4）
+  lineAttempts.value = []
   loadingText.value = '正在获取播放地址…'
   // 换线路/换集都是新的尝试，允许原生再兜一次
   nativeTried = false
@@ -1081,7 +1093,7 @@ async function load() {
           lineHintTimer = window.setTimeout(() => (lineHint.value = ''), 5000)
         }
       } else {
-        addFailedLine(flag.value)
+        addFailedLine(flag.value, 1, p.msg || '该线路需要解析，但没有可用解析器')
         const cand = nextLineCandidate.value
         if (cand) {
           error.value = ''
@@ -1099,7 +1111,7 @@ async function load() {
       // 取不到地址也算"这条线路不可用"，要走自动换线。
       // 之前只设 error 就收工，导致首线路为空的片（实测 Wwys、AppGet 的
       // 第一条线路）直接停在错误页，而它后面几条线路其实能播。
-      addFailedLine(flag.value)
+      addFailedLine(flag.value, 1, r.msg || '未返回播放地址')
       const cand = nextLineCandidate.value
       if (cand) {
         error.value = ''
@@ -1120,7 +1132,7 @@ async function load() {
       loadingText.value = '正在检查线路…'
       const pf = await probeLine(pu, play.value.header)
       if (pf === 'dead') {
-        addFailedLine(flag.value)
+        addFailedLine(flag.value, 1, '预检失败（地址打不开）')
         const cand = nextLineCandidate.value
         if (cand) {
           error.value = ''
@@ -1137,7 +1149,7 @@ async function load() {
     // 会抛（实测 AppGet 的 parse_api= 型 id 会触发 ArrayIndexOutOfBoundsException），
     // 只显示错误不换线的话，后面能播的线路就白白浪费了。
     const msg = e?.message || String(e)
-    addFailedLine(flag.value)
+    addFailedLine(flag.value, 1, `取址失败：${msg}`.slice(0, 60))
     const cand = nextLineCandidate.value
     if (cand) {
       error.value = ''
@@ -1332,8 +1344,9 @@ function loadFailedLines(): string[] {
  * @param weight 失败的记账权重（2026-12-05）：
  *   stall/timeout = 0.5 —— 很可能只是源站慢，不该让这条线被越用越差；
  *   其余（4xx/解析失败/预检死）= 1。
+ * @param human 给错误页"线路清单"用的一句话真实原因（可选）
  */
-function addFailedLine(name: string, weight = 1) {
+function addFailedLine(name: string, weight = 1, human = '') {
   const list = loadFailedLines()
   if (!list.includes(name)) list.push(name)
   try {
@@ -1341,6 +1354,7 @@ function addFailedLine(name: string, weight = 1) {
   } catch {
     /* 存不下就算了，只影响防横跳 */
   }
+  recordLineFail(name, human)
   // 跨会话的线路健康（#16）：下次进同站同线路直接排后 / 用短看门狗
   noteLineFail(site, name, weight)
   if (name === flag.value) refreshLineWatch()
@@ -1351,6 +1365,20 @@ const nextLineCandidate = computed(() => {
   const tried = loadFailedLines()
   return lines.value.find((l) => l.name !== flag.value && !tried.includes(l.name)) || null
 })
+
+/**
+ * 本次播放各线路的尝试结果（T4，2026-12-05）。
+ *
+ * <p>错误页第二层：线路名 + 一句话真实原因（不再按看门狗位置猜）。
+ * 只记失败——某条线播起来了，started 事件会把错误页整个撤掉。
+ */
+const lineAttempts = ref<Array<{ name: string; human: string }>>([])
+
+function recordLineFail(name: string, human: string) {
+  const hit = lineAttempts.value.find((a) => a.name === name)
+  if (hit) hit.human = human || hit.human
+  else lineAttempts.value.push({ name, human })
+}
 
 /** 正在自动换源时的提示文案 */
 const autoRetryHint = ref('')
@@ -2489,6 +2517,21 @@ function onDownshift(p: { height: number }) {
   lineHintTimer = window.setTimeout(() => (lineHint.value = ''), 4000)
 }
 
+/**
+ * T3（2026-12-05）：画面真的出来了 → 错误页无条件撤。
+ *
+ * <p>妈祖案例：西瓜失败留下的错误状态盖住了已经播起来的量子线。
+ * 以前错误页只在"换线也失败"时才撤；现在只要 started（playing）就来一次，
+ * 任何陈旧的失败状态都清掉——正常播放是最高优先级的事实。
+ */
+function onPlayStarted() {
+  error.value = ''
+  playError.value = ''
+  hopError.value = ''
+  autoRetryHint.value = ''
+  transcodeWaiting.value = false
+}
+
 async function onHighDrop(p: {
   dropped: number
   total: number
@@ -2588,6 +2631,7 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
   addFailedLine(
     flag.value,
     kind === 'stall' || kind === 'timeout' ? 0.5 : 1,
+    msg,
   )
 
   // ★ 不再自动切到原生播放器（ExoPlayer）。
@@ -4057,6 +4101,8 @@ function switchLine(name: string, opts: { auto?: boolean } = {}) {
     } catch {
       /* 忽略 */
     }
+    // 线路清单也从头记（T4：错误页只列本轮尝试过的）
+    lineAttempts.value = []
     // 记住这次选择，下次同片直接用它（切集/重进详情页/历史续播都生效）
     if (vodId) setLinePref(site, vodId, name)
   }
@@ -4412,6 +4458,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="mt-5 flex flex-wrap items-center justify-center gap-2">
+          <!-- T6（2026-12-05）：错误页出口统一为「返回」（回首页=另一跳，语义重） -->
           <button
             v-if="lines.length > 1"
             class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-dim"
@@ -4419,12 +4466,12 @@ onBeforeUnmount(() => {
           >
             换个线路
           </button>
-          <RouterLink
-            to="/"
+          <button
             class="inline-block rounded-md bg-white/10 px-4 py-2 text-sm transition hover:bg-white/16"
+            @click="router.back()"
           >
-            回首页
-          </RouterLink>
+            返回
+          </button>
         </div>
       </div>
     </div>
@@ -4445,13 +4492,25 @@ onBeforeUnmount(() => {
         <p v-if="isFetchError" class="mt-2 text-xs text-ink-3">
           提示：这条线路没能取到播放地址（源站可能临时不可用），换个线路或换个源试试
         </p>
-        <p v-else-if="allLinesFailed" class="mt-2 text-xs text-ink-3">
-          已尝试 {{ lines.length }} 条线路均失败，通常是源站整体不可用
+        <!--
+          T4（2026-12-05）：每条线路一行真实状态。
+          旧的"已尝试 N 条线路均失败"是统计口吻 + 按线路总数猜的
+          （量子起播成功它也挂着）；现在是本轮尝试的真实清单。
+        -->
+        <ul v-if="lineAttempts.length" class="mx-auto mt-3 max-w-md space-y-1 text-left text-xs">
+          <li v-for="a in lineAttempts" :key="a.name" class="flex gap-2">
+            <span class="text-warn">❌</span>
+            <span class="shrink-0 text-ink-2">{{ a.name }}</span>
+            <span class="text-ink-3">{{ a.human }}</span>
+          </li>
+        </ul>
+        <p v-if="allLinesFailed" class="mt-2 text-xs text-ink-3">
+          {{ lineAttempts.length }} 条线路都失败了：稍后再试，或换个源
         </p>
-        <!-- 链路结论：一眼看出断在哪一段（点不开也不影响主操作，详情在日志页） -->
-        <p v-if="traceHint" class="mt-2 text-[11px] leading-relaxed text-ink-3">
-          链路：{{ traceHint }}
-        </p>
+        <!--
+          链路结论不再上屏（T5，2026-12-05）：spans/毫秒是开发者遥测，
+          用户无从读起；诊断面板和日志页仍然给得出完整链路。
+        -->
 
         <!--
           诊断结论（docs/47 §2.7）。主入口就是这里，不是悬浮按钮。
@@ -4481,6 +4540,10 @@ onBeforeUnmount(() => {
         </div>
         <div class="mt-5 flex flex-wrap items-center justify-center gap-2">
           <!-- 电视上才有：WebView 解不了这条流时，用 ExoPlayer 再试一次同一地址 -->
+          <!--
+            T4/T6（2026-12-05）：主按钮直接指向可用线路；没有候选才退回
+            「重试全部」。重试语义不变（清失败记录重走一轮）。
+          -->
           <button
             v-if="canUseNative"
             class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-dim"
@@ -4489,17 +4552,17 @@ onBeforeUnmount(() => {
             用原生播放器打开
           </button>
           <button
-            v-if="lines.length > 1"
+            v-if="nextLineCandidate"
             class="rounded-md bg-accent px-4 py-2 text-sm font-medium text-on-accent hover:bg-accent-dim"
             @click="switchToNextLine"
           >
-            换个线路
+            切换到「{{ nextLineCandidate.name }}」
           </button>
           <button
             class="rounded-md bg-white/10 px-4 py-2 text-sm transition hover:bg-white/16"
             @click="retryFromError"
           >
-            重试
+            {{ nextLineCandidate ? '重试' : '重试全部' }}
           </button>
           <button
             class="rounded-md bg-white/8 px-4 py-2 text-sm text-ink-2 transition hover:bg-white/14"
@@ -4547,6 +4610,7 @@ onBeforeUnmount(() => {
       :dm-block-words="dmBlockWords"
       :no-audio-fallback="isLibraryPlay"
       @no-audio="onNoAudio(true)"
+      @started="onPlayStarted"
       @high-drop="onHighDrop"
       @downshift="onDownshift"
       :can-download="canDownloadCurrent"

@@ -34,14 +34,23 @@ describe('缓冲卡死自愈', () => {
   })
 
   it('bufferStalled 归类为 stall（换线），不是 media（转码）', () => {
-    const fn = V.slice(V.indexOf('function classifyHlsDetail'), V.indexOf('function failPlay'))
-    const stallAt = fn.indexOf("return 'stall'")
-    const mediaAt = fn.indexOf("return 'media'")
+    /*
+     * 2026-12-05：分类逻辑收口到 playError.parseHlsError（映射表纯函数、
+     * 可逐行单测），VideoPlayer.classifyHlsDetail 只是薄壳委托。
+     * 语义不变：stall 分支必须排在 media 之前（bufferStalledError 走换线）。
+     */
+    const P = readFileSync(
+      join(REPO, 'client', 'apps', 'web', 'src', 'components', 'player', 'playError.ts'),
+      'utf8',
+    )
+    const stallAt = P.indexOf("kind = 'stall'")
+    const mediaAt = P.indexOf("kind = 'media'")
     expect(stallAt).toBeGreaterThan(-1)
     expect(mediaAt).toBeGreaterThan(-1)
     expect(stallAt).toBeLessThan(mediaAt)
-    // media 分支不能再包含 bufferstalled
-    const mediaLine = fn.slice(fn.lastIndexOf('if (', mediaAt), mediaAt)
-    expect(mediaLine).not.toContain('bufferstalled')
+    // 委托壳必须存在，且不再内联旧的正则分类
+    expect(V).toContain('return parseHlsError({ details: detail }).kind')
+    expect(V.slice(V.indexOf('function classifyHlsDetail'), V.indexOf('function failPlay')))
+      .not.toContain("return 'media'")
   })
 })

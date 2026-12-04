@@ -11,7 +11,12 @@ import { apiBase } from '@/api'
  *   · 不传完整 URL（只传 host），token 不进日志；
  *   · 失败静默：诊断上报绝不影响播放。
  */
-export type PlayerEventKind = 'buffer_hole' | 'buffer_stall' | 'token_stale' | 'buffer_ladder'
+export type PlayerEventKind =
+  | 'buffer_hole'
+  | 'buffer_stall'
+  | 'token_stale'
+  | 'buffer_ladder'
+  | 'play_fail'
 
 export interface PlayerEvent {
   kind: PlayerEventKind
@@ -35,6 +40,8 @@ export interface PlayerEvent {
   action?: string
   /** 事件时刻的前向缓冲（秒） */
   ahead?: number
+  /** 关联的 HTTP 状态码（play_fail / buffer_stall 带 403/404 等真实值） */
+  httpCode?: number
 }
 
 const lastSent = new Map<string, number>()

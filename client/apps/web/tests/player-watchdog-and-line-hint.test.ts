@@ -161,7 +161,12 @@ describe('4xx 快速判死：不能误杀正在播的流', () => {
 
   it('403 不快速判死（Referer / 时效 token 换一轮可能恢复）', () => {
     const i = code.indexOf('h.on(Hls.Events.ERROR')
-    const body = code.slice(i, i + 1200)
+    /*
+     * 2026-12-05 放宽 1200→1400：回调开头新增了结构化错误存储
+     * lastHlsParsed（交接清单 T1，错误页人性化），codeOnly 后仍在
+     * 同一个处理器内，但旧窗口刚好装不下。
+     */
+    const body = code.slice(i, i + 1400)
     expect(body).toMatch(/httpCode !== 403/)
   })
 })
