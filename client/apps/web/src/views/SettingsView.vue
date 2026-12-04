@@ -127,6 +127,7 @@ import {
   APP_TV_ID,
   formatNoteLines,
 } from '@/api/appUpdate'
+import { fetchChangelogHistory, type ChangelogEntry } from '@/api/changelog'
 import {
   busy as updBusy,
   canUpdate as updCanUpdate,
@@ -212,6 +213,7 @@ import GitAccelPanel from '@/components/common/GitAccelPanel.vue'
 // iOS 真机实测；PC/fpk 同受影响）。`tests/runtime-placement.test.ts` 锁住这一条。
 import RuntimeDepsPanel from '@/components/common/RuntimeDepsPanel.vue'
 import SourceConfigDialog from '@/components/common/SourceConfigDialog.vue'
+import AboutDialog from '@/components/common/AboutDialog.vue'
 
 /** 与组件内部页签一致（不在 SFC 里导出类型，避免 script setup 的导出限制） */
 type SourcePanelTab = 'history' | 'depot' | 'backup'
@@ -1765,6 +1767,35 @@ function openGuide() {
 }
 function openChangelog() {
   void openExternal(CHANGELOG_URL, '更新日志地址')
+}
+
+// ---------------------------------------------------------------- 关于：版本历史弹框 + 本版说明
+const aboutOpen = ref(false)
+const aboutNotesOpen = ref(false)
+const aboutNotesBusy = ref(false)
+const aboutNotesErr = ref('')
+const aboutNotes = ref<string[]>([])
+let aboutNotesLoaded = false
+
+/** 当前版本的升级内容：从版本历史里按版本号取；没有就明说，不拿别的版本顶替 */
+async function toggleAboutNotes() {
+  const next = !aboutNotesOpen.value
+  aboutNotesOpen.value = next
+  if (!next || aboutNotesLoaded) return
+  aboutNotesBusy.value = true
+  aboutNotesErr.value = ''
+  try {
+    const list: ChangelogEntry[] = await fetchChangelogHistory()
+    const want = appVersion.value.replace(/^v/i, '')
+    const hit = list.find((x) => x.version === want)
+    aboutNotes.value = hit ? formatNoteLines(hit.lines.join('\n')) : []
+    aboutNotesErr.value = hit ? '' : `版本历史里还没有 v${want} 的说明`
+    aboutNotesLoaded = true
+  } catch (e: any) {
+    aboutNotesErr.value = e?.message || String(e)
+  } finally {
+    aboutNotesBusy.value = false
+  }
 }
 
 /** 复制文本；剪贴板不可用（非 https / 老内核）时返回 false，由调用方兜底显示。 */
@@ -10380,7 +10411,7 @@ onBeforeUnmount(() => {
             </button>
             <button
               class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim"
-              @click="openChangelog"
+              @click="aboutOpen = true"
             >
               版本历史
             </button>
@@ -10391,10 +10422,42 @@ onBeforeUnmount(() => {
               项目主页
             </button>
           </div>
-          <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
-            教程与版本历史在文档站（upchr.github.io/meow），项目主页与源码仓库在
-            github.com/upchr/meow。桌面端用系统浏览器打开。
-          </p>
+          <!--
+            本版升级内容（2026-12-04）：原来的底部说明文字改成可折叠内容，
+            默认收起；数据取版本历史里与当前版本号一致的那条。
+          -->
+          <button
+            type="button"
+            class="mt-2 flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-left text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
+            :aria-expanded="aboutNotesOpen"
+            @click="toggleAboutNotes"
+          >
+            <svg
+              class="h-3 w-3 shrink-0 transition-transform"
+              :class="aboutNotesOpen ? 'rotate-90' : ''"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.5"
+              aria-hidden="true"
+            >
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+            当前版本升级内容（v{{ appVersion }}）
+          </button>
+          <div v-if="aboutNotesOpen" class="mt-1 rounded-md bg-field/60 px-3 py-2">
+            <p v-if="aboutNotesBusy" class="text-[11px] text-ink-3">正在拉取…</p>
+            <p v-else-if="aboutNotesErr" class="text-[11px] text-ink-3">{{ aboutNotesErr }}</p>
+            <ul v-else class="space-y-1">
+              <li
+                v-for="(line, i) in aboutNotes"
+                :key="i"
+                class="text-[11px] leading-relaxed text-ink-2"
+              >
+                {{ line }}
+              </li>
+            </ul>
+          </div>
         </template>
       </section>
 
@@ -10425,6 +10488,14 @@ onBeforeUnmount(() => {
       @probe="probeDepot"
       @restore-backup="restoreLastConfig"
       @discard-backup="discardCfgBackup"
+    />
+
+    <!-- 关于：版本历史弹框（2026-12-04 恢复；头部日志图标打文档站完整历史） -->
+    <AboutDialog
+      :open="aboutOpen"
+      :version="appVersion"
+      @close="aboutOpen = false"
+      @open-changelog="openChangelog"
     />
 
     <!-- ══════════ 站点明细弹层 ══════════
