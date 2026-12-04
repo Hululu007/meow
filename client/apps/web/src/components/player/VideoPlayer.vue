@@ -945,21 +945,31 @@ function seekTo(sec: number) {
  * **不静默夹回**（那是"拖了没反应/回弹"的根源），而是交给父组件从目标点
  * 重转。程序性跳转（续播恢复、seekAt）仍走 seekTo —— 它们必须夹住。
  */
-function userSeek(sec: number) {
+function userSeek(sec: number): boolean {
   if (iosNative) {
     if (Number.isFinite(sec)) iosNativeCmd('seek', Math.max(0, sec))
-    return
+    return Number.isFinite(sec)
   }
   const v = video.value
-  if (!v || !Number.isFinite(sec)) return
+  if (!v || !Number.isFinite(sec)) return false
   const d = v.duration
   const target = Math.max(0, Number.isFinite(d) && d > 0 ? Math.min(sec, d - 0.1) : sec)
   if (seekOutsideProduced(target, props.aheadSeconds || 0, props.aheadStartSeconds || 0)) {
     emit('seek-beyond', target)
-    return
+    return false
   }
   v.currentTime = target
+  /*
+   * ★ 立即同步 UI 用的 ref（2026-12-04「长按右键秒数不动」）。
+   *
+   * `currentTime` 只由 timeupdate 驱动（约 4 次/秒），按键 seek 后到下一次
+   * timeupdate 之前读到的还是旧值；连续 seek 时提示一直显示起点，看起来"冻住"。
+   * 左键分支原来自己写了这一句，右键（走本函数）没有 —— 左右手感因此不一致。
+   * 统一写在这里，所有 seek 调用方都拿到即时反馈。
+   */
+  currentTime.value = target
   syncDm()
+  return true
 }
 
 // ---------------------------------------------------------------- 跳到指定时间
@@ -3654,9 +3664,10 @@ function endHseek(commit: boolean) {
   // 用户横滑 seek 是明确的操作：回前台的自动恢复窗口失效
   clearRestoreWindow()
   // 走 userSeek 而不是 seekTo：转码窗口（#17）只改 start=N 重转，不夹回已转边界
-  userSeek(hseek.target)
-  // 与按键 seek 同款中央提示，松手后给一次"跳到了哪"的确认
-  flashSeekHint(Math.round(delta))
+  if (userSeek(hseek.target)) {
+    // 与 TV 按键同一套提示（from → to + 秒数 + 迷你进度条），不再用"当前/总长"
+    flashSeekPreview(hseek.baseT, currentTime.value)
+  }
 }
 
 /*
@@ -4028,6 +4039,220 @@ function syncDm() {
   if (v) dm.value?.sync(v.currentTime)
 }
 
+/*
+ * ---------------------------------------------------------------- TV 方向键 seek 会话（2026-12-04）
+ *
+ * 用户报「长按右键秒数不动、一直 +20s」。根因在壳：
+ *   MainActivity.dispatchKeyEvent 把每个 repeat 的 ACTION_DOWN 都转成
+ *   __meowTvNav('right')，tv-nav.js 再派发合成 KeyboardEvent 时**没带 repeat**。
+ *   于是 `onKey` 的 `e.repeat` 在 TV 上永远 false —— PC 那条「按住 = 2x」
+ *   从不触发，长按退化成每 30~50ms 一次单击（步长 5→20 封顶），
+ *   实测按住 1.5 秒跳了 5 分钟。
+ *
+ * 为什么 TV 不用「按住 = 2x」而是「预览 + 松手提交」：
+ *   遥控器的主流（Netflix / YouTube TV / Plex / Emby / B站TV）都是连续 seek
+ *   预览、松手才跳。倍速播放是 Kodi/VLC 这类本地文件播放器的习惯 ——
+ *   网络源在 2x 下要持续追分片，慢源必卡，而且不可控（想停哪秒全靠蒙）。
+ *
+ * 与触屏/PC 的分工（不要混）：
+ *   · 触屏长按左右区 = 2x（`startKeyScan`），不动；
+ *   · PC/Web 键盘长按 = 2x（`e.repeat`），不动；
+ *   · 只有 TV 壳的方向键走本会话。
+ *
+ * 壳没有 keyup（方向键 ACTION_UP 被直接吞掉），所以"松手"用
+ * 「一段时间没有新按键」判定。
+ */
+/** 遥控器单击固定步长：主流 TV 都是 10 秒一档，累加会让按几下跳多少不可预测 */
+const TV_SEEK_STEP = 10
+/** 同方向按键间隔小于这个值 = 按住（壳的 repeat 间隔 30~50ms） */
+const TV_HOLD_GAP_MS = 150
+/** 这么久没有新按键 = 松手 */
+const TV_IDLE_MS = 260
+const TV_TICK_MS = 100
+
+/** 按键 seek 的预览气泡（单击时闪 900ms；会话期间常亮）。null = 不显示 */
+const seekPreview = ref<{ from: number; to: number; delta: number } | null>(null)
+let seekPreviewTimer: number | undefined
+
+/** 显示/刷新按键预览。会话期间由 tvPaintSeekPreview 直接写，不走这里。 */
+function flashSeekPreview(from: number, to: number) {
+  seekPreview.value = { from, to, delta: to - from }
+  clearTimeout(seekPreviewTimer)
+  seekPreviewTimer = window.setTimeout(() => {
+    seekPreview.value = null
+  }, 900)
+}
+
+/** 横滑拖动中与按键 seek 共用同一个气泡：拖动优先（两者不会同时发生） */
+const seekBubble = computed(() => hseekHint.value || seekPreview.value)
+/** 目标位置在全片中的百分比，用于气泡里的迷你进度条 */
+const seekBubblePct = computed(() => {
+  const b = seekBubble.value
+  const d = duration.value
+  if (!b || !(d > 0)) return 0
+  return Math.max(0, Math.min(100, (b.to / d) * 100))
+})
+
+const tvSeek = {
+  active: false,
+  dir: 0 as 0 | 1 | -1,
+  /** 会话起点（按下那一刻的位置），预览里的 from */
+  baseT: 0,
+  /** 当前预览目标，松手提交这个值 */
+  target: 0,
+  startedAt: 0,
+  lastKeyAt: 0,
+  tick: undefined as number | undefined,
+  idle: undefined as number | undefined,
+}
+/** 会话是否进行中（响应式，模板用它强制显示底部迷你进度条） */
+const tvSeekLive = ref(false)
+
+/** 长按推进速度：慢起步（微调），越按越快 */
+function tvSeekSpeed(): number {
+  const held = performance.now() - tvSeek.startedAt
+  if (held < 1000) return 12
+  if (held < 3000) return 30
+  return 60
+}
+
+function tvClampSeek(t: number): number {
+  const d = duration.value || video.value?.duration || 0
+  const max = d > 0 ? Math.max(0, d - 0.1) : Number.MAX_SAFE_INTEGER
+  return Math.max(0, Math.min(max, t))
+}
+
+/** 会话期间常亮预览：不走 flash 定时器 */
+function tvPaintSeekPreview() {
+  clearTimeout(seekPreviewTimer)
+  seekPreview.value = { from: tvSeek.baseT, to: tvSeek.target, delta: tvSeek.target - tvSeek.baseT }
+}
+
+function tvStartTick() {
+  if (tvSeek.tick) return
+  let last = performance.now()
+  const step = () => {
+    tvSeek.tick = undefined
+    if (!tvSeek.active) return
+    const now = performance.now()
+    const dt = now - last
+    last = now
+    tvSeek.target = tvClampSeek(tvSeek.target + (tvSeekSpeed() * dt) / 1000 * tvSeek.dir)
+    tvPaintSeekPreview()
+    tvSeek.tick = window.setTimeout(step, TV_TICK_MS)
+  }
+  tvSeek.tick = window.setTimeout(step, TV_TICK_MS)
+}
+
+function tvArmIdle() {
+  clearTimeout(tvSeek.idle)
+  tvSeek.idle = window.setTimeout(() => {
+    tvSeek.idle = undefined
+    tvCommitSeek()
+  }, TV_IDLE_MS)
+}
+
+/** 进入会话。第一下按键已经作为单击提交过了，所以 baseT 取"现在的位置"。 */
+function tvEnterSession(dir: 1 | -1) {
+  const v = video.value
+  if (!v) return
+  // 会话内换方向：不提交旧目标，直接以当前位置重开
+  tvCancelSeek(false)
+  // 会话结束后的第一次单击必须从 10 秒起，不能被上一轮的 5→20 累加带到 +20
+  seekChain = 0
+  tvSeek.active = true
+  tvSeekLive.value = true
+  tvSeek.dir = dir
+  tvSeek.baseT = v.currentTime
+  tvSeek.target = v.currentTime
+  tvSeek.startedAt = performance.now()
+  tvPaintSeekPreview()
+  tvStartTick()
+}
+
+/** 松手提交：只 seek 一次，落点越界交给父组件重转（现有 seek-beyond） */
+function tvCommitSeek() {
+  if (!tvSeek.active) return
+  const target = tvSeek.target
+  const from = tvSeek.baseT
+  tvSeek.active = false
+  tvSeekLive.value = false
+  tvSeek.dir = 0
+  tvSeek.lastKeyAt = 0
+  clearTimeout(tvSeek.tick)
+  tvSeek.tick = undefined
+  clearTimeout(tvSeek.idle)
+  tvSeek.idle = undefined
+  if (Math.abs(target - from) < 0.5) {
+    seekPreview.value = null
+    return
+  }
+  if (userSeek(target)) {
+    // 提交后保留预览：转圈（seeking→seeked）期间用户还看得到"跳到了哪"
+    flashSeekPreview(from, currentTime.value)
+  } else {
+    // 越界重转：不发预览，父组件会给自己的提示
+    seekPreview.value = null
+  }
+}
+
+/** 取消会话（不提交，位置不变）。面板/OK/返回/切集都走这里。 */
+function tvCancelSeek(clearPreview = true) {
+  tvSeek.active = false
+  tvSeekLive.value = false
+  tvSeek.dir = 0
+  // 清掉"上次按键时刻"：取消后立刻再按不该被当成按住（会跳进会话）
+  tvSeek.lastKeyAt = 0
+  clearTimeout(tvSeek.tick)
+  tvSeek.tick = undefined
+  clearTimeout(tvSeek.idle)
+  tvSeek.idle = undefined
+  if (clearPreview) {
+    clearTimeout(seekPreviewTimer)
+    seekPreview.value = null
+  }
+}
+
+/**
+ * TV 方向键入口。
+ *
+ * 返回 true = 已经完全处理（会话接管或单击已提交），调用方不要再走 PC 分支。
+ * 返回 false = 不是 TV 壳，交给原有 PC/Web 逻辑。
+ */
+function tvSeekKeydown(dir: 1 | -1): boolean {
+  if (!isTvEnv()) return false
+  const v = video.value
+  if (!v) return false
+  // 触屏长按的 2x 扫描与按键会话不能叠加（TV APK 装手机时有触摸也有遥控）
+  if (keyScan.value !== 0) stopKeyScan()
+  const now = performance.now()
+
+  if (tvSeek.active) {
+    tvSeek.lastKeyAt = now
+    if (tvSeek.dir !== dir) {
+      // 会话中反向：以当前位置重开（旧目标不提交）
+      tvEnterSession(dir)
+    }
+    tvArmIdle()
+    return true
+  }
+
+  const rapid = now - tvSeek.lastKeyAt < TV_HOLD_GAP_MS
+  tvSeek.lastKeyAt = now
+  if (rapid) {
+    // 第二下在 150ms 内 → 按住。第一下已经 +10s，会话从当前位置开始
+    tvEnterSession(dir)
+    tvArmIdle()
+    return true
+  }
+
+  // 单击：固定 10 秒，立即提交（遥控器微调不能有延迟）
+  const from = v.currentTime
+  const to = tvClampSeek(from + TV_SEEK_STEP * dir)
+  if (userSeek(to)) flashSeekPreview(from, currentTime.value)
+  return true
+}
+
 /** 进度落盘节流：普通帧 5 秒一次；final 立刻发 */
 let lastSent = -1
 let lastSentFinal = 0
@@ -4315,8 +4540,9 @@ const dmHeatTipCount = computed(() => {
 const dmHeatPath = computed(() =>
   dmHeat.value?.length ? danmakuHeatPath(dmHeat.value, dmHeatRef.value) : '',
 )
-/** 面积填充色与内嵌渐变同源（HEAT_RGB） */
-const dmHeatFill = computed(() => `rgba(${HEAT_RGB},0.9)`)
+/** 面积填充色与内嵌渐变同源（HEAT_RGB）。透明度压到 0.42：0.9 时整条像一块
+ *  实色贴片，压住画面下沿（2026-12-04 用户反馈"影响观看"）。 */
+const dmHeatFill = computed(() => `rgba(${HEAT_RGB},0.42)`)
 const tipTime = computed(() => dragTime.value ?? hoverTime.value)
 const tipLeft = computed(() => {
   if (tipTime.value == null || !shownDur.value) return 0
@@ -5760,6 +5986,8 @@ function toggleHelp(ev?: Event) {
 }
 
 function openPanel(target: Panel | null) {
+  // 面板一开，方向键归面板；正在预览的 seek 会话直接取消（位置从未提交过）
+  if (target) tvCancelSeek()
   showEpPanel.value = target === 'ep'
   showLinePanel.value = target === 'line'
   showDmPanel.value = target === 'dm'
@@ -6331,6 +6559,7 @@ function onKey(e: KeyboardEvent) {
      */
     if (e.key === 'Enter' && isTvEnv() && !panelOpen && !showCtrl.value) {
       e.preventDefault()
+      tvCancelSeek()
       toggle()
       return
     }
@@ -6361,6 +6590,12 @@ function onKey(e: KeyboardEvent) {
       break
     case 'ArrowLeft':
       e.preventDefault()
+      // TV 壳：固定 10 秒一档 / 按住走"预览 + 松手提交"（见 tvSeekKeydown 的注释）。
+      // PC/Web 不经过这里，保持下面原有的 5→20 累加与 e.repeat 倍速。
+      if (isTvEnv()) {
+        tvSeekKeydown(-1)
+        break
+      }
       if (e.repeat) {
         // 按住不放：进入 2x 持续扫动，而不是每次都跳
         startKeyScan(-1)
@@ -6376,6 +6611,10 @@ function onKey(e: KeyboardEvent) {
       break
     case 'ArrowRight':
       e.preventDefault()
+      if (isTvEnv()) {
+        tvSeekKeydown(1)
+        break
+      }
       if (e.repeat) {
         startKeyScan(1)
         break
@@ -6418,6 +6657,8 @@ function onKey(e: KeyboardEvent) {
       // （见 onKey 开头的分流）。5s 无操作自动隐藏后恢复进度/音量语义。
       e.preventDefault()
       if (isTvEnv()) {
+        // 唤控制栏 = 要操作按钮，正在预览的 seek 会话放弃（位置没提交过）
+        tvCancelSeek()
         wake()
         // 等 Vue 把控制栏渲染出来再找按钮（同一帧里 layout 还没算）
         nextTick(() => {
@@ -6439,6 +6680,8 @@ function onKey(e: KeyboardEvent) {
       //   PC/Web 不拦（Enter 留给按钮激活）。
       if (isTvEnv()) {
         e.preventDefault()
+        // 会话中按 OK = 放弃这次 seek（位置没提交过，清掉预览即可）
+        tvCancelSeek()
         toggle()
       }
       break
@@ -7450,6 +7693,15 @@ onMounted(() => {
   prevConsumeBack = (window as any).__meowTvConsumeBack as (() => boolean) | null
   ownConsumeBack = () => {
     /*
+     * seek 会话中按返回：只取消预览，不退出播放页。
+     * 主流 TV 都是这个语义（Netflix/YouTube：返回键退出的是"扫描"而不是整集）。
+     * 位置从未提交过，清掉状态即可。
+     */
+    if (tvSeek.active) {
+      tvCancelSeek()
+      return true
+    }
+    /*
      * 错误页：返回键一次就离开本集（与页面上那个「返回」按钮一致）。
      * 原来这里要先收控制栏、再走"再按一次退出"，错误页上用户根本没在播，
      * 那两段确认纯属多余（2026-11-04 审计）。
@@ -7764,6 +8016,8 @@ onBeforeUnmount(() => {
   cursorIdle.stop()
   clearTimeout(hideTimer)
   clearTimeout(seekHintTimer)
+  clearTimeout(seekPreviewTimer)
+  tvCancelSeek()
   clearTimeout(backHintTimer)
   clearTimeout(clickTimer)
   clearTimeout(longPressTimer)
@@ -8620,6 +8874,7 @@ defineExpose({
         <button
           class="pointer-events-auto grid h-16 w-16 place-items-center rounded-full bg-accent text-on-accent shadow-2xl transition press-lift hover:bg-accent-dim sm:h-20 sm:w-20"
           :aria-label="playing ? '暂停' : '播放'"
+          data-tv-skip
           @click.stop="onPauseOverlayClick"
           @dblclick.stop="onStageDblClick"
         >
@@ -8694,10 +8949,13 @@ defineExpose({
       否则会和底栏自带的进度条重复。
     -->
     <div
-      v-if="prefs.showMiniProgress && !locked && duration > 0 && !showCtrl && !errorMsg"
+      v-if="(prefs.showMiniProgress || tvSeekLive) && !locked && duration > 0 && !showCtrl && !errorMsg"
       class="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[3px] bg-white/15"
     >
-      <div class="h-full bg-player transition-[width] duration-300" :style="{ width: shownPct + '%' }" />
+      <div
+        class="h-full bg-player transition-[width] duration-300"
+        :style="{ width: (seekBubble ? seekBubblePct : shownPct) + '%' }"
+      />
     </div>
 
     <!--
@@ -8731,24 +8989,33 @@ defineExpose({
     -->
     <!-- 横滑 seek 预览：按住画面左右拖时显示目标位置与增量，松手才真正跳 -->
     <div
-      v-if="hseekHint"
+      v-if="seekBubble"
       class="pointer-events-none absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2"
     >
       <div
         class="flex flex-col items-center gap-1 rounded-xl bg-black/75 px-4 py-2.5 shadow-2xl backdrop-blur"
         role="slider"
-        :aria-valuenow="Math.round(hseekHint.to)"
+        :aria-valuenow="Math.round(seekBubble.to)"
         aria-valuemin="0"
+        :aria-valuemax="duration > 0 ? Math.round(duration) : undefined"
       >
         <span class="font-mono text-[length:var(--fs-lg)] tabular-nums text-ink">
-          {{ fmt(hseekHint.from) }} → {{ fmt(hseekHint.to) }}
+          {{ fmt(seekBubble.from) }} → {{ fmt(seekBubble.to) }}
         </span>
         <span
           class="font-mono text-xs tabular-nums"
-          :class="hseekHint.delta > 0 ? 'text-player' : 'text-amber-300'"
+          :class="seekBubble.delta > 0 ? 'text-player' : 'text-amber-300'"
         >
-          {{ hseekHint.delta > 0 ? '快进' : '快退' }} {{ Math.abs(Math.round(hseekHint.delta)) }} 秒
+          {{ seekBubble.delta > 0 ? '快进' : '快退' }} {{ Math.abs(Math.round(seekBubble.delta)) }} 秒
         </span>
+        <!-- 目标位置在全片中的百分比：TV 上光看秒数不知道"跳到哪一段" -->
+        <div class="mt-0.5 h-1 w-40 overflow-hidden rounded-full bg-white/20">
+          <div
+            class="h-full rounded-full transition-[width] duration-100"
+            :class="seekBubble.delta > 0 ? 'bg-player' : 'bg-amber-300'"
+            :style="{ width: seekBubblePct + '%' }"
+          />
+        </div>
       </div>
     </div>
     <div
@@ -9121,7 +9388,7 @@ defineExpose({
             preserveAspectRatio="none"
             aria-hidden="true"
           >
-            <rect width="100" height="100" fill="rgba(0,0,0,0.25)" />
+            <rect width="100" height="100" fill="rgba(0,0,0,0.10)" />
             <path :d="dmHeatPath" :fill="dmHeatFill" />
           </svg>
         </div>
