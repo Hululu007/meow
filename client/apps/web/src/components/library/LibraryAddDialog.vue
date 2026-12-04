@@ -781,6 +781,16 @@ onBeforeUnmount(() => {
           </span>
         </label>
 
+        <label class="block">
+          <span class="text-xs text-ink-3">根路径</span>
+          <input
+            v-model="form.root"
+            data-tv-input-owner
+            placeholder="/视频（留空 = 地址根）"
+            class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 font-mono text-sm outline-none focus:border-accent/60"
+          />
+        </label>
+
         <!-- 本地目录：PC 用系统文件夹选择器、TV 用内置目录浏览器 —— 这两端后端与
              用户同机，选出来的真实路径后端能直接读。Web/Docker 的后端在容器里，
              本地路径是**容器内路径**，只能手填，所以不给按钮。 -->
@@ -841,16 +851,6 @@ onBeforeUnmount(() => {
             data-tv-input-owner
             placeholder="WORKGROUP"
             class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
-          />
-        </label>
-
-        <label class="block">
-          <span class="text-xs text-ink-3">根路径</span>
-          <input
-            v-model="form.root"
-            data-tv-input-owner
-            placeholder="/视频（留空 = 地址根）"
-            class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 font-mono text-sm outline-none focus:border-accent/60"
           />
         </label>
 

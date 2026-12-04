@@ -45,15 +45,18 @@ describe('片库添加弹框', () => {
     expect(dlg).toContain('bg-elevated')
   })
 
-  it('表单顺序：地址 → 账号 → 根路径 → 浏览（浏览依赖账号）', () => {
+  it('表单顺序：地址 → 根路径 → 账号 → 浏览（本地目录同样根路径在前）', () => {
     const iAddr = dlg.indexOf('>地址<')
-    const iUser = dlg.indexOf('>用户名<')
     const iRoot = dlg.indexOf('>根路径<')
+    const iLocal = dlg.indexOf('@click="openPicker"')
+    const iUser = dlg.indexOf('>用户名<')
     const iNet = dlg.indexOf('@click="openNetPicker"')
     expect(iAddr).toBeGreaterThan(-1)
-    expect(iUser).toBeGreaterThan(iAddr)
-    expect(iRoot).toBeGreaterThan(iUser)
-    expect(iNet).toBeGreaterThan(iRoot)
+    expect(iRoot).toBeGreaterThan(iAddr)
+    // local 分支：根路径在「浏览目录」之前（之前漏改的就是这里）
+    expect(iLocal).toBeGreaterThan(iRoot)
+    expect(iUser).toBeGreaterThan(iRoot)
+    expect(iNet).toBeGreaterThan(iUser)
   })
 
   it('地址支持简写：失焦/测试/保存前自动补协议', () => {
