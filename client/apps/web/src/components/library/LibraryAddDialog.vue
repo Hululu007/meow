@@ -699,7 +699,7 @@ onBeforeUnmount(() => {
         data-tv-scope
         role="dialog"
         aria-modal="true"
-        class="max-h-dialog-lg dialog-enter flex w-full max-w-[34rem] flex-col overflow-hidden rounded-panel border border-line-hover bg-elevated shadow-2xl"
+        class="lib-dialog max-h-dialog-lg dialog-enter flex w-full max-w-[34rem] flex-col overflow-hidden rounded-panel border border-line-hover shadow-2xl"
         @click="tvInputDelegate"
       >
       <div class="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
@@ -1019,3 +1019,28 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+/*
+ * 片库添加弹框的底：比实底略透一点（0.94），但仍明显比全局玻璃底
+ * （0.82）更实。用伪元素做底而不是直接给容器 rgba：主题切换时
+ * var(--color-elevated) 会实时重算，不会像 color-mix 那样留上一次的旧值
+ * （tokens.css 里记过这个坑）。老内核没有 backdrop-filter，只丢模糊感，
+ * 0.94 本身就够遮住背后的海报。
+ */
+.lib-dialog {
+  position: relative;
+  isolation: isolate;
+}
+.lib-dialog::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--color-elevated);
+  opacity: 0.94;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+</style>
