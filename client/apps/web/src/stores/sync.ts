@@ -79,6 +79,19 @@ interface DavResult {
   msg?: string
 }
 
+/**
+ * 拼远端 URL。
+ *
+ * 目录留空时**不能**拼出 `base//history.json`：多数服务器会归一化，但 IIS/FastDFS
+ * 这类实现直接 404，表现为「测试连接成功、上传却目录不存在」（手工把目录清空才会撞上）。
+ */
+function davUrl(base: string, dir: string, path: string): string {
+  const b = base.replace(/\/+$/, '')
+  const d = dir.replace(/^\/+|\/+$/g, '')
+  const p = path.startsWith('/') ? path : `/${path}`
+  return d ? `${b}/${d}${p}` : `${b}${p}`
+}
+
 async function davCall(
   apiBase: string,
   cfg: WebdavConfig,
@@ -87,9 +100,7 @@ async function davCall(
   body?: string,
   depth?: string,
 ): Promise<DavResult> {
-  const base = cfg.url.replace(/\/$/, '')
-  const dir = cfg.dir.replace(/^\/|\/$/g, '')
-  const url = `${base}/${dir}${path}`
+  const url = davUrl(cfg.url, cfg.dir, path)
   const res = await fetch(`${apiBase}/api/webdav`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

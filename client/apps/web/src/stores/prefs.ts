@@ -815,9 +815,10 @@ export async function webdavPing(
   cfg: WebdavConfig,
 ): Promise<{ ok: boolean; status: number; msg: string }> {
   try {
-    const base = cfg.url.replace(/\/$/, '')
-    const dir = cfg.dir.replace(/^\/|\/$/g, '')
-    const url = `${base}/${dir}`
+    // 目录留空时不能拼出 base//（部分服务器不归一化，直接 404）
+    const base = cfg.url.replace(/\/+$/, '')
+    const dir = cfg.dir.replace(/^\/+|\/+$/g, '')
+    const url = dir ? `${base}/${dir}` : base
     const res = await fetch(`${apiBase}/api/webdav`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

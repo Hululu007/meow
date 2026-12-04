@@ -40,15 +40,15 @@ describe('源导入：切换为主、并入为辅', () => {
     expect(fnBody('async function pickImportHistory')).toContain("importMode.value = 'replace'")
   })
 
-  it('并入 + 两边 jar 不同：一次点击自动改用配置的 jar，而不是禁用按钮', () => {
-    expect(view).toContain('function chooseMerge()')
-    expect(view).toContain('if (mergeBlocked.value) cfgReplaceSpider.value = true')
-    expect(view).toContain('并入（会换 jar）')
+  it('并入 + 两边 jar 不同：禁用并入，并给出「切换」/「勾换 jar」两条出路', () => {
+    expect(view).toContain(':disabled="mergeBlocked"')
+    expect(view).toContain('并入（需换 jar）')
     expect(view).toContain('并入（追加）')
     expect(view).toContain('切换（替换）')
-    // 旧的"禁用 + 让你去勾下面"交互必须消失
-    expect(view).not.toContain(':disabled="mergeBlocked"')
-    expect(view).not.toContain('已禁用「并入」')
+    expect(view).toContain('确实要并入')
+    // "点并入偷偷换成配置的 jar" 那版交互已撤（用户看不出自己按的是另一件事）
+    expect(view).not.toContain('function chooseMerge()')
+    expect(view).not.toContain('并入（会换 jar）')
   })
 
   /*

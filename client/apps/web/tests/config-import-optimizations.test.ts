@@ -43,13 +43,14 @@ describe('源导入优化 1~8', () => {
     expect(view).toContain('cfgPreview.importedSpider')
   })
 
-  it('3 顶层 jar 不同时，点「并入」自动改用配置的 jar（不再禁用）', () => {
+  it('3 顶层 jar 不同时禁用「并入」，并在下方给两条出路', () => {
     expect(view).toContain('const mergeBlocked = computed(')
-    expect(view).toContain('if (mergeBlocked.value) cfgReplaceSpider.value = true')
-    expect(view).toContain('并入（会换 jar）')
-    // 禁用 + "请先勾选下方开关"那套自相矛盾的交互必须消失（2026-12-04）
-    expect(view).not.toContain(':disabled="mergeBlocked"')
-    expect(view).not.toContain('已禁用「并入」')
+    expect(view).toContain(':disabled="mergeBlocked"')
+    expect(view).toContain('并入（需换 jar）')
+    // 不能只禁用不给路：提示必须同时指出「切换」与「高级选项里的 jar」
+    expect(view).toContain('这份配置的 jar 与本地不同：并入会保留本地 jar')
+    expect(view).toContain('「高级选项」勾上「用这份配置的 jar」')    // 提交路径也要挡（键盘/脚本可以绕过 disabled 的按钮）
+    expect(view).toContain("if (importMode.value === 'merge' && mergeBlocked.value)")
   })
 
   it('4 历史能标出「使用中」', () => {
@@ -98,5 +99,19 @@ describe('源导入优化 1~8', () => {
     const block = view.slice(start, end)
     expect(block, 'jar 复选框不在高级选项里').toContain('v-model="cfgReplaceSpider"')
     expect(block, '附加表复选框不在高级选项里').toContain('v-model="cfgReplaceTables"')
+  })
+  /*
+   * 2026-12-04 用户口径：「jar、清单勾选是否设置为默认勾选」。
+   * 切换是整份替换，站点和 jar 必须成套 —— 两边 jar 不同时默认跟配置，
+   * 用户可在高级选项取消；同一份配置重复导入（jar 相同）时不动它。
+   */
+  it('10 切换且两边 jar 不同：预览后默认勾上「用这份配置的 jar」', () => {
+    expect(view).toContain(
+      "importMode.value === 'replace' && pv.importedSpider && pv.localSpider && !pv.spiderSame",
+    )
+    expect(view).toContain('cfgReplaceSpider.value = true')
+    // 折叠摘要要如实反映附加表状态，不能写死"保留本地"
+    expect(view).not.toContain('解析/规则等表：保留本地')
+    expect(view).toContain("cfgReplaceTables ? '跟着换' : '保留本地'")
   })
 })

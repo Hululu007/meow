@@ -3,7 +3,7 @@
  *
  * 用户口径：
  *  · 版本历史按钮跳文档站 changelog.html；
- *  · 新增教程指南跳 /guide；
+ *  · 教程指南跳站点首页（2026-12-04 用户改成 https://upchr.github.io/meow/）；
  *  · 项目主页保持；
  *  · 桌面端必须能真正唤起浏览器（Tauri WebView2 不支持 window.open(_blank)）。
  */
@@ -22,7 +22,7 @@ const sec = (() => {
 describe('关于分区：外链入口', () => {
   it('三个链接的常量指向文档站/仓库', () => {
     expect(view).toContain("'https://github.com/upchr/meow'")
-    expect(view).toContain("'https://upchr.github.io/meow/guide'")
+    expect(view).toContain("'https://upchr.github.io/meow/'")
     expect(view).toContain("'https://upchr.github.io/meow/reference/changelog.html'")
   })
 

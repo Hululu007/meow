@@ -183,6 +183,7 @@ import {
 import {
   createSnapshot,
   deleteSnapshot,
+  fetchLibraryBackup,
   getSyncStatus,
   listSnapshots,
   getLastPullError,
@@ -191,10 +192,12 @@ import {
   pullHistory,
   pullSearchHistory,
   pushHistory,
+  pushLibraryConfig,
   pushSearchHistory,
   restoreSnapshot,
   upload,
   withSyncStatus,
+  type LibraryBackupEntry,
   type Snapshot,
   type SyncStatus,
 } from '@/stores/sync'
@@ -1271,10 +1274,67 @@ async function toggleSync() {
   }
 }
 
+/**
+ * WebDAV 请求**由谁发出**。
+ *
+ * 本页只保存连接信息，真正的 PROPFIND/PUT 是当前后端（PC 插件 jar / TV 本机
+ * 网关 / Docker / 远程后端）用它自己的网络去连 WebDAV。所以同一个 WebDAV 地址
+ * 在不同后端下可用性可能不同（比如手机能连、NAS 同网段的服务器却连不上）。
+ * 用户问过「这个 WebDAV 对谁生效」，把出站方直接写在界面上，别让人猜。
+ */
+const davEgress = computed(() => {
+  const b = apiBase()
+  if (!b) return '本页同源的后端'
+  try {
+    return new URL(b).host || b
+  } catch {
+    return b
+  }
+})
+
+// ---------------------------------------------------------------- 片库配置备份
+//
+// 片库地址/账号/子目录属于**后端**的配置（/api/library），换机最烦；
+// 这里提供手动上传与读回核对。默认不进自动同步：片库连哪台 NAS 是本地决定，
+// 跟着自动同步走会让「在公司打开」把家里的配置冲掉（见 WebdavConfig.syncLibrary）。
+
+const davLibBusy = ref(false)
+const davLibMsg = ref<{ ok: boolean; text: string } | null>(null)
+const libBackup = ref<LibraryBackupEntry[]>([])
+
+async function pushLibraryBackupNow() {
+  davLibBusy.value = true
+  davLibMsg.value = null
+  try {
+    const r = await pushLibraryConfig(apiBase())
+    davLibMsg.value = { ok: true, text: `已上传 ${r.count} 个片库（不含密码）` }
+  } catch (e: any) {
+    davLibMsg.value = { ok: false, text: e?.message || String(e) }
+  } finally {
+    davLibBusy.value = false
+  }
+}
+
+/** 读回远端片库配置：只核对，不覆盖本机（密码本来就没备份） */
+async function viewLibraryBackup() {
+  davLibBusy.value = true
+  davLibMsg.value = null
+  try {
+    const list = await fetchLibraryBackup(apiBase())
+    libBackup.value = list
+    davLibMsg.value = list.length
+      ? { ok: true, text: `远端有 ${list.length} 个片库，核对后到片库页手填密码` }
+      : { ok: false, text: '远端没有片库配置（还没上传过）' }
+  } catch (e: any) {
+    davLibMsg.value = { ok: false, text: e?.message || String(e) }
+  } finally {
+    davLibBusy.value = false
+  }
+}
+
 // ---------------------------------------------------------------- 历史（简单并集）
 
-async function pushHistoryNow() {
-  davBusy.value = true
+async function pushHistoryNow() {  davBusy.value = true
   davMsg.value = null
   try {
     const r = await withSyncStatus(
@@ -1361,13 +1421,20 @@ const snapshots = ref<Snapshot[]>([])
 const snapBusy = ref(false)
 const snapMsg = ref<{ ok: boolean; text: string } | null>(null)
 
-async function refreshSnapshots() {
+/**
+ * 刷新快照列表。
+ *
+ * `clearMsg=false` 用于"刚备份完顺手刷新"：那里刚写了「已创建备份 xxx」，
+ * 刷新时把消息清成 null 会让用户看不到任何成功反馈（列表在下方时才露馅）。
+ */
+async function refreshSnapshots(clearMsg = true) {
   if (!dav.value.url) return
   snapBusy.value = true
   try {
     snapshots.value = await listSnapshots(apiBase())
-    if (!snapshots.value.length) snapMsg.value = { ok: true, text: '还没有备份' }
-    else snapMsg.value = null
+    if (clearMsg) {
+      snapMsg.value = snapshots.value.length ? null : { ok: true, text: '还没有备份' }
+    }
   } catch (e: any) {
     snapMsg.value = { ok: false, text: e?.message || String(e) }
   } finally {
@@ -1385,7 +1452,7 @@ async function backupNow() {
       (x) => `已创建备份 ${x.name}`,
     )
     snapMsg.value = { ok: true, text: `已创建备份 ${r.name}` }
-    await refreshSnapshots()
+    await refreshSnapshots(false)
   } catch (e: any) {
     snapMsg.value = { ok: false, text: e?.message || String(e) }
   } finally {
@@ -1646,7 +1713,7 @@ const maintTiles = computed<TileAction[]>(() => [
 ])
 
 const PROJECT_URL = 'https://github.com/upchr/meow'
-const GUIDE_URL = 'https://upchr.github.io/meow/guide'
+const GUIDE_URL = 'https://upchr.github.io/meow/'
 const CHANGELOG_URL = 'https://upchr.github.io/meow/reference/changelog.html'
 
 /**
@@ -2848,14 +2915,11 @@ const mergeBlocked = computed(() => {
   return !!p.importedSpider && !!p.localSpider && !p.spiderSame && !cfgReplaceSpider.value
 })
 /*
- * 不再把「并入」禁用掉（2026-12-04 用户口径：按钮灰着 + 提示让你去勾下面
- * 那个"平时不要勾"的开关，逻辑自相矛盾）。改成：点「并入」时若两边 jar 不同，
- * 自动改用这份配置的 jar，并把后果写在按钮文案上——一次点击表达完整意图。
+ * 并入被 jar 冲突挡住时直接禁用，并在按钮下方给两条出路（换「切换」或去高级
+ * 选项勾换 jar）。2026-12-04 第二轮：上一版是"点并入就偷偷换成配置的 jar"，
+ * 用户看不出自己按的其实是另一件事；现在把决策留在用户手里，但把两条路写明。
+ * 切子仓走的是 replace 且 jar 默认勾，正常路径不会撞到这里。
  */
-function chooseMerge() {
-  if (mergeBlocked.value) cfgReplaceSpider.value = true
-  importMode.value = 'merge'
-}
 
 const EMPTY_IMPORT_DIFF: ConfigImportDiff = {
   toAdd: [],
@@ -3417,6 +3481,15 @@ async function doPreviewImport(urlOverride?: string) {
       readMode: importMode.value,
       readConflict: importConflict.value,
     }
+    /*
+     * 整份替换时站点与 jar 必须成套：新配置的站点多数靠它自己的 jar 实现，
+     * 保留旧 jar 的结果是「导入成功但站点全空 / 加载失败」（用户报障的典型形态）。
+     * 两边 jar 不同就默认跟着配置走，用户仍可在高级选项取消；相同则不动，不打扰。
+     */
+    const pv = cfgPreview.value
+    if (pv && importMode.value === 'replace' && pv.importedSpider && pv.localSpider && !pv.spiderSame) {
+      cfgReplaceSpider.value = true
+    }
     // 消息只说"读到了什么"，不再提某种策略——策略改成读完再选（见 cfgDiff）
     cfgMsg.value = `读到了 ${r.sites || 0} 个可用站点，选好并法再确认`
   } catch (e: any) {
@@ -3489,6 +3562,13 @@ async function doImportConfig() {
   if (cfgPlanStale.value) {
     cfgMsgOk.value = false
     cfgMsg.value = '切换策略后数字没重算，请重新点「读取」'
+    return
+  }
+  // 并入要保留本地 jar，但这份配置的站点依赖它自己的 jar → 导了也播不了
+  if (importMode.value === 'merge' && mergeBlocked.value) {
+    cfgMsgOk.value = false
+    cfgMsg.value =
+      '这份配置的 jar 与本地不同，并入会有站点加载失败：请改选「切换（替换）」，或在「高级选项」勾上「用这份配置的 jar」'
     return
   }
   cfgBusy.value = true
@@ -5793,7 +5873,9 @@ function onSynced() {
   // 同步完成会写 lastSyncAt，但 dav 是组件挂载时的快照——不重读就会一直
   // 显示"上次"的旧时间（实测：刚上传完仍显示几小时前）。
   dav.value = getWebdav()
-  if (dav.value.url) void refreshSnapshots()
+  // 后台刷新不动提示文案：它是「立即备份」刚写的成功消息，清掉会让用户
+  // 点了按钮却看不到任何反馈（实测：列表在屏幕外时完全无感）。
+  if (dav.value.url) void refreshSnapshots(false)
 }
 
 function onWordsChanged() {
@@ -7985,12 +8067,13 @@ onBeforeUnmount(() => {
                 切换（替换）
               </button>
               <button
-                class="px-3 py-1 transition"
+                class="px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-40"
                 :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
-                :title="mergeBlocked ? '两边 jar 不同：点这里会改用这份配置的 jar（保留现有站点，但依赖旧 jar 的站会失效）。只想换 jar 请用「切换」' : '保留现有站点，只把新站点加进来'"
-                @click="chooseMerge"
+                :disabled="mergeBlocked"
+                :title="mergeBlocked ? '这份配置的 jar 与本地不同：并入会保留本地 jar，新配置的站点会加载失败。要用它请选「切换」' : '保留现有站点，只把新站点加进来'"
+                @click="importMode = 'merge'"
               >
-                {{ mergeBlocked ? '并入（会换 jar）' : '并入（追加）' }}
+                {{ mergeBlocked ? '并入（需换 jar）' : '并入（追加）' }}
               </button>
             </div>
             <span class="text-[11px] text-ink-3">
@@ -8001,9 +8084,17 @@ onBeforeUnmount(() => {
               }}
             </span>
           </div>
-          <!-- 并入 + 两边 jar 不同：只说一次后果，不再让用户去勾下面的开关 -->
+          <!-- 并入被 jar 冲突挡住：给出两条明确出路，不让人自己猜该动哪个开关 -->
           <p
-            v-if="importMode === 'merge' && cfgReplaceSpider"
+            v-if="mergeBlocked"
+            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
+          >
+            这份配置的 jar 与本地不同：并入会保留本地 jar，新配置里的站点会加载失败。
+            要用它请选「切换（替换）」；确实要并入，先在「高级选项」勾上「用这份配置的 jar」。
+          </p>
+          <!-- 并入 + 用户已在高级选项勾了换 jar：只说一次后果 -->
+          <p
+            v-else-if="importMode === 'merge' && cfgReplaceSpider"
             class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
           >
             两边 jar 不同：本次会改用这份配置的 jar（现有站点里依赖旧 jar 的会失效）。
@@ -8046,8 +8137,10 @@ onBeforeUnmount(() => {
               {{ showImportAdvanced ? '收起高级选项' : '高级选项（jar / 附加表）' }}
             </button>
             <span v-if="!showImportAdvanced" class="text-[11px] text-ink-3">
-              jar：{{ cfgReplaceSpider ? '用这份配置的' : '保留本地' }} ·
-              解析/规则等表：保留本地
+              jar：{{ cfgReplaceSpider ? '用这份配置的' : '保留本地' }}
+              <template v-if="importMode === 'replace'">
+                · 解析/规则等表：{{ cfgReplaceTables ? '跟着换' : '保留本地' }}
+              </template>
             </span>
           </div>
           <template v-if="showImportAdvanced">
@@ -9475,6 +9568,10 @@ onBeforeUnmount(() => {
           @input="patchDav({ url: dav.url })"
         />
       </div>
+      <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
+        真正连 WebDAV 的是后端（当前：<span class="font-mono text-ink-2">{{ davEgress }}</span>），
+        这台机器要能访问上面的地址；连接信息只保存在本机。
+      </p>
       <div class="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
         <label class="flex items-center gap-2">
           <span class="w-12 shrink-0 text-xs text-ink-3">目录</span>
@@ -9624,7 +9721,7 @@ onBeforeUnmount(() => {
           <button
             class="set-btn"
             :disabled="snapBusy || !dav.url"
-            @click="refreshSnapshots"
+            @click="refreshSnapshots()"
           >
             刷新列表
           </button>
@@ -9677,9 +9774,52 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
+      <!-- 片库配置（后端侧）：地址/账号/子目录，不含密码 -->
+      <div class="mt-2 rounded-lg border border-line bg-field p-2.5">
+        <div class="mb-1.5 flex flex-wrap items-center gap-2">
+          <span class="text-[11px] font-medium text-ink-2">片库配置</span>
+          <span class="text-[10px] text-ink-3">当前后端的库地址/账号/子目录，不含密码</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            class="set-btn"
+            :disabled="davLibBusy || !dav.url"
+            @click="pushLibraryBackupNow"
+          >
+            上传片库配置
+          </button>
+          <button
+            class="set-btn"
+            :disabled="davLibBusy || !dav.url"
+            @click="viewLibraryBackup"
+          >
+            读回核对
+          </button>
+          <span
+            v-if="davLibMsg"
+            class="text-[11px]"
+            :class="davLibMsg.ok ? 'text-ink-3' : 'text-warn'"
+          >
+            {{ davLibMsg.text }}
+          </span>
+        </div>
+        <ul v-if="libBackup.length" class="mt-1.5 space-y-0.5">
+          <li
+            v-for="l in libBackup"
+            :key="l.name + l.base"
+            class="truncate text-[11px] text-ink-3"
+          >
+            {{ l.name }}
+            <span class="ml-1 font-mono opacity-70">
+              {{ l.type }} · {{ l.base }}{{ l.root ? '/' + l.root : '' }}
+            </span>
+          </li>
+        </ul>
+      </div>
+
       <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
         启用后自动上传历史，设置变更时建快照（保留最近 10 份）。启动只合并历史，不改设置；
-        地址密码只存本机。
+        片库配置默认不自动上传；地址密码只存本机。
       </p>
     
       </template>
