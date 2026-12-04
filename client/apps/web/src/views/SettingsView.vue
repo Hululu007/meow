@@ -2781,6 +2781,27 @@ const cfgReplaceTables = ref(false)
  * jar 与附加表收进这里；切仓时 jar 已自动勾选，普通用户不用打开。
  */
 const showImportAdvanced = ref(false)
+/** 折叠按钮本身：收起时要把电视焦点送回这里（见 toggleImportAdvanced）。 */
+const importAdvBtn = ref<HTMLElement | null>(null)
+
+/**
+ * 展开/收起「高级选项」，并处理电视焦点。
+ *
+ * <p>为什么必须主动迁移：收起时 jar / 附加表两个控件被 v-if 移除。如果用户
+ * 正聚焦在它们上面，tv-nav 只能靠 MutationObserver 兜底重选，落点不可控
+ * （实测会跳回分区第一项，遥控器像"自己跑了"）。这里把焦点送回折叠按钮本身。
+ * 展开不迁移：焦点留在按钮上，往下按 ↓ 自然进入新出现的控件。
+ */
+function toggleImportAdvanced() {
+  const willShow = !showImportAdvanced.value
+  showImportAdvanced.value = willShow
+  if (willShow) return
+  void nextTick(() => {
+    const el = importAdvBtn.value
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    if (el && typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
+  })
+}
 /** 给 TileSelect 用（设置页禁止原生 select，深色主题下它会弹白底系统菜单） */
 const conflictOptions = [
   { value: 'keep', label: '保留现有的', hint: '导入的同名站被忽略' },
@@ -6731,7 +6752,7 @@ onBeforeUnmount(() => {
             v-model="setQuery"
             data-tv-input-owner
             type="text"
-            class="w-full bg-transparent text-sm text-ink outline-none placeholder:text-ink-3"
+            class="w-full rounded-full bg-transparent text-sm text-ink outline-none placeholder:text-ink-3"
             placeholder="搜索设置项（如 缓存 / 主题 / 弹幕）"
             aria-label="搜索设置项"
             @focus="buildSetIndex"
@@ -8018,8 +8039,9 @@ onBeforeUnmount(() => {
           -->
           <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
             <button
-              class="rounded px-1 py-0.5 text-[11px] underline decoration-dotted underline-offset-2 text-ink-3 transition hover:bg-card-hover hover:text-ink"
-              @click="showImportAdvanced = !showImportAdvanced"
+              ref="importAdvBtn"
+              class="rounded-md px-1.5 py-0.5 text-[11px] underline decoration-dotted underline-offset-2 text-ink-3 transition hover:bg-card-hover hover:text-ink"
+              @click="toggleImportAdvanced"
             >
               {{ showImportAdvanced ? '收起高级选项' : '高级选项（jar / 附加表）' }}
             </button>
