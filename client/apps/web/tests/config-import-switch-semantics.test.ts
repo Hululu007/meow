@@ -43,7 +43,7 @@ describe('源导入：切换为主、并入为辅', () => {
   it('并入 + 两边 jar 不同：一次点击自动改用配置的 jar，而不是禁用按钮', () => {
     expect(view).toContain('function chooseMerge()')
     expect(view).toContain('if (mergeBlocked.value) cfgReplaceSpider.value = true')
-    expect(view).toContain('并入（换用新 jar）')
+    expect(view).toContain('并入（会换 jar）')
     expect(view).toContain('并入（追加）')
     expect(view).toContain('切换（替换）')
     // 旧的"禁用 + 让你去勾下面"交互必须消失

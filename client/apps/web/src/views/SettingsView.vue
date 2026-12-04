@@ -2773,6 +2773,14 @@ const cfgReplaceSpider = ref(false)
  * 一起换成这份配置里的。默认关（保护手改）；lives 永远不会被它冲掉。
  */
 const cfgReplaceTables = ref(false)
+/**
+ * 「高级选项」折叠开关（2026-12-04）。
+ *
+ * 预览卡上原来一次摆 4 个决策点（切换/并入、同名站点三选一、jar、附加表），
+ * 用户眼里的问题是"这俩复选框到底管什么"。默认只给「怎么导入」+ 一句后果，
+ * jar 与附加表收进这里；切仓时 jar 已自动勾选，普通用户不用打开。
+ */
+const showImportAdvanced = ref(false)
 /** 给 TileSelect 用（设置页禁止原生 select，深色主题下它会弹白底系统菜单） */
 const conflictOptions = [
   { value: 'keep', label: '保留现有的', hint: '导入的同名站被忽略' },
@@ -7926,15 +7934,15 @@ onBeforeUnmount(() => {
           来自仓：<span class="text-ink-2">{{ pendingRepoName }}</span>
           <span class="ml-1 opacity-70">（索引里的一个仓；索引地址不变，随时可切回）</span>
         </p>
-        <!-- 运行包 / 站点构成：并入是否安全、还缺什么运行时，先摊开说 -->
+        <!-- 站点实现包（jar）/ 站点构成：并入是否安全、还缺什么运行时，先摊开说 -->
         <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
           <template v-if="cfgPreview.importedSpider">
-            运行包：
+            站点实现包（jar）：
             <span :class="cfgPreview.spiderSame ? 'text-ok' : 'text-warn'">
-              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同（切仓/勾选时改用配置里的 jar）' }}
+              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同 —— 切仓时会换成这份配置的' }}
             </span>
           </template>
-          <template v-else>运行包：这份配置没有顶层 jar（沿用本地）</template>
+          <template v-else>站点实现包（jar）：这份配置没带（继续用本地的）</template>
           <template v-if="cfgPreview.pySites || cfgPreview.jsSites">
             ；站点构成：<span class="text-ink-2">py {{ cfgPreview.pySites }} / js {{ cfgPreview.jsSites }}</span>
             （分别需要 pyrt / drpy 运行时）
@@ -7946,7 +7954,7 @@ onBeforeUnmount(() => {
           <!-- 默认「切换（替换）」：与 CatVod / Fongmi / 影视仓 的换源语义一致。
                「并入」是高级用法，只在想保留当前站点时选。 -->
           <div class="flex flex-wrap items-center gap-2.5 text-xs">
-            <span class="w-16 shrink-0 text-ink-3">导入方式</span>
+            <span class="w-16 shrink-0 text-ink-3">怎么导入</span>
             <div class="seg-group flex rounded-md border border-line">
               <button
                 class="px-3 py-1 transition"
@@ -7958,17 +7966,17 @@ onBeforeUnmount(() => {
               <button
                 class="px-3 py-1 transition"
                 :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
-                :title="mergeBlocked ? '两边顶层 jar 不同：点这里会改用这份配置的 jar（保留现有站点，但依赖旧 jar 的站会失效）。只想换运行包请用「切换」' : '保留当前站点，只把新站点并进来'"
+                :title="mergeBlocked ? '两边 jar 不同：点这里会改用这份配置的 jar（保留现有站点，但依赖旧 jar 的站会失效）。只想换 jar 请用「切换」' : '保留现有站点，只把新站点加进来'"
                 @click="chooseMerge"
               >
-                {{ mergeBlocked ? '并入（换用新 jar）' : '并入（追加）' }}
+                {{ mergeBlocked ? '并入（会换 jar）' : '并入（追加）' }}
               </button>
             </div>
             <span class="text-[11px] text-ink-3">
               {{
                 importMode === 'merge'
-                  ? '保留当前站点，只把新站点并进来'
-                  : '整包切换：站点表换成这份；旧配置自动备份，可撤销一次'
+                  ? '保留现有站点，把新站点加进来'
+                  : '整份换掉；旧配置自动备份，可撤回一次'
               }}
             </span>
           </div>
@@ -8003,36 +8011,55 @@ onBeforeUnmount(() => {
             </div>
             <span class="text-[11px] text-ink-3">同一个 key 但 api 不同时怎么处理</span>
           </div>
-          <!-- 源包迁移：老配置的顶层 spider 常指向已失效的上游 dex 包 -->
-          <div class="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
-            <span class="w-16 shrink-0 text-ink-3">jar 地址</span>
-            <label class="flex items-center gap-2 text-ink-2">
-              <input
-                v-model="cfgReplaceSpider"
-                type="checkbox"
-                class="h-3.5 w-3.5 accent-[var(--color-accent)]"
-              />
-              <span>改用这份配置的顶层 spider</span>
-            </label>
-            <span class="text-[11px] text-ink-3">
-              切仓 / 装源包时自动勾上并在导入时下载；平时保留本地手改的地址
+          <!--
+            高级选项（2026-12-04）：jar 与附加表默认收起。
+            「这俩复选框到底管什么」是用户原话 —— 普通换源根本不用碰它们：
+            切仓时 jar 已自动勾选，附加表只在换整套解析器时才需要。
+          -->
+          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+            <button
+              class="rounded px-1 py-0.5 text-[11px] underline decoration-dotted underline-offset-2 text-ink-3 transition hover:bg-card-hover hover:text-ink"
+              @click="showImportAdvanced = !showImportAdvanced"
+            >
+              {{ showImportAdvanced ? '收起高级选项' : '高级选项（jar / 附加表）' }}
+            </button>
+            <span v-if="!showImportAdvanced" class="text-[11px] text-ink-3">
+              jar：{{ cfgReplaceSpider ? '用这份配置的' : '保留本地' }} ·
+              解析/规则等表：保留本地
             </span>
           </div>
-          <!-- 切换整包：解析/规则等表默认保留本地，只有明确换解析器时才整表替换 -->
-          <div v-if="importMode === 'replace'" class="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
-            <span class="w-16 shrink-0 text-ink-3">附加表</span>
-            <label class="flex items-center gap-2 text-ink-2">
-              <input
-                v-model="cfgReplaceTables"
-                type="checkbox"
-                class="h-3.5 w-3.5 accent-[var(--color-accent)]"
-              />
-              <span>同时替换解析 / 规则 / hosts / DoH 等表</span>
-            </label>
-            <span class="text-[11px] text-ink-3">
-              默认保留本地手改；只有换到另一套解析器配置时才勾。直播源不受影响
-            </span>
-          </div>
+          <template v-if="showImportAdvanced">
+            <!-- 源包迁移：老配置的顶层 spider 常指向已失效的上游 dex 包 -->
+            <div class="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
+              <span class="w-16 shrink-0 text-ink-3">jar</span>
+              <label class="flex items-center gap-2 text-ink-2">
+                <input
+                  v-model="cfgReplaceSpider"
+                  type="checkbox"
+                  class="h-3.5 w-3.5 accent-[var(--color-accent)]"
+                />
+                <span>用这份配置的 jar（站点实现包）</span>
+              </label>
+              <span class="text-[11px] text-ink-3">
+                切仓时自动勾上（站点靠它实现）；平时保留本地手改的地址
+              </span>
+            </div>
+            <!-- 切换整包：解析/规则等表默认保留本地，只有明确换解析器时才整表替换 -->
+            <div v-if="importMode === 'replace'" class="mt-2 flex flex-wrap items-center gap-2.5 text-xs">
+              <span class="w-16 shrink-0 text-ink-3">附加表</span>
+              <label class="flex items-center gap-2 text-ink-2">
+                <input
+                  v-model="cfgReplaceTables"
+                  type="checkbox"
+                  class="h-3.5 w-3.5 accent-[var(--color-accent)]"
+                />
+                <span>连解析 / 规则 / hosts / DoH 一起换</span>
+              </label>
+              <span class="text-[11px] text-ink-3">
+                一般不用勾：只有换到另一套解析器配置时才需要。直播源不受影响
+              </span>
+            </div>
+          </template>
         </div>
 
         <!-- ⓷ 这样并会 -->

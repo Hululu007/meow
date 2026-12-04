@@ -46,7 +46,7 @@ describe('源导入优化 1~8', () => {
   it('3 顶层 jar 不同时，点「并入」自动改用配置的 jar（不再禁用）', () => {
     expect(view).toContain('const mergeBlocked = computed(')
     expect(view).toContain('if (mergeBlocked.value) cfgReplaceSpider.value = true')
-    expect(view).toContain('并入（换用新 jar）')
+    expect(view).toContain('并入（会换 jar）')
     // 禁用 + "请先勾选下方开关"那套自相矛盾的交互必须消失（2026-12-04）
     expect(view).not.toContain(':disabled="mergeBlocked"')
     expect(view).not.toContain('已禁用「并入」')
@@ -81,5 +81,22 @@ describe('源导入优化 1~8', () => {
 
   it('8 预览提示 py/js 需要 pyrt / drpy', () => {
     expect(view).toContain('分别需要 pyrt / drpy 运行时')
+  })
+
+  /*
+   * 2026-12-04 用户口径：「这俩复选框到底管什么」。
+   * 预览卡上一次摆 4 个决策点信息过载；jar 与附加表收进高级折叠，默认只看
+   * 「怎么导入」+ 一句后果（切仓时 jar 已自动勾选，普通用户不用打开）。
+   */
+  it('9 jar / 附加表默认收进「高级选项」', () => {
+    expect(view).toContain('const showImportAdvanced = ref(false)')
+    expect(view).toContain('高级选项（jar / 附加表）')
+    const start = view.indexOf('v-if="showImportAdvanced"')
+    expect(start, '找不到高级选项的 v-if').toBeGreaterThan(-1)
+    const end = view.indexOf('⓷ 这样并会', start)
+    expect(end, '找不到「这样并会」分界').toBeGreaterThan(start)
+    const block = view.slice(start, end)
+    expect(block, 'jar 复选框不在高级选项里').toContain('v-model="cfgReplaceSpider"')
+    expect(block, '附加表复选框不在高级选项里').toContain('v-model="cfgReplaceTables"')
   })
 })

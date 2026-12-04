@@ -62,7 +62,7 @@ describe('源导入：读完再选策略', () => {
   it('模板顺序：读到什么 → 怎么并 → 这样并会 → 确认导入', () => {
     // 用带标签的完整片段定位：裸词会命中注释里的说明文字
     const readAt = section.indexOf('{{ cfgPreview.sites }} 个可用站')
-    const strategyAt = section.indexOf('<span class="w-16 shrink-0 text-ink-3">导入方式</span>')
+    const strategyAt = section.indexOf('<span class="w-16 shrink-0 text-ink-3">怎么导入</span>')
     const resultAt = section.indexOf('<span class="font-medium text-ink">这样并会</span>')
     const confirmAt = section.indexOf("{{ cfgBusy ? '写入中…' : '确认导入' }}")
     expect(readAt).toBeGreaterThan(-1)
@@ -73,7 +73,7 @@ describe('源导入：读完再选策略', () => {
 
   it('策略控件只在读完之后出现（在 cfgPreview 卡片内部）', () => {
     const cardAt = section.indexOf('data-cfg-preview')
-    const strategyAt = section.indexOf('<span class="w-16 shrink-0 text-ink-3">导入方式</span>')
+    const strategyAt = section.indexOf('<span class="w-16 shrink-0 text-ink-3">怎么导入</span>')
     const confirmAt = section.indexOf("{{ cfgBusy ? '写入中…' : '确认导入' }}")
     expect(cardAt).toBeGreaterThan(-1)
     expect(strategyAt).toBeGreaterThan(cardAt)
