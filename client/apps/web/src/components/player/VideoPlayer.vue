@@ -1815,6 +1815,42 @@ let activeLevelUrl = ''
 const debugOn = ref(false)
 /** 播放信息面板的「关闭」按钮（TV 打开时聚焦它，见 toggleDebug） */
 const debugCloseEl = ref<HTMLButtonElement | null>(null)
+/*
+ * 面板打开期间的实时帧率 / 长帧统计（2026-12-04，第二批）。
+ *
+ * 只在面板打开时跑 rAF：关掉后零开销。窗口 1 秒出 fps；>50ms 的帧间隔算
+ * 一次「长帧」（60fps 是 16.7ms，50ms ≈ 掉 2 帧）。
+ * 不用 `requestVideoFrameCallback`：TV 的 Chromium 66 没有。
+ */
+let fpsRaf = 0
+let fpsFrames = 0
+let fpsWinStart = 0
+let fpsValue = 0
+let longFrameCount = 0
+let lastFrameAt = 0
+function stopFps() {
+  if (fpsRaf) cancelAnimationFrame(fpsRaf)
+  fpsRaf = 0
+  lastFrameAt = 0
+}
+function tickFps() {
+  if (!debugOn.value) {
+    fpsRaf = 0
+    return
+  }
+  const now = performance.now()
+  if (lastFrameAt && now - lastFrameAt > 50) longFrameCount++
+  lastFrameAt = now
+  if (!fpsWinStart) fpsWinStart = now
+  fpsFrames++
+  const span = now - fpsWinStart
+  if (span >= 1000) {
+    fpsValue = Math.round((fpsFrames * 1000) / span)
+    fpsFrames = 0
+    fpsWinStart = now
+  }
+  fpsRaf = requestAnimationFrame(tickFps)
+}
 /** hls.js 的分片加载历史（最近 8 条，用于看哪个分片慢） */
 const fragLog = ref<Array<{ t: number; ms: number; level: number; ok: boolean }>>([])
 /** HLS 错误累计（致命 / 非致命分开）——面板上的「最近一条」之外，给个总数 */
@@ -1854,6 +1890,9 @@ function toggleDebug() {
    */
   dm.value?.setEnabled(debugOn.value ? false : dmOn.value)
   if (debugOn.value) {
+    // 每次打开重新计长帧（面板关着时的掉帧不该算进这次观察）
+    longFrameCount = 0
+    fpsValue = 0
     refreshDebug(true)
     /*
      * TV：打开后把焦点落到「关闭」按钮（用户 2026-11-04 要求）。
@@ -1934,6 +1973,14 @@ function collectDebug() {
       audioCodec: audioCodec || null,
       audioDecoded: typeof audioDecoded === 'number' ? audioDecoded : null,
       mediaError: v.error ? `code ${v.error.code}` : null,
+      // 已缓冲区间段数：>1 说明中间有洞（换台/拖进度后常见）
+      bufferedRanges: v.buffered.length,
+      // 面板打开期间的实时帧率 / 长帧累计（rAF 统计，见 tickFps）
+      fps: fpsValue || null,
+      longFrames: longFrameCount,
+      // 请求数：成功加载的分片 + HLS 错误累计（失败的分片请求）
+      fragOk: fragLoadedCount,
+      fragFail: hlsErrCount.value.fatal + hlsErrCount.value.warn,
     },
     // ---- HLS 层 ----
     hls: h
@@ -1962,6 +2009,8 @@ function collectDebug() {
                 n: frags.length,
               }
             : null,
+          // 原始 8 条：面板最下方单独一行平铺（不挤其它组）
+          fragsRaw: fragLog.value.slice(-8),
           lastError: lastHlsError.value || null,
           // 致命与否决定面板里的颜色与措辞：非致命是"抖动"，不该显示成红色故障
           lastFatal: lastHlsFatal.value,
@@ -1994,6 +2043,10 @@ function collectDebug() {
           lanes: (dmr as any)?.laneCount ?? 0,
           loading: dmLoading.value,
           source: dmSourceLabel.value || dmSource.value || '未知',
+          // 滚/顶/底 三段计数（补回：排查"弹幕只出滚动不出顶部"时要用）
+          scroll: q.scroll,
+          top: q.top,
+          bottom: q.bottom,
           cover: q.cover,
           warn: dmQualityWarn(q),
           offset: dmOffset.value,
@@ -2025,8 +2078,16 @@ function refreshDebug(immediate = false) {
   if (!debugOn.value) {
     if (debugTimer) clearInterval(debugTimer)
     debugTimer = undefined
+    stopFps()
     ;(window as any).__playerDebug = null
     return
+  }
+  // 面板打开才开始统计帧率/长帧（关掉零开销）
+  if (!fpsRaf) {
+    fpsFrames = 0
+    fpsWinStart = 0
+    lastFrameAt = 0
+    fpsRaf = requestAnimationFrame(tickFps)
   }
   /*
    * ★ 挂到 window 的必须是**原始副本**，不能直接挂 ref 里的对象。
@@ -9314,7 +9375,7 @@ defineExpose({
       <div
         v-if="debugOn && debugSnapshot"
         data-tv-scope
-        class="fixed inset-x-2 top-14 z-[60] mx-auto max-h-[58vh] max-w-4xl select-text overflow-y-auto rounded-lg bg-black/95 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:inset-x-4 sm:top-16 sm:max-w-5xl sm:p-3"
+        class="fixed inset-x-2 top-14 z-[60] mx-auto max-h-[58vh] max-w-4xl select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:inset-x-4 sm:top-16 sm:max-w-5xl sm:p-3"
       >
         <div class="mb-1.5 flex items-center justify-between">
           <span class="font-sans text-[length:var(--fs-mini)] font-medium text-player">播放信息</span>
@@ -9328,7 +9389,7 @@ defineExpose({
           </button>
         </div>
 
-      <div class="space-y-1 [&>div]:border-l-2 [&>div]:border-player/30 [&>div]:pl-1.5">
+      <div class="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 [&>div]:border-l-2 [&>div]:border-player/30 [&>div]:pl-1.5">
         <!-- 内核层 -->
         <div>
           <div class="text-ink-3">内核</div>
@@ -9344,12 +9405,28 @@ defineExpose({
               :class="debugSnapshot.video.bufferedAhead < 2 ? 'text-warn' : ''"
             >缓冲 {{ debugSnapshot.video.bufferedAhead }}s</span>
             <span
+              v-if="debugSnapshot.video.bufferedRanges > 1"
+              class="text-warn"
+            >区间 {{ debugSnapshot.video.bufferedRanges }} 段</span>
+            <span
               v-if="debugSnapshot.video.dropped !== null"
               :class="(debugSnapshot.video.dropRate || 0) > 5 ? 'text-warn' : ''"
             >
               丢帧 {{ debugSnapshot.video.dropped }}/{{ debugSnapshot.video.totalFrames }}
               <template v-if="debugSnapshot.video.dropRate !== null">（{{ debugSnapshot.video.dropRate }}%）</template>
             </span>
+            <!-- 帧率/长帧：面板打开期间 rAF 统计，关掉不跑 -->
+            <span v-if="debugSnapshot.video.fps" :class="debugSnapshot.video.fps < 24 ? 'text-warn' : ''">
+              fps {{ debugSnapshot.video.fps }}
+            </span>
+            <span v-if="debugSnapshot.video.longFrames > 0" class="text-warn">
+              长帧 {{ debugSnapshot.video.longFrames }}
+            </span>
+            <!-- 请求数：成功分片 + 失败（HLS 错误累计） -->
+            <span>分片请求 {{ debugSnapshot.video.fragOk }} 成功<span
+              v-if="debugSnapshot.video.fragFail"
+              class="ml-1 text-warn"
+            >/ {{ debugSnapshot.video.fragFail }} 失败</span></span>
             <span v-if="debugSnapshot.video.audioDecoded !== null">
               音解 {{ Math.round(debugSnapshot.video.audioDecoded / 1024) }}KB
             </span>
@@ -9432,6 +9509,8 @@ defineExpose({
               在场 {{ debugSnapshot.biz.danmaku.onScreen }}/{{ debugSnapshot.biz.danmaku.lanes }}轨
             </span>
             <span>来源 {{ debugSnapshot.biz.danmaku.source }}</span>
+            <!-- 滚/顶/底 分段数：排查"弹幕只出滚动、顶部/底部全丢" -->
+            <span>滚 {{ debugSnapshot.biz.danmaku.scroll }} / 顶 {{ debugSnapshot.biz.danmaku.top }} / 底 {{ debugSnapshot.biz.danmaku.bottom }}</span>
             <span :class="debugSnapshot.biz.danmaku.cover > 0 && debugSnapshot.biz.danmaku.cover < 0.8 ? 'text-warn' : ''">
               覆盖 {{ pct(debugSnapshot.biz.danmaku.cover) }}
             </span>
@@ -9455,6 +9534,22 @@ defineExpose({
           </div>
           <div v-if="debugSnapshot.state.error" class="text-hot">
             {{ debugSnapshot.state.error }}
+          </div>
+        </div>
+
+        <!--
+          分片明细：8 条原始耗时单独占最后一行（跨两列）。
+          它最容易超宽，塞进任何一列都会把整行顶出去（2026-12-04 实测）。
+        -->
+        <div v-if="debugSnapshot.hls?.fragsRaw?.length" class="sm:col-span-2">
+          <div class="text-ink-3">分片明细</div>
+          <div class="break-all">
+            <span
+              v-for="(f, i) in debugSnapshot.hls.fragsRaw"
+              :key="i"
+              :class="f.ms > 3000 ? 'text-warn' : ''"
+              class="mr-2"
+            >{{ f.ms }}ms</span>
           </div>
         </div>
       </div>
