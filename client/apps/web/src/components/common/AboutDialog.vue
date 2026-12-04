@@ -131,9 +131,9 @@ onMounted(() => {
           </div>
           <button
             type="button"
-            class="rounded-md bg-card p-1.5 text-ink-2 transition hover:bg-card-hover hover:text-ink"
-            title="在文档站查看完整版本历史"
-            aria-label="完整版本历史"
+            class="flex shrink-0 items-center gap-1.5 rounded-md bg-card px-2.5 py-1.5 text-[11px] text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            title="在文档站查看全部版本的更新说明"
+            aria-label="全部日志"
             @click="emit('open-changelog')"
           >
             <!-- 日志/文档图标（替换原来的 GitHub 图标） -->
@@ -151,6 +151,7 @@ onMounted(() => {
               <path d="M14 3v6h6" />
               <path d="M8 13h8M8 17h5" />
             </svg>
+            全部日志
           </button>
           <button
             ref="backBtn"
@@ -182,7 +183,7 @@ onMounted(() => {
             </button>
           </div>
           <ul v-else class="space-y-5">
-            <li v-for="entry in versions" :key="entry.version">
+            <li v-for="entry in versions.slice(0, 10)" :key="entry.version">
               <div class="flex items-center gap-2">
                 <span class="text-[13px] font-medium text-ink">v{{ entry.version }}</span>
                 <!-- 日期来自 release tag；老版本没打过 tag 就不显示（不猜） -->
@@ -207,6 +208,9 @@ onMounted(() => {
               </ul>
             </li>
           </ul>
+          <p v-if="versions.length > 10" class="pt-4 text-center text-[11px] text-ink-3">
+            更早版本的说明请点右上「全部日志」查看
+          </p>
         </div>
       </div>
     </div>

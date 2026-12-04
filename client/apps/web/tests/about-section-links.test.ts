@@ -32,21 +32,27 @@ describe('关于分区', () => {
     expect(view).toContain('@open-changelog="openChangelog"')
   })
 
-  it('底部说明文字已删除，换成默认折叠的本版升级内容', () => {
+  it('底部说明文字已删除，换成默认折叠的「本版更新」短按钮', () => {
     expect(sec).not.toContain('教程与版本历史在文档站')
-    expect(sec).toContain('当前版本升级内容')
+    expect(sec).toContain('本版更新')
     expect(sec).toContain('@click="toggleAboutNotes"')
     expect(view).toContain('const aboutNotesOpen = ref(false)')
     // 按当前版本号取，不拿别的版本顶替
     expect(view).toContain('list.find((x) => x.version === want)')
+    // 展开区 TV 可滚
+    expect(sec).toContain('data-tv-scroll')
   })
 
-  it('弹框：TV 硬约定齐全、头部是日志图标而不是 GitHub', () => {
+  it('弹框：只显示最近 10 条，头部是「全部日志」入口', () => {
     expect(dialog).toContain('<Teleport to="body">')
     expect(dialog).toContain('data-tv-scope')
     expect(dialog).toContain('data-tv-scroll')
     expect(dialog).toContain('__meowTvFocus')
     expect(dialog).toContain("emit('open-changelog')")
+    // 最近 10 条 + 更早的引导去「全部日志」
+    expect(dialog).toContain('versions.slice(0, 10)')
+    expect(dialog).toContain('全部日志')
+    expect(dialog).toContain('更早版本的说明请点右上「全部日志」查看')
     // 旧 GitHub 图标的 path 不该再出现
     expect(dialog).not.toContain('M8 0C3.58 0 0 3.58 0 8c0 3.54')
   })

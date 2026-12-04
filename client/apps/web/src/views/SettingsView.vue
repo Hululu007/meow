@@ -10422,14 +10422,29 @@ onBeforeUnmount(() => {
               项目主页
             </button>
           </div>
+          <div v-if="aboutNotesOpen" class="mt-1.5 max-h-44 overflow-y-auto rounded-md bg-field/60 px-3 py-2" data-tv-scroll tabindex="0">
+            <p v-if="aboutNotesBusy" class="text-[11px] text-ink-3">正在拉取…</p>
+            <p v-else-if="aboutNotesErr" class="text-[11px] text-ink-3">{{ aboutNotesErr }}</p>
+            <ul v-else class="space-y-1">
+              <li
+                v-for="(line, i) in aboutNotes"
+                :key="i"
+                class="text-[11px] leading-relaxed text-ink-2"
+              >
+                {{ line }}
+              </li>
+            </ul>
+          </div>
           <!--
-            本版升级内容（2026-12-04）：原来的底部说明文字改成可折叠内容，
-            默认收起；数据取版本历史里与当前版本号一致的那条。
+            本版更新（2026-12-04）：短按钮放在「当前版本」同一行，默认折叠；
+            数据取版本历史里与当前版本号一致的那条。TV 上按钮可聚焦、
+            展开区带 data-tv-scroll 可用方向键滚动。
           -->
           <button
             type="button"
-            class="mt-2 flex w-full items-center gap-1.5 rounded-md px-1 py-1 text-left text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
+            class="flex shrink-0 items-center gap-1 rounded-md border border-line bg-field px-2 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
             :aria-expanded="aboutNotesOpen"
+            title="当前版本的升级内容"
             @click="toggleAboutNotes"
           >
             <svg
@@ -10443,21 +10458,8 @@ onBeforeUnmount(() => {
             >
               <path d="m9 18 6-6-6-6" />
             </svg>
-            当前版本升级内容（v{{ appVersion }}）
+            本版更新
           </button>
-          <div v-if="aboutNotesOpen" class="mt-1 rounded-md bg-field/60 px-3 py-2">
-            <p v-if="aboutNotesBusy" class="text-[11px] text-ink-3">正在拉取…</p>
-            <p v-else-if="aboutNotesErr" class="text-[11px] text-ink-3">{{ aboutNotesErr }}</p>
-            <ul v-else class="space-y-1">
-              <li
-                v-for="(line, i) in aboutNotes"
-                :key="i"
-                class="text-[11px] leading-relaxed text-ink-2"
-              >
-                {{ line }}
-              </li>
-            </ul>
-          </div>
         </template>
       </section>
 
