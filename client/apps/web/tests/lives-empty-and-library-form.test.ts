@@ -1,0 +1,73 @@
+/**
+ * 直播空条目 + 片库弹框（2026-12-04 用户报障）。
+ *
+ *  1. 设置页出现一条空白直播源且删不掉：`livesWithBuiltin()` 原样拷贝空 URL 条目，
+ *     DELETE 按 url 匹配 → 400。必须列表跳过、落盘清理。
+ *  2. 片库添加弹框太透明：它用的是全局 `.glass-panel`（0.82 蒙层），
+ *     本弹框改成实底；同时表单顺序改为"地址 → 账号 → 根路径（+浏览）"，
+ *     因为「浏览目录」要用账号连。
+ *  3. 地址支持简写：只填 IP/共享名时自动补 smb:// 或 http://。
+ */
+import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const REPO = join(__dirname, '..', '..', '..', '..')
+const server = readFileSync(join(REPO, 'server', 'host', 'src', 'shared', 'ApiServer.java'), 'utf8')
+const dlg = readFileSync(
+  join(REPO, 'client', 'apps', 'web', 'src', 'components', 'library', 'LibraryAddDialog.vue'),
+  'utf8',
+)
+
+describe('直播源空条目', () => {
+  it('列表跳过空 URL（否则出现删不掉的空白行）', () => {
+    const at = server.indexOf('private static JSONArray livesWithBuiltin')
+    expect(at).toBeGreaterThan(-1)
+    const body = server.slice(at, at + 900)
+    expect(body).toContain('String u = l.optString("url", "").trim()')
+    expect(body).toContain('if (u.isEmpty()) continue;')
+    expect(body).toContain('present.add(u)')
+  })
+
+  it('写回 lives 时清掉空条目（换端/再导入不会再冒出来）', () => {
+    const at = server.indexOf('private static boolean saveLives')
+    expect(at).toBeGreaterThan(-1)
+    const body = server.slice(at, at + 900)
+    expect(body).toContain('JSONArray clean = new JSONArray()')
+    expect(body).toContain('if (l.optString("url", "").trim().isEmpty()) continue;')
+    expect(body).toContain('saved.put("lives", clean)')
+  })
+})
+
+describe('片库添加弹框', () => {
+  it('不再用全局玻璃底（透明是全局 class，本弹框改实底）', () => {
+    expect(dlg).not.toContain('glass-panel')
+    expect(dlg).toContain('bg-elevated')
+  })
+
+  it('表单顺序：地址 → 账号 → 根路径 → 浏览（浏览依赖账号）', () => {
+    const iAddr = dlg.indexOf('>地址<')
+    const iUser = dlg.indexOf('>用户名<')
+    const iRoot = dlg.indexOf('>根路径<')
+    const iNet = dlg.indexOf('@click="openNetPicker"')
+    expect(iAddr).toBeGreaterThan(-1)
+    expect(iUser).toBeGreaterThan(iAddr)
+    expect(iRoot).toBeGreaterThan(iUser)
+    expect(iNet).toBeGreaterThan(iRoot)
+  })
+
+  it('地址支持简写：失焦/测试/保存前自动补协议', () => {
+    expect(dlg).toContain('function normalizeBase(')
+    expect(dlg).toContain("@blur=\"onBaseBlur\"")
+    expect(dlg).toContain("v = 'smb://' + v.replace(/^\\/+/, '')")
+    expect(dlg).toContain("v = 'http://' + v.replace(/^\\/+/, '')")
+    // 三个动作前都要补全
+    const occurrences = dlg.split('normalizeBase(form.value.base)').length - 1
+    expect(occurrences).toBeGreaterThanOrEqual(3)
+  })
+
+  it('按类型给出最短可填写法', () => {
+    expect(dlg).toContain('可只填 192.168.1.19/视频')
+    expect(dlg).toContain('可只填 192.168.1.19:5005')
+  })
+})

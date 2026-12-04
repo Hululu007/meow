@@ -5586,7 +5586,18 @@ public class ApiServer {
         try {
             synchronized (IMPORT_LOCK) {
                 JSONObject saved = loadConfigSites();
-                saved.put("lives", lives);
+                /*
+                 * 落盘前清掉空 URL 条目：列表已经不显示它们了（见 livesWithBuiltin），
+                 * 留在文件里只会让用户下次导入/换端时又看到一条空白源。
+                 */
+                JSONArray clean = new JSONArray();
+                for (int i = 0; i < lives.length(); i++) {
+                    JSONObject l = lives.optJSONObject(i);
+                    if (l == null) continue;
+                    if (l.optString("url", "").trim().isEmpty()) continue;
+                    clean.put(l);
+                }
+                saved.put("lives", clean);
                 if (disableBuiltinUrl != null && !disableBuiltinUrl.isEmpty()) {
                     JSONArray off = new JSONArray();
                     for (String u : disabledBuiltin()) off.put(u);
@@ -17381,8 +17392,16 @@ public class ApiServer {
             for (int i = 0; i < local.length(); i++) {
                 JSONObject l = local.optJSONObject(i);
                 if (l == null) continue;
+                /*
+                 * 空 URL 条目不能出现在列表里（2026-12-04 用户报障：设置页有
+                 * 一条空白直播源、而且删不掉 —— DELETE 按 url 匹配，空 url 直接
+                 * 400）。这类条目可能来自配置作者写崩的 lives 表，按"坏数据跳过"
+                 * 处理；下一次写 lives 时会被 saveLives 一并清掉。
+                 */
+                String u = l.optString("url", "").trim();
+                if (u.isEmpty()) continue;
                 out.put(l);
-                present.add(l.optString("url", "").trim());
+                present.add(u);
             }
             java.util.Set<String> off = disabledBuiltin();
             for (String[] b : BUILTIN_LIVES) {

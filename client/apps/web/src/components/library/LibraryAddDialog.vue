@@ -116,6 +116,43 @@ const basePlaceholder = computed(() => {
 /** 只有 SMB/WebDAV 需要账号；本地目录留空即可 */
 const needsAuth = computed(() => type.value !== 'local')
 
+/**
+ * 地址补全（2026-12-04）：两种协议都允许用户只写"主机 + 共享/路径"。
+ *
+ * <p>实测用户最常见的输入是 `192.168.1.19/视频`（照着资源管理器/群晖界面抄），
+ * 而不是完整的 `smb://192.168.1.19/视频`；WebDAV 也常只贴 `192.168.1.19:5005`。
+ * 后端只认带协议的 base（WebDAV 尤其），所以在这里补全，而不是让用户记协议。
+ *
+ * <p>只在失焦/测试/保存/浏览前做，输入中途不打断（用户打 `\\host` 时不会被改写）。
+ */
+function normalizeBase(raw: string): string {
+  let v = raw.trim()
+  if (!v) return v
+  if (type.value === 'smb') {
+    // \\host\share 或 host\share → smb://host/share
+    v = v.replace(/^\\\\+/, '').replace(/\\/g, '/')
+    if (!/^smb:\/\//i.test(v)) v = 'smb://' + v.replace(/^\/+/, '')
+    return v.replace(/\/+$/, '')
+  }
+  if (type.value === 'webdav') {
+    if (!/^https?:\/\//i.test(v)) v = 'http://' + v.replace(/^\/+/, '')
+    return v.replace(/\/+$/, '')
+  }
+  return v
+}
+
+function onBaseBlur() {
+  form.value.base = normalizeBase(form.value.base)
+}
+
+/** 地址框下方的写法提示：按类型给"最短可填形式" */
+const baseHint = computed(() => {
+  if (type.value === 'smb') return '可只填 192.168.1.19/视频（自动补 smb://）；要写到共享名'
+  if (type.value === 'webdav')
+    return '可只填 192.168.1.19:5005（自动补 http://）；群晖/威联通/Alist 填到 /dav 这一层'
+  return ''
+})
+
 // ------------------------------------------------- 「本地目录」的选目录
 //
 // 三种形态的"本地"含义不同，所以入口必须分开：
@@ -343,6 +380,7 @@ async function lsNet(rel: string) {
 
 /** 打开「浏览 SMB/WebDAV 目录」：地址没填先提示，不弹空窗。 */
 async function openNetPicker(ev?: Event) {
+  form.value.base = normalizeBase(form.value.base)
   if (!form.value.base.trim()) {
     msgOk.value = false
     msg.value = '先填地址（SMB 写到共享名），再浏览目录'
@@ -497,6 +535,7 @@ function pick(id: string) {
 }
 
 async function test() {
+  form.value.base = normalizeBase(form.value.base)
   busy.value = true
   msg.value = ''
   try {
@@ -521,6 +560,7 @@ async function test() {
 }
 
 async function save() {
+  form.value.base = normalizeBase(form.value.base)
   if (!canSave.value) return
   busy.value = true
   msg.value = ''
@@ -659,7 +699,7 @@ onBeforeUnmount(() => {
         data-tv-scope
         role="dialog"
         aria-modal="true"
-        class="max-h-dialog-lg glass-panel dialog-enter flex w-full max-w-[34rem] flex-col overflow-hidden rounded-panel"
+        class="max-h-dialog-lg dialog-enter flex w-full max-w-[34rem] flex-col overflow-hidden rounded-panel border border-line-hover bg-elevated shadow-2xl"
         @click="tvInputDelegate"
       >
       <div class="flex shrink-0 items-center gap-2 border-b border-line px-4 py-3">
@@ -734,7 +774,11 @@ onBeforeUnmount(() => {
             data-tv-input-owner
             :placeholder="basePlaceholder"
             class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 font-mono text-sm outline-none focus:border-accent/60"
+            @blur="onBaseBlur"
           />
+          <span v-if="baseHint" class="mt-1 block text-[length:var(--fs-mini)] leading-relaxed text-ink-3">
+            {{ baseHint }}
+          </span>
         </label>
 
         <!-- 本地目录：PC 用系统文件夹选择器、TV 用内置目录浏览器 —— 这两端后端与
@@ -767,6 +811,38 @@ onBeforeUnmount(() => {
             </span>
           </div>
         </div>
+
+        <div v-if="needsAuth" class="grid grid-cols-2 gap-3">
+          <label class="block">
+            <span class="text-xs text-ink-3">用户名</span>
+            <input
+              v-model="form.user"
+              data-tv-input-owner
+              class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
+            />
+          </label>
+          <label class="block">
+            <span class="text-xs text-ink-3">密码</span>
+            <input
+              v-model="form.pass"
+              data-tv-input-owner
+              type="password"
+              :placeholder="isEdit ? '留空 = 不修改' : ''"
+              class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
+            />
+          </label>
+        </div>
+
+        <!-- 域只有 SMB 用得上：域账号填这里的 DOMAIN，用户名只写账号名 -->
+        <label v-if="type === 'smb'" class="block">
+          <span class="text-xs text-ink-3">域（可留空）</span>
+          <input
+            v-model="form.domain"
+            data-tv-input-owner
+            placeholder="WORKGROUP"
+            class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
+          />
+        </label>
 
         <label class="block">
           <span class="text-xs text-ink-3">根路径</span>
@@ -804,38 +880,6 @@ onBeforeUnmount(() => {
           >查看《片库》说明</a>
           （SMB 要写到共享名，WebDAV 填到 /dav 这一层）。
         </p>
-
-        <div v-if="needsAuth" class="grid grid-cols-2 gap-3">
-          <label class="block">
-            <span class="text-xs text-ink-3">用户名</span>
-            <input
-              v-model="form.user"
-              data-tv-input-owner
-              class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
-            />
-          </label>
-          <label class="block">
-            <span class="text-xs text-ink-3">密码</span>
-            <input
-              v-model="form.pass"
-              data-tv-input-owner
-              type="password"
-              :placeholder="isEdit ? '留空 = 不修改' : ''"
-              class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
-            />
-          </label>
-        </div>
-
-        <!-- 域只有 SMB 用得上：域账号填这里的 DOMAIN，用户名只写账号名 -->
-        <label v-if="type === 'smb'" class="block">
-          <span class="text-xs text-ink-3">域（可留空）</span>
-          <input
-            v-model="form.domain"
-            data-tv-input-owner
-            placeholder="WORKGROUP"
-            class="mt-1 w-full rounded-md border border-line bg-field px-3 py-2 text-sm outline-none focus:border-accent/60"
-          />
-        </label>
 
         <p v-if="msg" class="text-xs" :class="msgOk ? 'text-ok' : 'text-hot'">{{ msg }}</p>
         <p class="text-[11px] leading-relaxed text-ink-3">
