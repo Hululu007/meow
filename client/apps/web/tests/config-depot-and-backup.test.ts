@@ -19,6 +19,10 @@ const API_JAVA = readFileSync(
 )
 const SETTINGS = readFileSync(join(__dirname, '..', 'src', 'views', 'SettingsView.vue'), 'utf8')
 const API_TS = readFileSync(join(__dirname, '..', 'src', 'api', 'index.ts'), 'utf8')
+const DIALOG = readFileSync(
+  join(__dirname, '..', 'src', 'components', 'common', 'SourceConfigDialog.vue'),
+  'utf8',
+)
 
 describe('多仓探测（只读）', () => {
   it('探测接口不写配置文件、不重建站点表', () => {
@@ -74,14 +78,17 @@ describe('导入前自动备份', () => {
 })
 
 describe('设置页多仓与恢复入口', () => {
-  it('有「多仓探测」和「用这个」两个动作', () => {
+  it('有「多仓探测」和「切到这个仓」两个动作', () => {
     expect(SETTINGS).toContain('多仓探测')
-    expect(SETTINGS).toContain('@click="importDepotEntry(e)"')
+    // 切仓按钮在统一面板里，设置页只负责把事件接回 importDepotEntry
+    expect(SETTINGS).toContain('@switch-repo="importDepotEntry"')
+    expect(DIALOG).toContain('切到这个仓')
   })
 
-  it('有备份时显示「恢复上一次配置」', () => {
+  it('有备份时能从统一面板恢复「上一次配置」', () => {
     expect(SETTINGS).toContain('cfgBackup.exists')
-    expect(SETTINGS).toContain('恢复上一次配置')
+    expect(SETTINGS).toContain('@restore-backup="restoreLastConfig"')
+    expect(DIALOG).toContain('恢复上一次配置')
   })
 
   it('API 层有探测与恢复三个函数', () => {

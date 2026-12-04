@@ -211,7 +211,10 @@ import GitAccelPanel from '@/components/common/GitAccelPanel.vue'
 // 报 Unresolved component，页面上「运行时」分区只剩标题 + 副标题（2026-11-27
 // iOS 真机实测；PC/fpk 同受影响）。`tests/runtime-placement.test.ts` 锁住这一条。
 import RuntimeDepsPanel from '@/components/common/RuntimeDepsPanel.vue'
-import SourceHistoryDialog from '@/components/common/SourceHistoryDialog.vue'
+import SourceConfigDialog from '@/components/common/SourceConfigDialog.vue'
+
+/** 与组件内部页签一致（不在 SFC 里导出类型，避免 script setup 的导出限制） */
+type SourcePanelTab = 'history' | 'depot' | 'backup'
 import { alertDialog, confirmDialog } from '@/composables/useConfirm'
 
 const store = useAppStore()
@@ -3015,8 +3018,9 @@ function sameRepoUrl(a: string, b: string): boolean {
   if (!x || !y) return false
   return x === y || x === y + '/tv' || y === x + '/tv'
 }
-/** 导入历史弹框（最近用过的配置地址） */
-const historyOpen = ref(false)
+/** 「源配置历史」面板：导入历史 / 多仓 / 上一次配置 三种回退入口合成一个 */
+const sourceDlgOpen = ref(false)
+const sourceDlgTab = ref<SourcePanelTab>('history')
 const historyEntries = ref<ConfigHistoryEntry[]>([])
 const historyBusy = ref(false)
 /** 导入前留下的旧配置快照 */
@@ -3069,20 +3073,31 @@ async function loadDepotCache() {
 void loadDepotCache()
 
 /**
- * 打开导入历史。
+ * 打开「源配置历史」。
  *
- * <p>每次打开都重新拉：历史会在别处（另一台设备 / 另一次导入）变，缓存一份
- * 只会显示旧列表。
+ * <p>三种"回到旧配置"以前分散在：历史图标 / 内联备份条 / 内联仓列表。
+ * 用户改坏配置时不知道该点哪个（2026-12-04 口径）。现在一个入口、三个页签：
+ * `tab` 决定落在哪一页，数据每次打开都重拉（别处可能刚导入过）。
  */
-async function openImportHistory() {
+async function openSourcePanel(tab: SourcePanelTab = 'history') {
+  sourceDlgTab.value = tab
+  sourceDlgOpen.value = true
   historyBusy.value = true
-  historyOpen.value = true
   try {
     historyEntries.value = (await getConfigHistory()).entries
+  } catch {
+    /* 读不到就空列表，页面自己会写"还没有导入记录" */
   } finally {
     historyBusy.value = false
   }
+  void loadCfgBackup()
+  void loadDepotCache()
 }
+
+/** 面板里的仓列表：把"当前仓"预先算好，组件不重复做 URL 归一化 */
+const depotDlgEntries = computed(() =>
+  depotEntries.value.map((e) => ({ ...e, current: sameRepoUrl(depotActive.value, e.url) })),
+)
 
 /**
  * 从历史里点一条：回填地址并直接「读取」一次。
@@ -3091,7 +3106,7 @@ async function openImportHistory() {
  * 读到的预览面板里还能看到站数与导入方式，等于省一步。
  */
 async function pickImportHistory(url: string) {
-  historyOpen.value = false
+  sourceDlgOpen.value = false
   // 历史 = 切回之前用过的整份配置；并入会把两份揉在一起，不是「回滚到那条」
   importMode.value = 'replace'
   cfgUrl.value = url
@@ -7819,22 +7834,27 @@ onBeforeUnmount(() => {
           @keyup.enter="doPreviewImport()"
         />
         <!--
-          导入历史：回填之前用过的配置地址。
-          放在地址框与「读取」之间，是"地址"这个字段自己的附属动作，
-          不放右侧工具区（那是整页级操作，会被当成另一件事）。
+          源配置历史：三种"回到旧配置"（导入历史 / 多仓 / 上一次配置）的统一入口。
+          放在地址框与「读取」之间，是"地址"这个字段自己的附属动作。
+          有可撤回的备份时点一个黄点，别让用户以为没救。
         -->
         <button
-          class="flex shrink-0 items-center gap-1 rounded-md border border-line bg-field px-2 py-1.5 text-xs text-ink-3 transition hover:bg-card-hover hover:text-ink"
-          title="导入历史：回填之前用过的配置地址"
-          aria-label="导入历史"
+          class="relative flex shrink-0 items-center gap-1 rounded-md border border-line bg-field px-2 py-1.5 text-xs text-ink-3 transition hover:bg-card-hover hover:text-ink"
+          title="源配置历史：用过的配置地址 / 多仓切回 / 撤回上一次导入"
+          aria-label="源配置历史"
           :disabled="historyBusy"
-          @click="openImportHistory"
+          @click="openSourcePanel('history')"
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="h-3.5 w-3.5">
             <circle cx="12" cy="12" r="9" />
             <path d="M12 7v5l3 2" />
           </svg>
-          <span class="max-sm:hidden">历史</span>
+          <span class="max-sm:hidden">源配置历史</span>
+          <span
+            v-if="cfgBackup.exists"
+            class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-warn"
+            title="有可撤回的上一次配置"
+          />
         </button>
         <button
           class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
@@ -8307,30 +8327,18 @@ onBeforeUnmount(() => {
       </div>
 
       <!--
-        导入前的配置快照：导入是覆盖式的，挑错仓就把现有的几百站冲掉了。
-        有备份时这里必须可见，否则用户只能靠"再导入一次对的"来补救。
+        导入前的配置快照：有备份时给一句提示 + 跳进统一面板的「上一次配置」页。
+        具体恢复/丢弃动作只在面板里做，避免又变成一个独立入口。
       -->
-      <div
-        v-if="cfgBackup.exists"
-        class="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-field px-2.5 py-1.5"
-      >
-        <span class="text-[11px] text-ink-2">
-          导入前的配置已备份（{{ cfgBackup.sites ?? '?' }} 站）
-        </span>
+      <p v-if="cfgBackup.exists" class="mt-1.5 text-[11px] text-ink-3">
+        导入前的配置已备份（{{ cfgBackup.sites ?? '?' }} 站）。
         <button
-          class="rounded-md bg-card px-2.5 py-1 text-[11px] transition hover:bg-accent/20 hover:text-accent disabled:opacity-40"
-          :disabled="restoreBusy"
-          @click="restoreLastConfig"
+          class="underline decoration-dotted underline-offset-2 transition hover:text-ink"
+          @click="openSourcePanel('backup')"
         >
-          {{ restoreBusy ? '恢复中…' : '恢复上一次配置' }}
+          撤回上一次导入
         </button>
-        <button
-          class="rounded-md px-2 py-1 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
-          @click="discardCfgBackup"
-        >
-          丢弃备份
-        </button>
-      </div>
+      </p>
 
       <!-- ── 站点明细与源健康 ── -->
       <div class="set-sub mt-3 border-t border-line pt-3">
@@ -10393,13 +10401,30 @@ onBeforeUnmount(() => {
       </div><!-- /右侧内容 -->
     </div><!-- /两栏网格 -->
 
-    <!-- 导入历史（回填之前用过的配置地址）。Teleport 在组件内部 -->
-    <SourceHistoryDialog
-      :open="historyOpen"
-      :entries="historyEntries"
-      :current="cfgUrl.trim()"
-      @close="historyOpen = false"
+    <!-- 源配置历史（导入历史 / 多仓 / 上一次配置）。Teleport 在组件内部 -->
+    <SourceConfigDialog
+      :open="sourceDlgOpen"
+      :tab="sourceDlgTab"
+      :history="historyEntries"
+      :current-url="cfgUrl.trim()"
+      :backup="cfgBackup"
+      :depot="{
+        index: depotIndex,
+        active: depotActive,
+        entries: depotDlgEntries,
+        probedAt: depotProbedAt,
+        stale: depotStale,
+      }"
+      :history-busy="historyBusy"
+      :depot-busy="depotBusy"
+      :restore-busy="restoreBusy"
+      @update:tab="sourceDlgTab = $event"
+      @close="sourceDlgOpen = false"
       @pick="pickImportHistory"
+      @switch-repo="importDepotEntry"
+      @probe="probeDepot"
+      @restore-backup="restoreLastConfig"
+      @discard-backup="discardCfgBackup"
     />
 
     <!-- ══════════ 站点明细弹层 ══════════

@@ -21,7 +21,7 @@ const api = readFileSync(
   'utf8',
 )
 const history = readFileSync(
-  join(REPO, 'client', 'apps', 'web', 'src', 'components', 'common', 'SourceHistoryDialog.vue'),
+  join(REPO, 'client', 'apps', 'web', 'src', 'components', 'common', 'SourceConfigDialog.vue'),
   'utf8',
 )
 const server = readFileSync(

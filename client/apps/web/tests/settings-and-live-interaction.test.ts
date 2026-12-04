@@ -22,7 +22,7 @@ const LIVE = read(WEB, 'src', 'views', 'LiveView.vue')
 const LOGS = read(WEB, 'src', 'views', 'LogsView.vue')
 const API_TS = read(WEB, 'src', 'api', 'index.ts')
 const PILL = read(WEB, 'src', 'components', 'common', 'PillSelect.vue')
-const HISTORY = read(WEB, 'src', 'components', 'common', 'SourceHistoryDialog.vue')
+const HISTORY = read(WEB, 'src', 'components', 'common', 'SourceConfigDialog.vue')
 const API_JAVA = read(ROOT, 'server', 'host', 'src', 'shared', 'ApiServer.java')
 
 describe('配置源：多仓列表与当前配置解耦', () => {
@@ -55,8 +55,8 @@ describe('配置源：导入历史', () => {
   })
 
   it('前端地址行有历史按钮，弹框回填并直接读取', () => {
-    expect(SETTINGS).toContain('aria-label="导入历史"')
-    expect(SETTINGS).toContain('<SourceHistoryDialog')
+    expect(SETTINGS).toContain('aria-label="源配置历史"')
+    expect(SETTINGS).toContain('<SourceConfigDialog')
     expect(SETTINGS).toContain('getConfigHistory')
     // 只回填不读等于多一步点击；读取是只读动作，直接跑
     expect(SETTINGS).toMatch(/async function pickImportHistory[\s\S]{0,300}doPreviewImport\(\)/)
