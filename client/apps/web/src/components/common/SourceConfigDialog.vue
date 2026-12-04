@@ -118,7 +118,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
       @click.self="emit('close')"
     >
       <div
-        class="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-base"
+        class="glass-dialog flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line-hover"
         style="box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.75)"
         role="dialog"
         aria-modal="true"

@@ -330,7 +330,7 @@ function goHome() {
       @click.self="close()"
     >
       <div
-        class="flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-line bg-base"
+        class="glass-dialog flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-line-hover"
         style="box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.75)"
       >
         <!-- 标题栏 -->

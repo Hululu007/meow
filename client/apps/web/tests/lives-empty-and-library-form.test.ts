@@ -40,13 +40,10 @@ describe('直播源空条目', () => {
 })
 
 describe('片库添加弹框', () => {
-  it('不再用全局玻璃底，本弹框自己控制透明度（0.94，略透）', () => {
+  it('用共享的厚玻璃底（glass-dialog），不再各自写透明度', () => {
     expect(dlg).not.toContain('glass-panel')
-    expect(dlg).toContain('class="lib-dialog')
-    expect(dlg).toContain('.lib-dialog::before')
-    expect(dlg).toContain('opacity: 0.94')
-    // 底色用伪元素 + var，主题切换能实时重算（不用 color-mix）
-    expect(dlg).toContain('background: var(--color-elevated)')
+    expect(dlg).toContain('class="glass-dialog')
+    expect(dlg).not.toContain('.lib-dialog')
   })
 
   it('表单顺序：地址 → 根路径 → 账号 → 浏览（本地目录同样根路径在前）', () => {

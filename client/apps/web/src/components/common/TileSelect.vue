@@ -226,6 +226,13 @@ watch(open, (v) => {
 }
 .tile-menu {
   animation: tile-menu-in 0.14s ease both;
-  background-color: var(--color-elevated);
+  background: var(--color-strip-veil);
+  backdrop-filter: var(--mat-thick);
+  -webkit-backdrop-filter: var(--mat-thick);
+}
+html[data-legacy-css='1'] .tile-menu {
+  background: var(--color-elevated);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 </style>
