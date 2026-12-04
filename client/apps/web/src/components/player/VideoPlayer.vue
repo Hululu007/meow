@@ -76,6 +76,7 @@ import {
 } from '@/utils/powerActions'
 import { installPowerBridge, uninstallPowerBridge } from '@/utils/powerBridge'
 import {
+  apiBase,
   proxyDanmakuByUrl,
   proxyStream,
   searchDanmaku,
@@ -111,6 +112,17 @@ import {
   shouldDropRate,
   shouldRestoreRate,
 } from './playbackPolicy'
+import {
+  adaptiveBufferTarget,
+  classifyStall,
+  evaluateSlowMode,
+  ladderActionFor,
+  LADDER_WAIT_MS,
+  rebufferGateSec,
+  STALL_TOTAL_BUDGET_MS,
+  type FragSample,
+  type StallKind,
+} from './bufferPolicy'
 
 /** 倍速选项 */
 const rateOptions = [
@@ -303,6 +315,8 @@ const emit = defineEmits<{
   }): void
   /** 元数据就绪（可以安全 seek 了）。续播恢复挂在这里 */
   (e: 'loaded', payload: { duration: number }): void
+  /** 慢源自动降档（2026-12-05）：父组件给一行轻提示，不打断播放 */
+  (e: 'downshift', payload: { height: number }): void
   /** 分片中途 403/401（token 过期）：父组件应重新取 play 地址并在原位置续播 */
   (e: 'stale-src', payload: { at: number; http: number }): void
   /** seekAt 已应用，父组件可清零 */
@@ -1852,7 +1866,7 @@ function tickFps() {
   fpsRaf = requestAnimationFrame(tickFps)
 }
 /** hls.js 的分片加载历史（最近 8 条，用于看哪个分片慢） */
-const fragLog = ref<Array<{ t: number; ms: number; level: number; ok: boolean }>>([])
+const fragLog = ref<Array<{ t: number; ms: number; dur?: number; level: number; ok: boolean }>>([])
 /** HLS 错误累计（致命 / 非致命分开）——面板上的「最近一条」之外，给个总数 */
 const hlsErrCount = ref({ fatal: 0, warn: 0 })
 /** 距今多少毫秒开始准备（换源到 loadedmetadata） */
@@ -2011,6 +2025,23 @@ function collectDebug() {
             : null,
           // 原始 8 条：面板最下方单独一行平铺（不挤其它组）
           fragsRaw: fragLog.value.slice(-8),
+          /*
+           * 缓冲策略运行态（2026-12-05）：慢源排查先看这一块。
+           * targetSec=动态目标、budgetMB=内存预算、slowMode=是否进了慢源模式、
+           * byteAgeMs=距上次收到字节多久（>20000 判死源）、step=阶梯进行到哪级。
+           */
+          buf: {
+            targetSec: bufTargetSec.value || null,
+            maxSec: bufMaxSec.value || null,
+            budgetMB: bufBudgetMB.value || null,
+            slowMode: slowMode.value,
+            slowReason: slowReason.value,
+            underruns: underrunAt.length,
+            byteAgeMs: lastByteAt ? Math.round(performance.now() - lastByteAt) : null,
+            lastBitrateBps: lastMeasuredBps || null,
+            ladderStep: stallStep,
+            gate: rebufferGateWanted || null,
+          },
           lastError: lastHlsError.value || null,
           // 致命与否决定面板里的颜色与措辞：非致命是"抖动"，不该显示成红色故障
           lastFatal: lastHlsFatal.value,
@@ -2208,6 +2239,362 @@ function extendStallForFragment() {
   stallTimer = window.setTimeout(onStallTimeout, rest)
 }
 
+/* ------------------------------------------------------------------
+ * 缓冲策略运行态（2026-12-05）
+ *
+ * 口径：慢源要多缓冲、降门槛，不换线；缓冲上限由内存预算封顶。
+ * 纯判断都在 bufferPolicy.ts，这里只做"读状态 + 改 hls.config + 执行阶梯"。
+ * ------------------------------------------------------------------ */
+
+/** hls.js 模块引用：flush 要用它的 Events 常量 */
+let hlsLib: any = null
+
+/** 当前目标/硬顶/预算，面板直接读 */
+const bufTargetSec = ref(0)
+const bufMaxSec = ref(0)
+const bufBudgetMB = ref(0)
+/** 慢源模式（进入后缓冲 +60s、判死门槛抬到 45s） */
+const slowMode = ref(false)
+const slowReason = ref('none')
+
+/** 最近 6 片实测（旧 → 新） */
+const fragSamples: FragSample[] = []
+/** 最近欠载时刻（performance.now），只看 180s 窗口 */
+const underrunAt: number[] = []
+/** 最后一次收到字节的时刻（判"死源"而不是"慢源"的关键） */
+let lastByteAt = 0
+/** 动态缓冲改写的节流 */
+let lastBufApplyAt = 0
+/** 分片实测码率（level.bitrate 为 0 时兜底） */
+let lastMeasuredBps = 0
+/** 慢源模式的"连续快"起点 */
+let slowFastSince: number | null = null
+/** 已为哪个分片做过预取（防重） */
+let lastPrefetchSn = -1
+
+/** 恢复阶梯：当前级 / 本级开始时刻 / 卡住起点 */
+let stallStep = 0
+let stallStepAt = 0
+let stallStartedAt = 0
+/** 降档冷却，避免每 2 秒降一次直接掉到最低档 */
+let lastDownshiftAt = 0
+
+/** 欠载恢复门槛：等缓冲到这么多秒再放行；0 = 不拦 */
+let rebufferGateWanted = 0
+let rebufferGateAt = 0
+/** 8 秒死等上限（防止源真的死了还一直停在门槛里） */
+let rebufferGateTimer: number | null = null
+/** 门槛轮询（500ms 看一次缓冲够不够） */
+let gateCheckTimer: number | null = null
+/** 是为了等缓冲才暂停的（用户自己暂停不该被自动恢复） */
+let gatePausedByUs = false
+
+/** deviceMemory 只有 Chromium 系有；WKWebView 返回 undefined，走保守预算 */
+function navMemoryGB(): number | undefined {
+  const n = (navigator as unknown as { deviceMemory?: number }).deviceMemory
+  return typeof n === 'number' && n > 0 ? n : undefined
+}
+
+/** 当前档码率（bps）：level 自带优先，其次分片实测，最后 0（由策略按 4Mbps 估） */
+function bitrateNow(): number {
+  const h = hls.value
+  const lv = h?.levels?.[h.currentLevel >= 0 ? h.currentLevel : h.loadLevel]
+  const b = Number(lv?.bitrate) || 0
+  if (b > 0) return b
+  return lastMeasuredBps
+}
+
+/** 创建 Hls 之前先算一份初始档（之后由 applyBufferTarget 动态改） */
+function initialBufferProfile(): {
+  maxBufferLength: number
+  maxMaxBufferLength: number
+  maxBufferSize: number
+  backBufferLength: number
+} {
+  const tv = isTvShell()
+  const mode = prefs.value.bufferMode || 'auto'
+  if (mode === 'low') {
+    const p = hlsBufferProfile(navMemoryGB(), tv)
+    return {
+      maxBufferLength: p.maxBufferLength,
+      maxMaxBufferLength: p.maxMaxBufferLength,
+      maxBufferSize: p.maxBufferSize,
+      backBufferLength: p.backBufferLength,
+    }
+  }
+  const t = adaptiveBufferTarget({
+    baseSec: tv ? 60 : 90,
+    slowMode: false,
+    bitrateBps: 0,
+    deviceMemoryGB: navMemoryGB(),
+    tvShell: tv,
+    mode,
+  })
+  return {
+    maxBufferLength: t.targetSec,
+    maxMaxBufferLength: t.maxSec,
+    maxBufferSize: t.maxBufferSizeBytes,
+    backBufferLength: 30,
+  }
+}
+
+/**
+ * 把动态缓冲目标写进 hls.config。
+ *
+ * <p>为什么直接改 config 而不是重建 Hls：hls.js 每次 `getMaxBufferLength()`
+ * 都现读 config，运行期改是官方允许的做法；重建会丢缓冲、断弹幕、闪画面。
+ */
+function applyBufferTarget(force = false) {
+  const h = hls.value
+  if (!h?.config) return
+  const now = performance.now()
+  if (!force && now - lastBufApplyAt < 1_500) return
+  lastBufApplyAt = now
+  const tv = isTvShell()
+  const mode = prefs.value.bufferMode || 'auto'
+  if (mode === 'low') {
+    const p = hlsBufferProfile(navMemoryGB(), tv)
+    if (
+      h.config.maxBufferLength !== p.maxBufferLength ||
+      h.config.maxMaxBufferLength !== p.maxMaxBufferLength ||
+      h.config.maxBufferSize !== p.maxBufferSize
+    ) {
+      h.config.maxBufferLength = p.maxBufferLength
+      h.config.maxMaxBufferLength = p.maxMaxBufferLength
+      h.config.maxBufferSize = p.maxBufferSize
+      h.config.backBufferLength = p.backBufferLength
+    }
+    bufTargetSec.value = p.maxBufferLength
+    bufMaxSec.value = p.maxMaxBufferLength
+    bufBudgetMB.value = Math.round(p.maxBufferSize / 1048576)
+    return
+  }
+  const t = adaptiveBufferTarget({
+    baseSec: tv ? 60 : 90,
+    slowMode: slowMode.value,
+    bitrateBps: bitrateNow(),
+    deviceMemoryGB: navMemoryGB(),
+    tvShell: tv,
+    mode,
+  })
+  if (
+    h.config.maxBufferLength !== t.targetSec ||
+    h.config.maxMaxBufferLength !== t.maxSec ||
+    h.config.maxBufferSize !== t.maxBufferSizeBytes
+  ) {
+    h.config.maxBufferLength = t.targetSec
+    h.config.maxMaxBufferLength = t.maxSec
+    h.config.maxBufferSize = t.maxBufferSizeBytes
+    // 慢源时把回看从 30s 压到 20s，把内存让给前向
+    h.config.backBufferLength = slowMode.value ? 20 : 30
+  }
+  bufTargetSec.value = t.targetSec
+  bufMaxSec.value = t.maxSec
+  bufBudgetMB.value = t.budgetMB
+}
+
+/** 重新评估慢源模式（带迟滞，见 bufferPolicy.evaluateSlowMode） */
+function evalSlowMode() {
+  const now = performance.now()
+  while (underrunAt.length && now - underrunAt[0] > 180_000) underrunAt.shift()
+  const r = evaluateSlowMode({
+    active: slowMode.value,
+    samples: fragSamples,
+    underruns180s: underrunAt.length,
+    fastSinceMs: slowFastSince,
+    nowMs: now,
+  })
+  slowFastSince = r.fastSinceMs
+  slowReason.value = r.reason
+  if (r.active !== slowMode.value) {
+    slowMode.value = r.active
+    applyBufferTarget(true)
+  }
+}
+
+/** hls.js 有字节进来就记一笔：判死要看这个，不看 currentTime 单点 */
+function noteBytes() {
+  lastByteAt = performance.now()
+}
+
+/** 欠载记一次（waiting 事件）：一次就够格进慢源模式 */
+function noteUnderrun() {
+  const now = performance.now()
+  underrunAt.push(now)
+  evalSlowMode()
+}
+
+/** 多码率降 2 档；单码率/冷却中返回 false */
+function downshiftLevel(): boolean {
+  const h = hls.value
+  if (!h?.levels || h.levels.length < 2) return false
+  const now = performance.now()
+  if (now - lastDownshiftAt < 15_000) return false
+  lastDownshiftAt = now
+  const cur = h.currentLevel >= 0 ? h.currentLevel : h.loadLevel
+  const next = Math.max(0, Math.min(h.levels.length - 1, cur - 2))
+  if (next === cur) return false
+  h.nextLevel = next
+  const height = Number(h.levels[next]?.height) || 0
+  emit('downshift', { height })
+  return true
+}
+
+/** 清掉前向 8s 之后的脏缓冲（保留 8s 安全垫），再重拉 */
+function flushForwardBuffer(): boolean {
+  const h = hls.value
+  const v = video.value
+  const Events = hlsLib?.Events
+  if (!h || !v || !Events?.BUFFER_FLUSHING) return false
+  try {
+    const t = v.currentTime
+    h.trigger(Events.BUFFER_FLUSHING, { startOffset: t + 8, endOffset: t + 60, type: null })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 重拉当前片：不清 buffer、不重建实例 */
+function reloadCurrentFrag(): boolean {
+  const h = hls.value
+  const v = video.value
+  if (!h || !v) return false
+  try {
+    h.stopLoad()
+    h.startLoad(Math.max(0, v.currentTime))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 慢源时把"下一片 + 下下片"的地址递给后端预取（2026-12-05）。
+ *
+ * <p>为什么在服务端预取：hls.js 每 level 串行加载，客户端没有并发口子；
+ * 而慢源常见"单连接限速"，服务端两条连接就能把吞吐翻倍、下一片 TTFB 清零。
+ * 只在慢源模式开，快源不白占内存和带宽。失败静默：预取只是加速。
+ */
+async function prefetchNextFrag(curSn: number) {
+  const h = hls.value
+  if (!h || !slowMode.value || !Number.isFinite(curSn)) return
+  if (curSn === lastPrefetchSn) return
+  let srcUrl: URL
+  try {
+    srcUrl = new URL(props.src, apiBase() || window.location.href)
+  } catch {
+    return
+  }
+  // 只对"走我们代理的分片"做：直连源没有可预取的后端通道
+  if (!srcUrl.pathname.endsWith('/api/proxy/stream')) return
+  const frags = (
+    h.levels?.[h.currentLevel] as unknown as
+      | { details?: { fragments?: Array<{ sn: number; url: string }> } }
+      | undefined
+  )?.details?.fragments
+  if (!frags?.length) return
+  const i = frags.findIndex((f) => f.sn === curSn + 1)
+  const n1 = i >= 0 ? frags[i]?.url : ''
+  const n2 = i >= 0 ? frags[i + 1]?.url : ''
+  if (!n1) return
+  lastPrefetchSn = curSn
+  const parts = [`url=${encodeURIComponent(n1)}`]
+  if (n2) parts.push(`url2=${encodeURIComponent(n2)}`)
+  // 上一路请求带过的 referer/ua/headers 原样带过去，不然预取出来的片 403
+  for (const k of ['referer', 'ua', 'headers']) {
+    const v = srcUrl.searchParams.get(k)
+    if (v) parts.push(`${k}=${encodeURIComponent(v)}`)
+  }
+  const ct = srcUrl.searchParams.get('ct')
+  if (ct) parts.push(`ct=${encodeURIComponent(ct)}`)
+  try {
+    void fetch(`${srcUrl.origin}${srcUrl.pathname.replace(/stream$/, 'prefetch')}?${parts.join('&')}`, {
+      keepalive: true,
+    }).catch(() => {
+      /* 预取失败不影响播放 */
+    })
+  } catch {
+    /* 构造失败就当没这回事 */
+  }
+}
+
+/** 欠载恢复门槛：等缓冲够了再放行（只在一次卡顿之后生效） */
+function armRebufferGate() {
+  const v = video.value
+  if (!v) return
+  rebufferGateWanted = rebufferGateSec(slowMode.value, isTvShell())
+  rebufferGateAt = performance.now()
+  clearRebufferGateTimer()
+  rebufferGateTimer = window.setTimeout(() => {
+    rebufferGateTimer = null
+    rebufferGateWanted = 0
+    finishRebufferGate()
+  }, 8_000)
+}
+
+function clearRebufferGateTimer() {
+  if (rebufferGateTimer !== null) {
+    clearTimeout(rebufferGateTimer)
+    rebufferGateTimer = null
+  }
+  if (gateCheckTimer !== null) {
+    clearTimeout(gateCheckTimer)
+    gateCheckTimer = null
+  }
+}
+
+/**
+ * 门槛是否还没满足（满足就清掉并放行）。
+ *
+ * <p>这是对标 ExoPlayer 的 bufferForPlaybackAfterRebufferMs（5s）：
+ * 没有它，一个 0.5Mbps 的源会"播 0.3 秒、卡 2 秒"地抽搐；
+ * 有它就是"等 5 秒、流畅播 10 秒"。只在卡顿之后生效，首次起播不拦。
+ */
+function rebufferGateBlocking(): boolean {
+  if (rebufferGateWanted <= 0) return false
+  const v = video.value
+  if (!v) return false
+  if (bufferedAheadSec(v) >= rebufferGateWanted) {
+    rebufferGateWanted = 0
+    clearRebufferGateTimer()
+    return false
+  }
+  if (performance.now() - rebufferGateAt > 8_000) {
+    rebufferGateWanted = 0
+    clearRebufferGateTimer()
+    return false
+  }
+  return true
+}
+
+/** 门槛满足/超时后收尾：撤掉"缓冲中"，把我们按下的播放还回去 */
+function finishRebufferGate() {
+  buffering.value = false
+  thawDanmakuFromBuffer()
+  const v = video.value
+  if (!v || !gatePausedByUs) return
+  gatePausedByUs = false
+  if (v.paused && !errorMsg.value) {
+    v.play().catch(() => {
+      /* 自动播放被拦：保留暂停按钮，用户点一下即可 */
+    })
+  }
+}
+
+/** 门槛轮询：500ms 一次，直到满足或超时 */
+function scheduleRebufferGateCheck() {
+  if (gateCheckTimer !== null) return
+  gateCheckTimer = window.setTimeout(() => {
+    gateCheckTimer = null
+    if (rebufferGateWanted > 0 && rebufferGateBlocking()) {
+      scheduleRebufferGateCheck()
+      return
+    }
+    finishRebufferGate()
+  }, 500)
+}
+
 /** 源地址的 host（上报用，不带 query/token） */
 function srcHost(): string {
   try {
@@ -2277,12 +2664,22 @@ function tryNudgeOverHole(): boolean {
   return true
 }
 
-/** 播放中进度看门狗：暂停/后台/未就绪时都不判。 */
+/**
+ * 播放中进度看门狗：暂停/后台/未就绪时都不判。
+ *
+ * <p>2026-12-05 重做（用户口径：慢源不要一卡就换线）：
+ *   · 判据从"5s 不动"改成"先分类，再走 5 级阶梯"，总预算 45s；
+ *   · 有字节在涨 = 网络慢 → 进慢源模式继续等，不换线；
+ *   · 缓冲厚但不动 + 丢帧 = 解码扛不住 → 报 media（父组件走转码），不换线；
+ *   · 只有 4xx / 20s 零字节才算死源，立即判死。
+ */
 function armProgressWatchdog() {
   clearProgressWatchdog()
   lastProgressAt = 0
   lastProgressTime = 0
-  stallRetries = 0
+  stallStep = 0
+  stallStepAt = 0
+  stallStartedAt = 0
   progressTimer = window.setInterval(() => {
     const v = video.value
     if (!v || v.paused || v.readyState < 2 || endedSent) return
@@ -2291,7 +2688,9 @@ function armProgressWatchdog() {
     if (Math.abs(v.currentTime - lastProgressTime) > 0.25) {
       lastProgressTime = v.currentTime
       lastProgressAt = now
-      stallRetries = 0
+      stallStep = 0
+      stallStepAt = 0
+      stallStartedAt = 0
       return
     }
     if (!lastProgressAt) {
@@ -2299,33 +2698,121 @@ function armProgressWatchdog() {
       return
     }
     if (now - lastProgressAt < 5_000) return
-    if (tryNudgeOverHole()) {
-      lastProgressAt = now
-      return
+    if (!stallStartedAt) stallStartedAt = lastProgressAt
+
+    const ahead = bufferedAheadSec(v)
+    const byteAge = lastByteAt ? now - lastByteAt : Number.MAX_SAFE_INTEGER
+    let ranges = 0
+    try {
+      ranges = v.buffered.length
+    } catch {
+      /* 读不到就按单段算 */
     }
-    // 没有可跳的洞：再拉一次取流，留一个 5 秒窗口；仍不动才报停滞。
-    // 报 stall（不是 media）→ 父组件换线，绝不会拿它去触发转码。
-    if (stallRetries < 2) {
-      stallRetries++
-      try {
-        hls.value?.startLoad()
-      } catch {
-        /* 引擎销毁中 */
-      }
-      lastProgressAt = now
-      return
-    }
-    reportPlayerEvent({
-      kind: 'buffer_stall',
-      site: props.site,
-      vod: props.vodId,
-      ep: props.title,
-      pos: video.value?.currentTime || 0,
-      msg: lastHlsError.value,
-      host: srcHost(),
+    const kind = classifyStall({
+      aheadSec: ahead,
+      lastByteAgeMs: byteAge,
+      droppedRecent: droppedRecentCount(),
+      bufferedRanges: ranges,
+      httpCode: lastHttpCode,
+      fragsLoaded: fragLoadedCount,
     })
-    failPlay('播放卡住了：画面 5 秒没有前进（缓冲/分片断流），换一条线路试试', 'stall')
+    if (kind === 'hard') {
+      reportPlayerEvent({
+        kind: 'buffer_stall',
+        site: props.site,
+        vod: props.vodId,
+        ep: props.title,
+        pos: v.currentTime || 0,
+        msg: lastHlsError.value,
+        host: srcHost(),
+        stallKind: kind,
+      })
+      failPlay(
+        lastHlsError.value
+          ? `无法播放：${lastHlsError.value}\n（这条线路没有数据了，换一条试试）`
+          : '这条线路没有数据了（20 秒没有收到任何字节），换一条试试',
+        'stall',
+      )
+      return
+    }
+
+    const h = hls.value
+    const hasMulti = !!h?.levels && h.levels.length > 1
+    const wait = stallStep === 1 && !hasMulti ? 0 : (LADDER_WAIT_MS[stallStep] ?? 0)
+    if (now - stallStepAt < wait) return
+    const action = ladderActionFor(stallStep, hasMulti)
+
+    if (action === 'wait') {
+      // 有字节在涨就继续等；总预算到点才判死
+      if (now - stallStartedAt < STALL_TOTAL_BUDGET_MS && byteAge < 20_000) return
+      reportPlayerEvent({
+        kind: 'buffer_stall',
+        site: props.site,
+        vod: props.vodId,
+        ep: props.title,
+        pos: v.currentTime || 0,
+        msg: lastHlsError.value,
+        host: srcHost(),
+        stallKind: kind,
+        step: stallStep,
+      })
+      failPlay(
+        kind === 'decode'
+          ? '播放卡住了：缓冲充足但画面不动（解码跟不上），已尝试降档'
+          : '播放卡住了：等了 45 秒仍没有进展（缓冲/分片断流），换一条线路试试',
+        kind === 'decode' ? 'media' : 'stall',
+      )
+      return
+    }
+    if (action === 'fail') {
+      failPlay('播放卡住了：缓冲/分片断流，换一条线路试试', 'stall')
+      return
+    }
+
+    let ok = false
+    if (action === 'nudge') ok = tryNudgeOverHole()
+    else if (action === 'downshift') ok = downshiftLevel()
+    else if (action === 'reload') ok = reloadCurrentFrag()
+    else if (action === 'flush') {
+      ok = flushForwardBuffer()
+      if (ok) reloadCurrentFrag()
+    }
+    if (ok) {
+      lastProgressAt = now
+      reportPlayerEvent({
+        kind: 'buffer_ladder',
+        site: props.site,
+        vod: props.vodId,
+        ep: props.title,
+        pos: v.currentTime || 0,
+        action,
+        step: stallStep,
+        ahead,
+        stallKind: kind,
+      })
+    }
+    stallStep++
+    stallStepAt = now
   }, 2_000)
+}
+
+/** 最近一个采样窗口的丢帧增量（解码扛不住的判据） */
+let droppedMark = -1
+let droppedMarkAt = 0
+function droppedRecentCount(): number {
+  const v = video.value
+  if (!v || typeof v.getVideoPlaybackQuality !== 'function') return 0
+  const q = v.getVideoPlaybackQuality()
+  const now = performance.now()
+  if (droppedMark < 0 || now - droppedMarkAt > 10_000) {
+    droppedMark = q.droppedVideoFrames
+    droppedMarkAt = now
+    return 0
+  }
+  const d = q.droppedVideoFrames - droppedMark
+  droppedMark = q.droppedVideoFrames
+  droppedMarkAt = now
+  return d
 }
 
 function clearProgressWatchdog() {
@@ -2435,8 +2922,22 @@ function setupSource(url: string) {
   recoverAttempts = 0
   fragLoadedCount = 0
   holeNudges = 0
-  stallRetries = 0
   staleTried = false
+  // 缓冲策略运行态：换源等于换一条流，慢源/阶梯/门槛全部重来
+  lastHttpCode = 0
+  lastByteAt = 0
+  lastMeasuredBps = 0
+  fragSamples.length = 0
+  underrunAt.length = 0
+  slowMode.value = false
+  slowReason.value = 'none'
+  slowFastSince = null
+  lastPrefetchSn = -1
+  stallStep = 0
+  stallStepAt = 0
+  stallStartedAt = 0
+  rebufferGateWanted = 0
+  clearRebufferGateTimer()
   // 观看时长也是每集重新计（父组件看到数值回落会把基准一起重置）
   watchedSec = 0
   watchedTickAt = 0
@@ -2535,31 +3036,79 @@ function setupSource(url: string) {
      * 不做全片预缓冲：40 分钟 × 2Mbps ≈ 600MB，会把 MediaSource 撑爆
      * （bufferAppendError 直接挂播放器），那比偶尔卡一下更糟。
      */
-    const buf = hlsBufferProfile(
-      (navigator as unknown as { deviceMemory?: number }).deviceMemory,
-      isTvShell(),
-    )
+    const bp = initialBufferProfile()
     const h = new Hls({
-      maxBufferLength: buf.maxBufferLength,
-      maxMaxBufferLength: buf.maxMaxBufferLength,
-      maxBufferSize: buf.maxBufferSize,
-      backBufferLength: buf.backBufferLength,
-      // 起播等 2 个分片，避免刚开播就 underrun
+      maxBufferLength: bp.maxBufferLength,
+      maxMaxBufferLength: bp.maxMaxBufferLength,
+      maxBufferSize: bp.maxBufferSize,
+      backBufferLength: bp.backBufferLength,
+      /*
+       * 起播先预取首片：慢源少等一个分片（6~10s）。
+       * hls.js 默认 false，点播没有理由不预取。
+       */
+      startFragPrefetch: true,
+      // 清单只处理 0.5s 内的空隙；更大的洞由 tryNudgeOverHole 处理
       maxBufferHole: 0.5,
-      // 分片请求失败自动重试（源站经常瞬时 5xx）
-      manifestLoadingMaxRetry: 4,
-      levelLoadingMaxRetry: 4,
-      fragLoadingMaxRetry: 6,
-      fragLoadingRetryDelay: 800,
+      /*
+       * ★ 1.7.3 的加载策略（2026-12-05）。
+       *
+       * 旧版的四个重试键（清单/档位/分片的 *LoadingMaxRetry 与
+       * *LoadingRetryDelay）在 1.7 已经【没有任何代码读取】（官方改成
+       * *LoadPolicy），留在这里只会误导后来改代码的人，所以删掉换成显式策略。
+       *
+       * 取值理由：
+       *   · 分片首字节 10s → 15s：TTFB 11~15s 的慢源原来每片都被 abort 重来，
+       *     永远接不上第二片；15s 能救回一批"其实能播"的源。
+       *   · 清单错误重试 1 → 3：源站抖一下就起播失败，代价太大。
+       *   · errorRetry 保持 6 次 / 2~8s 退避，避免打崩源站。
+       */
+      fragLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 15_000,
+          maxLoadTimeMs: 120_000,
+          timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+          errorRetry: { maxNumRetry: 6, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+        },
+      },
+      manifestLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 20_000,
+          maxLoadTimeMs: 25_000,
+          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+          errorRetry: { maxNumRetry: 3, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+        },
+      },
+      playlistLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 15_000,
+          maxLoadTimeMs: 30_000,
+          timeoutRetry: { maxNumRetry: 3, retryDelayMs: 0, maxRetryDelayMs: 0 },
+          errorRetry: { maxNumRetry: 3, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+        },
+      },
       // 带宽估算用滑动平均，弱网下不会一路降到最低码率
       abrEwmaDefaultEstimate: 1_000_000,
+      // 慢源优先：降档更快（0.9）、升档更慢（0.6），缓冲低时更早降
+      abrBandWidthFactor: 0.9,
+      abrBandWidthUpFactor: 0.6,
+      maxStarvationDelay: 6,
+      maxLoadingDelay: 6,
+      // 跳洞更果断（默认 3 次 / 0.1s）
+      nudgeMaxRetry: 5,
+      nudgeOffset: 0.2,
+      // 默认 1250ms 在低端机上容易误判"停了"，放宽到 2s
+      detectStallWithCurrentTimeMs: 2_000,
       startLevel: -1,
       enableWorker: true,
       lowLatencyMode: false,
     })
+    hlsLib = Hls
     // 清单已到手 → 起播预算放宽（20s → 35s）。注册在 loadSource 之前，
     // 不依赖事件时序（事件本身是异步的，但先挂上更稳）。
-    h.on(Hls.Events.MANIFEST_PARSED, () => extendStartupForManifest())
+    h.on(Hls.Events.MANIFEST_PARSED, () => {
+      extendStartupForManifest()
+      applyBufferTarget(true)
+    })
     /*
      * 记录 hls.js 当前选中的变体地址（2026-11-24）。
      *
@@ -2568,6 +3117,8 @@ function setupSource(url: string) {
      * 后端 copy 的才是用户实际在看的那一路。
      */
     h.on(Hls.Events.LEVEL_SWITCHED, (_e, data: { level: number }) => {
+      // 换档后码率变了 → 重新算缓冲目标（高码率会被字节预算压回）
+      applyBufferTarget(true)
       const raw = h.levels?.[data.level]?.url as unknown
       const lu = Array.isArray(raw) ? String(raw[0] || '') : String(raw || '')
       if (!lu) return
@@ -2596,6 +3147,7 @@ function setupSource(url: string) {
        */
       recoverAttempts = 0
       fragLoadedCount++
+      noteBytes()
       // 有分片进来 → 假死窗口续期（起播阶段 currentTime 还是 0）。
       // 必须写在下面的 `return` 之前：ms 取不到时也要续期。
       if (v.currentTime === 0) extendStallForFragment()
@@ -2608,9 +3160,36 @@ function setupSource(url: string) {
         }
       }
       const ms = Math.round(data?.frag?.stats?.loading?.end - data?.frag?.stats?.loading?.start || 0)
-      if (!Number.isFinite(ms) || ms <= 0) return
-      fragLog.value.push({ t: +v.currentTime.toFixed(0), ms, level: h.currentLevel, ok: true })
-      if (fragLog.value.length > 8) fragLog.value.shift()
+      const dur = Number(data?.frag?.duration) || 0
+      const loaded = Number(data?.frag?.stats?.loaded) || 0
+      if (Number.isFinite(ms) && ms > 0 && dur > 0) {
+        // 慢源检测 + 动态缓冲：只用"片时长 / 加载耗时"这一对比值
+        fragSamples.push({ durationSec: dur, loadMs: ms })
+        if (fragSamples.length > 6) fragSamples.shift()
+        if (loaded > 0) lastMeasuredBps = Math.round((loaded * 8) / dur)
+        fragLog.value.push({
+          t: +v.currentTime.toFixed(0),
+          ms,
+          dur: +dur.toFixed(2),
+          level: h.currentLevel,
+          ok: true,
+        })
+        if (fragLog.value.length > 8) fragLog.value.shift()
+        evalSlowMode()
+        applyBufferTarget()
+        // 慢源时递下一片给后端预取（快源不做，省内存省带宽）
+        void prefetchNextFrag(Number(data?.frag?.sn))
+      }
+    })
+    /*
+     * 字节进度：判"死源"和"慢源"的唯一硬证据。
+     * 1.7 没有 FRAG_LOAD_PROGRESS；FRAG_LOADING 在每次（重）发请求时触发，
+     * TTFB 超时被 hls.js abort 后重试会再触发 —— 相当于"还在活动"的心跳。
+     */
+    h.on(Hls.Events.FRAG_LOADING, () => noteBytes())
+    h.on(Hls.Events.LEVEL_LOADED, () => {
+      noteBytes()
+      applyBufferTarget(true)
     })
     h.on(Hls.Events.ERROR, (_e, data) => {
       // 致命与非致命都要记：诊断层要解释的正是**致命**那一次。
@@ -2719,6 +3298,7 @@ function setupSource(url: string) {
        * 换一轮（startLoad）有机会带上新头，所以仍走重试。
        */
       const code = data.response?.code || 0
+      if (code > 0) lastHttpCode = code
       if (code >= 400 && code < 500 && code !== 403) {
         failPlay(`无法播放：${data.details} (${code})\n（源站返回 ${code}，地址可能已失效）`, 'http')
         return
@@ -2776,8 +3356,8 @@ let fragLoadedCount = 0
 let holeNudges = 0
 /** 中途 403 已请求父组件刷新地址（每条源只试一次） */
 let staleTried = false
-/** 停滞后已重拉取流的次数（跳洞跳不下去时的第二级兜底） */
-let stallRetries = 0
+/** 最近一次 HLS 错误里的 HTTP 状态码（卡住分类用；0 = 无） */
+let lastHttpCode = 0
 /** 播放进度看门狗（2 秒一次）：播放中 currentTime 长期不动 → 跳洞/重拉/报停滞 */
 let progressTimer: number | null = null
 let lastProgressAt = 0
@@ -7844,11 +8424,36 @@ onMounted(() => {
   const onBufferStart = () => {
     buffering.value = true
     freezeDanmakuForBuffer()
+    /*
+     * 只有"播起来之后再卡"才算欠载。
+     *
+     * 首次起播的 waiting 是正常的（MSE 正在填第一个分片），把它记成欠载
+     * 会让每个快源一进来就进慢源模式、白加 60s 缓冲。
+     */
+    const started = !!video.value && video.value.currentTime > 0.5
+    if (started) {
+      noteUnderrun()
+      armRebufferGate()
+    }
     const vv = video.value
     // 欠载兜底要看"连续两次 + 垫子见底"，判据在 maybeDropRateForUnderrun
     if (vv) maybeDropRateForUnderrun(vv)
   }
   const onBufferEnd = () => {
+    // 缓冲门槛没满足：先别放行，否则就是"播 0.3 秒又卡"
+    if (rebufferGateBlocking()) {
+      const vv = video.value
+      if (vv && !vv.paused) {
+        gatePausedByUs = true
+        try {
+          vv.pause()
+        } catch {
+          /* 暂停失败就当没拦 */
+        }
+      }
+      scheduleRebufferGateCheck()
+      return
+    }
     buffering.value = false
     thawDanmakuFromBuffer()
   }
@@ -9458,6 +10063,20 @@ defineExpose({
               最慢 {{ debugSnapshot.hls.fragStats.max }}ms ·
               均 {{ debugSnapshot.hls.fragStats.avg }}ms（{{ debugSnapshot.hls.fragStats.n }}）
             </span>
+            <!--
+              缓冲策略（2026-12-05）：慢源排查的入口。
+              "字节 8.2s 前"越老越接近死源；慢源模式下目标秒数会自动加 60。
+            -->
+            <span v-if="debugSnapshot.hls.buf" :class="debugSnapshot.hls.buf.slowMode ? 'text-warn' : ''">
+              缓冲 目标 {{ debugSnapshot.hls.buf.targetSec ?? '—' }}s
+              <template v-if="debugSnapshot.hls.buf.budgetMB">· {{ debugSnapshot.hls.buf.budgetMB }}MB</template>
+              <template v-if="debugSnapshot.hls.buf.slowMode">· 慢源({{ debugSnapshot.hls.buf.slowReason }})</template>
+              <template v-if="debugSnapshot.hls.buf.underruns">· 欠载 {{ debugSnapshot.hls.buf.underruns }}</template>
+              <template v-if="debugSnapshot.hls.buf.byteAgeMs != null">
+                · 字节 {{ (debugSnapshot.hls.buf.byteAgeMs / 1000).toFixed(1) }}s 前
+              </template>
+              <template v-if="debugSnapshot.hls.buf.ladderStep > 0">· 阶梯 {{ debugSnapshot.hls.buf.ladderStep }}</template>
+            </span>
             <span
               v-if="debugSnapshot.hls.errFatal || debugSnapshot.hls.errWarn"
               :class="debugSnapshot.hls.errFatal ? 'text-hot' : 'text-warn'"
@@ -9547,9 +10166,9 @@ defineExpose({
             <span
               v-for="(f, i) in debugSnapshot.hls.fragsRaw"
               :key="i"
-              :class="f.ms > 3000 ? 'text-warn' : ''"
+              :class="f.ms > 3000 || (f.dur && f.ms > f.dur * 1000) ? 'text-warn' : ''"
               class="mr-2"
-            >{{ f.ms }}ms</span>
+            >{{ f.dur ? `${f.dur}s→${f.ms}ms` : `${f.ms}ms` }}</span>
           </div>
         </div>
       </div>

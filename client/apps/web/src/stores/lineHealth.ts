@@ -96,14 +96,28 @@ export function noteLineOk(site: string, name: string): void {
   writeAll(all)
 }
 
-/** 这条线路失败（起播超时/播放错误/预检判死）。 */
-export function noteLineFail(site: string, name: string): void {
+/**
+ * 这条线路失败（起播超时/播放错误/预检判死）。
+ *
+ * <p>weight（2026-12-05）：不是所有失败都一样重。
+ * "缓冲断流换线"很可能只是源站慢，记 0.5 分——否则一条慢但能用的线
+ * 会被越用越差（fail 累积 → 排最后 + 6s 短预算 → 更容易失败，正反馈）。
+ * 起播失败/4xx 这类硬错记满 1 分。
+ */
+export function noteLineFail(site: string, name: string, weight = 1): void {
   if (!site || !name) return
   const all = readAll()
   const k = keyOf(site, name)
   const cur = all[k] || { ok: 0, fail: 0, lastOkAt: 0, lastFailAt: 0 }
-  all[k] = { ...cur, fail: cur.fail + 1, lastFailAt: Date.now() }
+  all[k] = { ...cur, fail: cur.fail + Math.max(0, weight), lastFailAt: Date.now() }
   writeAll(all)
+}
+
+/** 24 小时前的失败只算一半：源站会修，旧失败不该压很久（noteLineOk 的对偶） */
+function decayedFail(e: LineHealthEntry): number {
+  const lastFailAt = Number(e.lastFailAt) || 0
+  if (!lastFailAt) return e.fail
+  return Date.now() - lastFailAt >= 24 * 3600 * 1000 ? e.fail / 2 : e.fail
 }
 
 /**
@@ -113,7 +127,8 @@ export function noteLineFail(site: string, name: string): void {
 export function lineScore(site: string, name: string): number {
   const e = getLineHealth(site, name)
   if (!e) return 0.5
-  const base = (e.ok + 1) / (e.ok + e.fail + 2)
+  const fail = decayedFail(e)
+  const base = (e.ok + 1) / (e.ok + fail + 2)
   const recent = e.lastOkAt && Date.now() - e.lastOkAt < 24 * 3600 * 1000 ? 0.15 : 0
   return base + recent
 }
@@ -129,15 +144,17 @@ export function sortLinesByHealth<T extends { name: string }>(site: string, line
  *
  *   · 未验证（<2 次记录）→ **默认预算**：4K 冷启动实测 10–14s，
  *     一上来就给短阈值会把正常慢源误杀；死链由起播前预检（2s）先拦。
- *   · 连续失败 ≥2 且从未成功 → 8s/6s：基本等于快速跳过
- *   · 成功过但失败占多数 → 12s/8s
+ *   · 连续失败 ≥2 且从未成功 → 8s/10s：快速跳过，但保留一个分片的时间
+ *     （2026-12-05 从 6s 提上来：慢源一个 10s 分片都可能下不完）
+ *   · 成功过但失败占多数 → 12s/10s
  *   · 稳定成功 → 默认预算（慢站保留 45s 上限）
  */
 export function lineBudget(site: string, name: string): { startup: number; stall: number } {
   const e = getLineHealth(site, name)
   if (!e || e.ok + e.fail < 2) return { startup: 0, stall: 0 }
-  if (e.ok === 0 && e.fail >= 2) return { startup: 8_000, stall: 6_000 }
-  if (e.ok > 0 && e.fail >= e.ok * 2) return { startup: 12_000, stall: 8_000 }
+  const fail = decayedFail(e)
+  if (e.ok === 0 && fail >= 2) return { startup: 8_000, stall: 10_000 }
+  if (e.ok > 0 && fail >= e.ok * 2) return { startup: 12_000, stall: 10_000 }
   return { startup: 0, stall: 0 }
 }
 

@@ -110,9 +110,10 @@ describe('#16：线路预检 + 看门狗分档 + 成功率排序', () => {
     expect(PLAY).toContain(':stall-timeout-ms="lineWatch.stall"')
   })
 
-  it('线路表按成功率排序，成功/失败都落盘', () => {
+  it('线路表按成功率排序，成功/失败都落盘（失败带权重，慢源记半分）', () => {
     expect(PLAY).toContain('sortLinesByHealth')
-    expect(PLAY).toContain('noteLineFail(site, name)')
+    expect(PLAY).toContain('noteLineFail(site, name, weight)')
+    expect(PLAY).toContain("kind === 'stall' || kind === 'timeout' ? 0.5 : 1")
     expect(PLAY).toContain('noteLineOk(site, flag.value)')
     expect(PLAY).toContain('lineBudget')
   })

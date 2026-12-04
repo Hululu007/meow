@@ -2253,11 +2253,18 @@ public class ApiServer {
             if ("/api/proxy/stream".equals(path)) {
                 /*
                  * 分片代理必须开闸：一个慢分片会把 handleStream 的线程占住最长
-                 * 45 秒（connect 15s + read 30s），而 HTTP 服务端只有 16 个线程
-                 * （TV 网关 24）。慢源并发一多，连 /api/health 都要排队。
-                 * 宁可直接 503 让播放器重试，也不让整台后端跟着卡。
+                 * 一分钟（connect 12s + 首字节护栏 20s + 正文 read 30s）。槽满
+                 * 时先等 500ms 吸收瞬时突发（hls 超时重试是 0 延迟的，一次慢片
+                 * 会瞬间叠好几个请求），仍拿不到才回 503 让播放器退避。
                  */
-                if (!STREAM_SLOTS.tryAcquire()) {
+                boolean slotOk;
+                try {
+                    slotOk = STREAM_SLOTS.tryAcquire(500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    slotOk = false;
+                }
+                if (!slotOk) {
                     /*
                      * 2026-11-24：这里以前静默回 503，用户只看到"进不去播放页"、
                      * 后台日志一片干净。现在记一条（节流 10 秒）并给 Retry-After，
@@ -2266,7 +2273,7 @@ public class ApiServer {
                     long now = System.currentTimeMillis();
                     if (now - STREAM_BUSY_LOGGED_AT > 10_000) {
                         STREAM_BUSY_LOGGED_AT = now;
-                        core.LogBuffer.warn("stream", "分片代理繁忙（12 槽已满），回 503 让播放器退避");
+                        core.LogBuffer.warn("stream", "分片代理繁忙（槽已满），回 503 让播放器退避");
                     }
                     ex.getResponseHeaders().set("Retry-After", "1");
                     sendText(ex, 503,
@@ -2284,6 +2291,10 @@ public class ApiServer {
                             System.currentTimeMillis() - streamT0,
                             st >= 400 ? "HTTP_" + st : null);
                 }
+                return;
+            }
+            if ("/api/proxy/prefetch".equals(path)) {
+                handleFragPrefetch(ex);
                 return;
             }
             if ("/api/proxy/image".equals(path)) {
@@ -15048,12 +15059,16 @@ public class ApiServer {
     /**
      * 同时在跑的分片代理上限。
      *
-     * <p>8 是"够 HLS 并行拉片、又给 API 留余量"的经验值：Chrome 同源并发是 6，
-     * 起播瞬间清单 + 分片 + 弹幕/封面会一起打进来。超过就直接 503——
-     * 让播放器重试，而不是让所有请求在无界队列里排队等 45 秒。
+     * <p>24（2026-12-05，原 12）：HTTP 工作线程有 48 个，12 只等于浏览器同源
+     * 并发 6 的 2 倍——多标签页 + hls 超时重试（0 延迟，一次慢片能瞬间叠 4 个
+     * 请求）会把 12 个槽瞬间打满，503 风暴又放大成换线。仍低于线程数，
+     * API/清单/弹幕永远有余量。
+     *
+     * <p>超过就直接 503——让播放器重试，而不是让所有请求在无界队列里排队
+     * 等满整个读超时。
      */
     private static final java.util.concurrent.Semaphore STREAM_SLOTS =
-            new java.util.concurrent.Semaphore(12, true);
+            new java.util.concurrent.Semaphore(24, true);
     /** 503 日志节流：槽位打满时每 10 秒最多记一条，避免刷爆环形缓冲。 */
     private static volatile long STREAM_BUSY_LOGGED_AT = 0;
 
@@ -15338,6 +15353,145 @@ public class ApiServer {
         }
     }
 
+    /* ------------------------------------------------------------------
+     * 分片预取（2026-12-05）
+     *
+     * 为什么在服务端做：hls.js 每个 level 同时只有一个分片在加载（串行），
+     * 客户端没法"多请求并发"；而源站常见的是**单连接限速**——服务端开
+     * 两条连接去拉"当前片 + 下一片"，总吞吐就能翻倍，还把下一片的
+     * 首字节延迟清零。客户端开 slow=1 才预取，避免快源白占内存。
+     * ------------------------------------------------------------------ */
+
+    /** 预取缓存上限（字节）；单片 >8MB 不缓存（4K 片也可能这么大，别撑爆） */
+    private static final int PREFETCH_MAX_BYTES = 64 * 1024 * 1024;
+    private static final int PREFETCH_MAX_ITEM_BYTES = 8 * 1024 * 1024;
+    /** 预取总量计数（PREFETCH 淘汰时同步扣减） */
+    private static final java.util.concurrent.atomic.AtomicLong PREFETCH_BYTES =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** LRU：访问序淘汰，get/put 都要走同一把锁（synchronizedMap 保证） */
+    private static final java.util.Map<String, byte[]> PREFETCH =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, byte[]>(
+                    64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, byte[]> e) {
+                    if (PREFETCH_BYTES.get() <= PREFETCH_MAX_BYTES) return false;
+                    PREFETCH_BYTES.addAndGet(-(long) e.getValue().length);
+                    return true;
+                }
+            });
+
+    /** 预取只用 2 条后台连接：再多就开始和当前播放抢带宽了 */
+    private static final java.util.concurrent.ExecutorService PREFETCH_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+                Thread t = new Thread(r, "frag-prefetch");
+                t.setDaemon(true);
+                return t;
+            });
+
+    private static void prefetchPut(String url, byte[] data) {
+        if (data == null || data.length == 0 || data.length > PREFETCH_MAX_ITEM_BYTES) return;
+        byte[] old = PREFETCH.put(url, data);
+        if (old != null) PREFETCH_BYTES.addAndGet((long) data.length - old.length);
+        else PREFETCH_BYTES.addAndGet((long) data.length);
+    }
+
+    /** 取走（一次性）：预取的字节就是为这一次请求准备的 */
+    private static byte[] prefetchTake(String url) {
+        byte[] d = PREFETCH.remove(url);
+        if (d != null) PREFETCH_BYTES.addAndGet(-(long) d.length);
+        return d;
+    }
+
+    /** 分片响应的 Content-Type（预取命中时本地拼，不再问上游） */
+    private static String fragContentType(String url) {
+        String p = url.toLowerCase();
+        int q = p.indexOf('?');
+        if (q > 0) p = p.substring(0, q);
+        if (p.endsWith(".ts")) return "video/mp2t";
+        return "video/mp4";
+    }
+
+    /**
+     * 后台拉一片进 LRU。失败静默：预取只是加速，失败就当没这回事，
+     * 播放器到时候正常走 /api/proxy/stream。
+     */
+    private static void prefetchOne(String url, String referer, String ua, String extraHeaders) {
+        try {
+            if (PREFETCH.containsKey(url)) return;
+            HttpURLConnection c = openStream(url, referer, ua);
+            c.setConnectTimeout(12_000);
+            c.setReadTimeout(20_000);
+            applyExtraHeaders(c, parseHeaderMap(extraHeaders));
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) {
+                c.disconnect();
+                return;
+            }
+            java.io.InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16_384];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+                if (bos.size() > PREFETCH_MAX_ITEM_BYTES) break;
+            }
+            in.close();
+            c.disconnect();
+            prefetchPut(url, bos.toByteArray());
+        } catch (Exception e) {
+            core.LogBuffer.warn("stream", "prefetch fail " + core.LogBuffer.scrub(url)
+                    + " " + e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * GET /api/proxy/prefetch?url=...&url2=...&referer=&ua=&headers=
+     *
+     * <p>客户端在慢源模式里，每播完一片就把下一片的地址递过来；
+     * 这条端点把预取排队后立刻返回，不占分片代理的槽（拉片在 PREFETCH_POOL）。
+     */
+    private static void handleFragPrefetch(HttpExchange ex) throws IOException {
+        Map<String, String> q = query(ex);
+        String url = q.get("url");
+        if (url == null || url.isEmpty()) {
+            sendJson(ex, 400, "{\"code\":-1,\"msg\":\"url required\"}");
+            return;
+        }
+        if (!core.UrlSafety.isSafeMediaUrl(url)) {
+            sendJson(ex, 403, "{\"code\":-1,\"msg\":\"url not allowed\"}");
+            return;
+        }
+        // 只有明确的视频分片才值得预取：清单/密钥请求会被立即消费，预取纯浪费
+        if (!looksVideoUrl(url)) {
+            sendJson(ex, 200, "{\"code\":0,\"msg\":\"not a fragment, skipped\"}");
+            return;
+        }
+        String referer = q.getOrDefault("referer", "");
+        String ua = q.getOrDefault("ua", "");
+        if (referer.isEmpty()) referer = defaultHeader("Referer");
+        if (ua.isEmpty()) ua = defaultHeader("User-Agent");
+        if (ua.isEmpty()) ua = "Mozilla/5.0";
+        String extraHeaders = normalizeExtraHeaders(q.get("headers"));
+        String url2 = q.getOrDefault("url2", "");
+        // lambda 只捕 effectively-final：上面给过默认值的变量要复制一份
+        final String fr = referer;
+        final String fu = ua;
+        final String fu2 = url2;
+        final String fh = extraHeaders;
+        boolean hit = PREFETCH.containsKey(url);
+        if (!hit) {
+            PREFETCH_POOL.execute(() -> prefetchOne(url, fr, fu, fh));
+        }
+        if (!url2.isEmpty() && core.UrlSafety.isSafeMediaUrl(url2)
+                && looksVideoUrl(url2) && !PREFETCH.containsKey(url2)) {
+            PREFETCH_POOL.execute(() -> prefetchOne(url2, fr, fu, fh));
+        }
+        sendJson(ex, 200, "{\"code\":0,\"hit\":" + hit
+                + ",\"cached\":" + PREFETCH.size()
+                + ",\"bytes\":" + PREFETCH_BYTES.get() + "}");
+    }
+
     private static void handleStream(HttpExchange ex) throws IOException {
         Map<String, String> q = query(ex);
         String url = q.get("url");
@@ -15375,6 +15529,26 @@ public class ApiServer {
         String extraHeaders = normalizeExtraHeaders(q.get("headers"));
         java.util.Map<String, String> extraMap = parseHeaderMap(extraHeaders);
 
+        /*
+         * 分片预取命中（2026-12-05）：内存直吐，TTFB≈0。
+         * 只对"无 Range 的视频分片"生效——mp4 按 Range 拉的部分请求，内存里
+         * 那份整片数据对不上偏移，宁可回源也别给错数据。
+         */
+        if (range == null && looksVideoUrl(url)) {
+            byte[] pre = prefetchTake(url);
+            if (pre != null) {
+                core.Trace.count("stream.prefetch", true, 1, null);
+                applyCors(ex);
+                Headers preOut = ex.getResponseHeaders();
+                preOut.set("Content-Type", fragContentType(url));
+                preOut.set("Accept-Ranges", "bytes");
+                ex.sendResponseHeaders(200, pre.length);
+                ex.getResponseBody().write(pre);
+                ex.close();
+                return;
+            }
+        }
+
         // 手动跟随重定向，而不是让 HttpURLConnection 自己跟：
         // 自动跟随的连接目标不经任何检查，一个公网 URL 跳 302 到
         // http://169.254.169.254/ 就能读到云凭据。每一跳都用严格档复核。
@@ -15388,8 +15562,14 @@ public class ApiServer {
                 c = openStream(mapped[0], referer, ua);
                 if (!mapped[1].isEmpty()) c.setRequestProperty("Host", mapped[1]);
                 c.setInstanceFollowRedirects(false);
-                c.setConnectTimeout(15_000);
-                c.setReadTimeout(30_000);
+                /*
+                 * 首字节护栏（2026-12-05）：connect 12s / 等头 20s。
+                 * 客户端 TTFB 是 15s——它先超时就会掐断连接，但**槽还在我们手里**，
+                 * 上游慢时这个槽要被白占 30~45s。把头阶段压到 20s（拿不到头就
+                 * 504 释放），正文阶段在拿到响应码后再放宽到 30s。
+                 */
+                c.setConnectTimeout(12_000);
+                c.setReadTimeout(20_000);
                 c.setRequestProperty("User-Agent", ua);
                 if (!referer.isEmpty()) c.setRequestProperty("Referer", referer);
                 if (range != null) c.setRequestProperty("Range", range);
@@ -15422,8 +15602,8 @@ public class ApiServer {
                     }
                     c = (HttpURLConnection) new URL(current).openConnection();
                     c.setInstanceFollowRedirects(false);
-                    c.setConnectTimeout(15_000);
-                    c.setReadTimeout(30_000);
+                    c.setConnectTimeout(12_000);
+                    c.setReadTimeout(20_000);
                     c.setRequestProperty("User-Agent", ua);
                     if (!referer.isEmpty()) c.setRequestProperty("Referer", referer);
                     if (range != null) c.setRequestProperty("Range", range);
@@ -15441,8 +15621,8 @@ public class ApiServer {
                         }
                         c = (HttpURLConnection) new URL(current).openConnection();
                         c.setInstanceFollowRedirects(false);
-                        c.setConnectTimeout(15_000);
-                        c.setReadTimeout(30_000);
+                        c.setConnectTimeout(12_000);
+                        c.setReadTimeout(20_000);
                         c.setRequestProperty("User-Agent", ua);
                         if (!referer.isEmpty()) c.setRequestProperty("Referer", referer);
                         if (range != null) c.setRequestProperty("Range", range);
@@ -15488,6 +15668,13 @@ public class ApiServer {
             return;
         }
         Headers out = ex.getResponseHeaders();
+        // 头阶段已过（首字节护栏解除）→ 正文放宽到 30s：慢源一片 30s 内
+        // 字节间隔是正常的，只在真正断流 30s 时才放弃
+        try {
+            c.setReadTimeout(30_000);
+        } catch (Exception ignored) {
+            /* 连接可能已被对端关闭 */
+        }
         String ct = c.getContentType();
         // 用最终地址（跟随重定向之后）判断与解析相对路径：
         // 源站常见 302 到另一个主机/目录，拿最初的 url 当基准会把分片拼错。

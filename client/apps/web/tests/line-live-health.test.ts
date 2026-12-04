@@ -27,11 +27,20 @@ describe('线路健康（#16）：失败记忆/短看门狗/排序', () => {
     expect(lineBudget('s', 'A')).toEqual({ startup: 0, stall: 0 })
   })
 
-  it('连续失败 2 次且从未成功 → 8s/6s 短预算', () => {
+  it('连续失败 2 次且从未成功 → 8s/10s 短预算（停播档 2026-12-05 提到 10s）', () => {
     noteLineFail('s', 'A')
     noteLineFail('s', 'A')
     expect(getLineHealth('s', 'A')?.fail).toBe(2)
-    expect(lineBudget('s', 'A')).toEqual({ startup: 8_000, stall: 6_000 })
+    expect(lineBudget('s', 'A')).toEqual({ startup: 8_000, stall: 10_000 })
+  })
+
+  it('慢源类失败记半分：两次 stall 不触发"从未成功"短预算', () => {
+    // 一条只是慢的线不该被记账毒性打成死链（2026-12-05）
+    noteLineFail('s', 'SLOW', 0.5)
+    noteLineFail('s', 'SLOW', 0.5)
+    noteLineFail('s', 'SLOW', 0.5)
+    expect(getLineHealth('s', 'SLOW')?.fail).toBe(1.5)
+    expect(lineBudget('s', 'SLOW')).toEqual({ startup: 0, stall: 0 })
   })
 
   it('成功一次把失败折半：源修好后不被旧失败压太久', () => {
