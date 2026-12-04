@@ -116,6 +116,57 @@ describe('设置页左侧导航与右侧分区一一对应', () => {
     const orphan = nav.filter((i) => !secIds.has(i.id)).map((i) => i.id)
     expect(orphan, `导航里有这些项，但模板里找不到对应 section：${orphan.join(', ')}`).toEqual([])
   })
+
+  /*
+   * 2026-12-04：用户口径是"设置页摸不到头脑"。原来「桌面端行为」夹在
+   * 「运行时」和「搜索与源」之间 —— 它讲的是这个壳长什么样/怎么退出，
+   * 与「外观」同族，却把"换源"这条主路径打断了。
+   */
+  it('「桌面端行为」归在外观族（外观 → 桌面端行为 → 存储）', () => {
+    const nav = parseNav(readSettings()).map((i) => i.id)
+    const i = nav.indexOf('appearance')
+    expect(i, '找不到 appearance').toBeGreaterThan(-1)
+    expect(nav[i + 1], '桌面端行为应紧跟外观').toBe('desktop')
+    expect(nav[i + 2], '存储应紧跟桌面端行为').toBe('storage')
+  })
+})
+
+/**
+ * 「搜索与源」内部的分组顺序（2026-12-04 重排）。
+ *
+ * 用户的问题只有一个："某部剧搜不到 / 我想换个源"。所以顺序必须是
+ * 换源 → 源更新 → 站点与健康（含出站体检入口）→ 运行时 → 搜索行为；
+ * 把技术项（运行时/缓存）夹在换源前面，用户会以为设置页在讲别的事。
+ */
+describe('「搜索与源」分组顺序', () => {
+  it('分组标题按 换源→源更新→站点明细与源健康→运行时与过滤→搜索行为 排列', () => {
+    const src = readSettings()
+    const tpl = src.slice(src.indexOf('<template>'))
+    const start = tpl.indexOf('data-sec="source"')
+    const end = tpl.indexOf('data-sec="live"')
+    expect(start, '找不到 source 分区').toBeGreaterThan(-1)
+    expect(end, '找不到 live 分区').toBeGreaterThan(start)
+    const body = tpl.slice(start, end)
+    const groups = [...body.matchAll(/<span class="font-medium text-ink-2">([^<]+)<\/span>/g)]
+      .map((m) => m[1].trim())
+    expect(groups).toEqual([
+      '换源',
+      '源更新',
+      '站点明细与源健康',
+      '运行时与过滤',
+      '搜索行为',
+    ])
+  })
+
+  it('出站体检有从源侧直达的入口（面板仍在维护区，不重复实现）', () => {
+    const src = readSettings()
+    const tpl = src.slice(src.indexOf('<template>'))
+    const body = tpl.slice(tpl.indexOf('data-sec="source"'), tpl.indexOf('data-sec="live"'))
+    expect(body, '源区缺少「出站体检」跳转').toContain('出站体检')
+    expect(body).toContain("gotoSelector('[data-egress]')")
+    // 锚点必须在维护区的出站端口块上，否则跳过去是空的
+    expect(src).toContain('data-egress class="set-sub')
+  })
 })
 
 describe('设置页不再重复提供片库管理', () => {

@@ -570,11 +570,13 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
   { group: '连接', items: ['后端地址'] },
   {
     group: '搜索与源',
+    items: ['配置地址', '导入方式', '清空搜索缓存', '重置源健康'],
+  },
+  {
+    // 「换源」与「搜索怎么跑」是两件事：手机屏窄，混在一节要滚很久才能找到
+    // 缓存/线程（2026-12-04 与桌面端同口径拆开）
+    group: '搜索行为',
     items: [
-      '配置地址',
-      '导入方式',
-      '清空搜索缓存',
-      '重置源健康',
       '结果缓存-命中',
       '结果缓存-空结果',
       '结果缓存-失败',
@@ -2698,9 +2700,14 @@ void loadDmLocal()
 //
 // 这是「导入别人的 CatVod 配置」的入口。没有它，只有 curl 能加源——
 // 三个端（Web/PC/TV）都等于没有这个能力。
-// 源导入输入框预填一个可用的示例地址；用户仍要自己点「预览/导入」。
-// 连接设置弹层只在用户**改过**输入框时才沿用它，避免 TV 首连时被默认值带着走。
-const cfgUrl = ref('http://肥猫.net')
+//
+// ★ 2026-12-04：默认值从「示例地址 http://肥猫.net」改成空 + placeholder。
+//   原因：多仓用户切到肥猫后重开设置页，看到输入框里是"肥猫"，
+//   分不清是"我没填的示例"还是"当前源"（用户报障"源连接变成肥猫"）。
+//   空框 + 灰字示例既保留引导，又不会冒充真实配置；有持久化的多仓索引时
+//   由 loadDepotCache 回填真实索引地址。
+//   连接设置弹层依旧只在用户**改过**输入框时才沿用它，避免 TV 首连被带入。
+const cfgUrl = ref('')
 const cfgUrlDirty = ref(false)
 /**
  * 正在预览的是多仓里的哪个子仓（空 = 直接导入输入框地址）。
@@ -2969,6 +2976,14 @@ async function loadDepotCache() {
       depotEntries.value = []
       depotMsg.value = ''
       return
+    }
+    /*
+     * 输入框空且用户没改过 → 回填**持久化的索引地址**。
+     * 重启后内存里的 lastImport 已经没了，靠这份缓存才能让用户看到"我的源是哪个"，
+     * 而不是一个空白框（或以前那个会被误认成当前源的示例地址）。
+     */
+    if (!cfgUrlDirty.value && !cfgUrl.value.trim() && depotIndex.value) {
+      cfgUrl.value = depotIndex.value
     }
     if (r.entries?.length) {
       depotEntries.value = r.entries
@@ -5783,13 +5798,14 @@ const NAV_ITEMS = [
   { id: 'plugin', label: '本机插件', desktopOnly: true },
   { id: 'localexec', label: '本机执行', tvOnly: true },
   { id: 'runtime', label: '运行时' },
-  // 托盘/关闭行为只在 PC 上有意义；Web 起不了托盘，TV 壳也不是这个交互
-  { id: 'desktop', label: '桌面端行为', desktopOnly: true },
   { id: 'source', label: '搜索与源' },
   { id: 'live', label: '直播源' },
   { id: 'play', label: '播放' },
   { id: 'danmaku', label: '弹幕' },
   { id: 'appearance', label: '外观' },
+  // 托盘/关闭行为是"这个壳长什么样、怎么退出"，与外观同族；
+  // 原来夹在「运行时」和「搜索与源」之间，把"换源"这条主路径打断了
+  { id: 'desktop', label: '桌面端行为', desktopOnly: true },
   { id: 'storage', label: '存储' },
   { id: 'sync', label: 'WebDAV' },
   { id: 'ai', label: 'AI' },
@@ -6338,6 +6354,23 @@ async function gotoSelector(sel: string) {
   navLock = Date.now() + 1200
   flashSection(el)
   jumpToEl(el)
+  /*
+   * TV：跳转后必须把焦点一起交过去。
+   *
+   * 遥控器点「出站体检」时，焦点还停在源区那个按钮上，而页面已经滚到
+   * 维护区 —— 用户按方向键会从"屏幕外面"开始选，看起来像遥控器失灵。
+   * 优先给目标块里第一个可聚焦控件（如「开始检测」），没有就退回分区第一个。
+   */
+  const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+  if (tvMode && typeof w.__meowTvFocus === 'function') {
+    const target =
+      el.querySelector<HTMLElement>('button, input, select, [tabindex]') ||
+      sec?.querySelector<HTMLElement>('button, input, select, [tabindex]')
+    if (target) {
+      await nextTick()
+      w.__meowTvFocus(target, true)
+    }
+  }
 }
 
 // 滚到「直播源」时补拉：点导航由 scrollToSec 触发，纯滚动由这里补
@@ -7666,39 +7699,6 @@ onBeforeUnmount(() => {
       </template>
       </section>
 
-    <!-- ══════════ 桌面端行为（仅 PC）══════════ -->
-    <section v-if="desktop" data-sec="desktop" class="set-card shrink-0">
-      <template v-if="visitedSec('desktop')">
-      <div class="set-head">
-        <h2 class="set-title">桌面端行为</h2>
-        <span class="set-hint">Windows 桌面版 · 托盘与退出</span>
-      </div>
-      <div class="set-grid set-grid-narrow">
-        <TileSelect
-          :model-value="prefs.closeToTray ? 'on' : 'off'"
-          label="关闭窗口时最小化到托盘"
-          :options="onOff"
-          @update:model-value="(v) => update('closeToTray', v === 'on')"
-        />
-      </div>
-      <div class="mt-2 flex flex-wrap items-center gap-2">
-        <button
-          class="rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover"
-          @click="resetTrayHint"
-        >
-          再次显示关闭提示
-        </button>
-        <span class="text-[11px] text-ink-3">只清除「已提示」标记，不改关闭行为</span>
-      </div>
-      <p v-if="trayHintMsg" class="mt-1.5 set-hint">{{ trayHintMsg }}</p>
-      <p class="mt-1.5 set-hint">
-        默认开：点窗口 X 只是收进系统托盘，后端与播放不会中断；想彻底退出请用托盘右键菜单。
-        关掉后点 X 会直接退出应用。
-      </p>
-    
-      </template>
-      </section>
-
     <!-- ══════════ 搜索与源 ══════════
       ★ 这一区在 2026-10-30 重构时合并了三处：
         · 「网络」区的配置源 + JS 运行时（它们与 DNS 无关，决定"有哪些源、怎么执行"）
@@ -7715,16 +7715,14 @@ onBeforeUnmount(() => {
 
       <!-- ── 源配置 ── -->
       <div class="set-sub">
-        <span class="font-medium text-ink-2">配置源</span>
-        <span>
-          读取后可「切换」（换整份配置）或「并入」（保留现有站点）；多个点播源在首页左上角站点名切换
-        </span>
+        <span class="font-medium text-ink-2">换源</span>
+        <span>读取 → 看清会换成什么 → 确认导入；多仓索引先选一个仓</span>
       </div>
       <div class="flex flex-wrap items-center gap-2.5">
         <span class="w-16 shrink-0 text-xs text-ink-3">配置地址</span>
         <input
           v-model="cfgUrl"
-          placeholder="https://example.com/config.json"
+          placeholder="https://example.com/config.json（多仓索引也行）"
           class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-field px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
           title="CatVod 形状的 JSON 配置地址；也接受多仓（含 urls 数组）"
           @input="onCfgUrlInput"
@@ -7746,7 +7744,7 @@ onBeforeUnmount(() => {
             <circle cx="12" cy="12" r="9" />
             <path d="M12 7v5l3 2" />
           </svg>
-          <span>历史</span>
+          <span class="max-sm:hidden">历史</span>
         </button>
         <button
           class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
@@ -7779,8 +7777,11 @@ onBeforeUnmount(() => {
         或只清 Spider 实例缓存让下次请求重新 init（重拉 ext 指向的域名池）。
         定时检查默认关闭：只提示、不自动应用，避免冲掉本地多实例。
       -->
-      <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
-        <span class="shrink-0 text-ink-3">源更新</span>
+      <div class="set-sub mt-3 border-t border-line pt-3">
+        <span class="font-medium text-ink-2">源更新</span>
+        <span>只对比或清缓存，不重新导入；确认要更新再用上面的「读取」</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
         <button
           class="rounded-md border border-line bg-field px-2.5 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover disabled:opacity-40"
           :disabled="sourceBusy || refreshBusy"
@@ -8162,6 +8163,10 @@ onBeforeUnmount(() => {
            这一条比"导入成功但源都搜不到"有用得多。 -->
       <p v-if="cfgEgressHint" class="mt-1.5 text-[11px] leading-relaxed text-amber-400">
         {{ cfgEgressHint }}
+        <button
+          class="ml-1 underline decoration-dotted underline-offset-2"
+          @click="gotoSelector('[data-egress]')"
+        >查看出站体检</button>
       </p>
       <p v-else-if="cfgSummary" class="mt-1.5 text-[11px] text-ink-3">
         上次导入：{{ cfgSummary.sites }}/{{ cfgSummary.total }} 站
@@ -8255,7 +8260,7 @@ onBeforeUnmount(() => {
       <!-- ── 站点明细与源健康 ── -->
       <div class="set-sub mt-3 border-t border-line pt-3">
         <span class="font-medium text-ink-2">站点明细与源健康</span>
-        <span>看哪些源失效、停用它们，或让全部重新参与</span>
+        <span>搜不到 / 一直空时先看这里：停掉坏源，或用右侧「出站体检」查端口</span>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <!--
@@ -8270,9 +8275,20 @@ onBeforeUnmount(() => {
         >
           {{ showSites ? '收起站点' : `站点明细（${store.sites.length}）` }}
         </button>
+        <!--
+          出站体检面板本来在「维护 → 出站端口」。从"源搜不到"出发的用户
+          不会去维护区找，所以这里给一个直接跳转（面板不重复实现）。
+        -->
+        <button
+          class="rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover"
+          title="检测源站 / 直播端口从部署机是否可达（飞牛防火墙常见拦出站）"
+          @click="gotoSelector('[data-egress]')"
+        >
+          出站体检
+        </button>
         <span class="text-[11px] text-ink-3">
           逐个看/停用源、批量处理失效源。<span class="text-ink-2">只能停用，不能删除</span>；
-          要彻底去掉某个站，请在源配置里删掉后重新导入（选「替换」）
+          要彻底去掉某个站，请在源配置里删掉后重新导入（选「切换」）
         </span>
       </div>
       <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -8332,9 +8348,10 @@ onBeforeUnmount(() => {
           @update:model-value="(v) => { filterAds = v === 'on'; saveAdvanced() }"
         />
       </div>
+      <!-- 原三段解释压成一句：技术细节（上游只用于嗅探器防跳转、整条 CDN 会误杀）
+           是维护者判断，不该占用户三行 -->
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
-        广告过滤按 <code class="rounded bg-field px-1">ads</code> 表丢弃 m3u8 里的分片；
-        这项不是上游语义（上游只用于嗅探器防跳转），配置里若写了整条 CDN 会误杀，默认关闭。
+        按 <code class="rounded bg-field px-1">ads</code> 表丢弃 m3u8 分片；配错会误杀整条 CDN，默认关闭。
       </p>
       <p v-if="advMsg" class="mt-1 text-[11px]" :class="advMsg.startsWith('已') ? 'text-ok' : 'text-hot'">
         {{ advMsg }}
@@ -8348,7 +8365,7 @@ onBeforeUnmount(() => {
            与"有哪些源"是同一个问题的两面，所以同区。 -->
       <div class="set-sub">
         <span class="font-medium text-ink-2">搜索行为</span>
-        <span>一次向多少个源发请求、结果怎么显示</span>
+        <span>线程与展示、噪音过滤、结果缓存 —— 都只影响"搜得多快、结果怎么排"</span>
       </div>
       <div class="set-grid">
         <TileSelect
@@ -8379,9 +8396,10 @@ onBeforeUnmount(() => {
            ★ 为什么是"填词表"而不是"开关 + 固定词表"：
              该滤掉的词因剧而异（看国产剧要滤"解说"，看番要滤"AMV/MAD"），
              固定词表必然一边漏一边误伤。空表 = 不过滤，只有一个开关。 -->
-      <div class="set-sub mt-3">
-        <span class="font-medium text-ink-2">噪音过滤</span>
-        <span>命中片名或备注就隐藏，避免搜剧时冒出解说/花絮</span>
+      <!-- 子标题：从属于上面的「搜索行为」，不占平级分节的视觉权重 -->
+      <div class="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px] text-ink-3">
+        <span class="font-medium">噪音过滤</span>
+        <span class="opacity-80">命中片名或备注就隐藏，避免搜剧时冒出解说/花絮</span>
       </div>
       <div class="rounded-md bg-field px-3 py-2.5">
         <!-- 模式放最前：它决定"填了词表之后到底发生什么"，
@@ -8438,9 +8456,10 @@ onBeforeUnmount(() => {
            所以文案里点明「后端」，避免误以为只影响本机。
            用 TileSelect 而不是原生 select：本区其他项都是磁贴，
            混一个原生下拉会在高度、圆角、点击反馈上都不一致。 -->
-      <div class="set-sub">
-        <span class="font-medium text-ink-2">结果缓存</span>
-        <span>同一关键词再次搜索时直接用这份，不等重跑</span>
+      <!-- 子标题：从属于上面的「搜索行为」 -->
+      <div class="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px] text-ink-3">
+        <span class="font-medium">结果缓存</span>
+        <span class="opacity-80">同一关键词再次搜索时直接用这份，不等重跑</span>
       </div>
       <div class="set-grid">
         <TileSelect
@@ -9066,6 +9085,39 @@ onBeforeUnmount(() => {
         :mode="resolveMode(prefs.themeMode)"
         @update:model-value="(v) => update('wallpaper', v)"
       />
+    
+      </template>
+      </section>
+
+    <!-- ══════════ 桌面端行为（仅 PC）══════════ -->
+    <section v-if="desktop" data-sec="desktop" class="set-card shrink-0">
+      <template v-if="visitedSec('desktop')">
+      <div class="set-head">
+        <h2 class="set-title">桌面端行为</h2>
+        <span class="set-hint">Windows 桌面版 · 托盘与退出</span>
+      </div>
+      <div class="set-grid set-grid-narrow">
+        <TileSelect
+          :model-value="prefs.closeToTray ? 'on' : 'off'"
+          label="关闭窗口时最小化到托盘"
+          :options="onOff"
+          @update:model-value="(v) => update('closeToTray', v === 'on')"
+        />
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <button
+          class="rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover"
+          @click="resetTrayHint"
+        >
+          再次显示关闭提示
+        </button>
+        <span class="text-[11px] text-ink-3">只清除「已提示」标记，不改关闭行为</span>
+      </div>
+      <p v-if="trayHintMsg" class="mt-1.5 set-hint">{{ trayHintMsg }}</p>
+      <p class="mt-1.5 set-hint">
+        默认开：点窗口 X 只是收进系统托盘，后端与播放不会中断；想彻底退出请用托盘右键菜单。
+        关掉后点 X 会直接退出应用。
+      </p>
     
       </template>
       </section>
@@ -10027,7 +10079,8 @@ onBeforeUnmount(() => {
         （fnOS）防火墙拦了**出站**端口——用户放行几个端口后同一批源立刻可用。
         这里给两个可行动信息：探活结果（哪个端口连不上）+ 运行时失败画像。
         放在「维护」而不是「连接」：它回答的是"为什么源不可用"，不是"后端在哪"。 -->
-      <div class="set-sub mt-3 border-t border-line pt-3">
+      <!-- data-egress：跨区跳转锚点（「搜索与源」里的「出站体检」按钮定位到这里） -->
+      <div data-egress class="set-sub mt-3 border-t border-line pt-3">
         <span class="font-medium text-ink-2">出站端口</span>
         <span>检测源站/直播端口从部署机是否可达</span>
         <span class="flex-1" />

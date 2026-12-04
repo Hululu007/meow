@@ -118,6 +118,15 @@ describe('手机扫码页与设置页配置项对齐', () => {
     expect(missing, `字段表引用了不存在的元素：${missing.join(', ')}`).toEqual([])
   })
 
+  it('导入方式与桌面端同语义：默认切换（replace），不能把「追加」标成推荐', () => {
+    const src = readFileSync(PUSH, 'utf8')
+    // 桌面端默认 replace（切换），手机页原来把「追加」标成推荐、默认值也是 merge。
+    // 用户在手机上选"推荐"结果站点表被合并，看起来像"没换源"（2026-12-04 统一）
+    expect(src, '手机页仍把「追加」标成推荐').not.toContain('追加（推荐）')
+    expect(src, '手机页导入方式少了「切换（推荐）」').toContain('切换（推荐）')
+    expect(src, '手机页 /push 默认值仍是 merge').toContain("||'replace'")
+  })
+
   it('密度必须三键联写（否则档位与参数会不一致）', () => {
     const src = readFileSync(PUSH, 'utf8')
     // 选档后要同时补 duration/area —— 只写 density 会得到
@@ -242,8 +251,9 @@ describe('扫码弹层清单与手机页分组一致', () => {
     }
 
     // 组数是"源码结构还能被解析出来"的哨兵：数字对不上说明解析规则失效或
-    // 手机页被改坏了。加新分组时同步改这里（2026-11-05 加了「直播源」，2026-11-11 加了「维护」）。
-    expect(phone.size, '解析手机页失败（源码结构变了？）').toBe(11)
+    // 手机页被改坏了。加新分组时同步改这里（2026-11-05 加了「直播源」，2026-11-11 加了「维护」，
+    // 2026-12-04 把「搜索行为」从「搜索与源」拆成独立分组）。
+    expect(phone.size, '解析手机页失败（源码结构变了？）').toBe(12)
     for (const [group, items] of dialog) {
       const real = phone.get(group)
       expect(real, `手机页没有「${group}」这一组`).toBeTruthy()

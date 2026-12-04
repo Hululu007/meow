@@ -1,9 +1,14 @@
 /**
- * 源导入输入框预填（2026-11-12）。
+ * 源导入输入框预填（2026-11-12，2026-12-04 改为"空 + placeholder"）。
  *
- * 需求：源导入框默认显示一个可用示例地址，但**不自动导入**——用户仍要
- * 自己点「读取并预览」。另外 TV 连接设置弹层不能在用户没改过输入框时
- * 被这个默认值带着走（否则保存连接等于悄悄导入了示例源）。
+ * 需求演变：
+ *  - 原做法：默认值显示一个可用示例地址（http://肥猫.net），但不自动导入。
+ *  - 2026-12-04：用户切到肥猫仓后重开设置页，看到输入框里是"肥猫"，
+ *    分不清是"我没填的示例"还是"当前源"。默认值因此改空，示例只留在
+ *    placeholder；有多仓索引缓存时回填**真实索引地址**（见 loadDepotCache）。
+ *
+ * 另一条约束不变：TV 连接设置弹层不能在用户没改过输入框时被带入内容
+ * （否则保存连接等于悄悄导入了示例源）。
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -13,10 +18,18 @@ const SRC = join(__dirname, '..', 'src')
 const view = readFileSync(join(SRC, 'views', 'SettingsView.vue'), 'utf8')
 
 describe('源导入输入框', () => {
-  it('默认值是 http://肥猫.net，且两处输入框都标记了"用户改过"', () => {
-    expect(view).toContain("const cfgUrl = ref('http://肥猫.net')")
+  it('默认空 + 示例只在 placeholder；两处输入框都标记了"用户改过"', () => {
+    expect(view).toContain("const cfgUrl = ref('')")
+    expect(view).toContain('（多仓索引也行）')
     // 本机执行（未启用/已启用两态各一个）+ 搜索与源，全部共用 cfgUrl
     expect((view.match(/@input="onCfgUrlInput"/g) || []).length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('重启后从多仓缓存回填真实索引地址（不靠进程内 lastImport）', () => {
+    expect(view).toContain(
+      'if (!cfgUrlDirty.value && !cfgUrl.value.trim() && depotIndex.value)',
+    )
+    expect(view).toContain('cfgUrl.value = depotIndex.value')
   })
 
   /**
