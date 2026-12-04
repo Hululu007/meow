@@ -38,7 +38,7 @@ import { isIosPhone } from '@/compat/ua'
 import { hasFinePointer, isFnosAppWebView, isIosShell, isTvShell } from '@/compat/shell'
 import { cleanDmTitle, epBadgeOf } from '@/utils/dmTitle'
 import { seekOutsideProduced } from '@/utils/transcodeSeek'
-import { addSpan } from '@/trace'
+import { addSpan, currentTraceId } from '@/trace'
 import { panelMediaLine, type MediaSourceInfo } from '@/utils/mediaInfo'
 import { reportPlayerEvent } from '@/api/playerEvents'
 import { assToVtt, srtToVtt, subtitleFormat, type MiddleSegment, type SubTrack } from '@/api/playExtras'
@@ -1817,6 +1817,8 @@ const debugOn = ref(false)
 const debugCloseEl = ref<HTMLButtonElement | null>(null)
 /** hls.js 的分片加载历史（最近 8 条，用于看哪个分片慢） */
 const fragLog = ref<Array<{ t: number; ms: number; level: number; ok: boolean }>>([])
+/** HLS 错误累计（致命 / 非致命分开）——面板上的「最近一条」之外，给个总数 */
+const hlsErrCount = ref({ fatal: 0, warn: 0 })
 /** 距今多少毫秒开始准备（换源到 loadedmetadata） */
 const loadStartedAt = ref(0)
 const firstFrameMs = ref<number | null>(null)
@@ -1843,6 +1845,14 @@ function fmtBandwidth(kbps: number): string {
 
 function toggleDebug() {
   debugOn.value = !debugOn.value
+  /*
+   * 面板打开时关掉弹幕层（2026-12-04）。
+   *
+   * 弹幕 canvas 挂在 stage 里（`z-index:20`），面板即使 Teleport 到 body、
+   * z-index 抬到 60 也压不住它 —— 实测面板里能清楚看到弹幕文字。直接
+   * 用现成的开关把整层藏掉；关闭面板时按用户弹幕开关(dmOn)恢复。
+   */
+  dm.value?.setEnabled(debugOn.value ? false : dmOn.value)
   if (debugOn.value) {
     refreshDebug(true)
     /*
@@ -1867,6 +1877,13 @@ function toggleDebug() {
 }
 
 /** 采集一次快照（不依赖响应式，供面板和 MCP 共用） */
+/** 调试面板的采集时刻（HH:MM:SS）：4Hz 刷新，但数字不跳时也能看出数据是活的 */
+function stampOf(ms: number): string {
+  const d = new Date(ms)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
 function collectDebug() {
   const v = video.value
   const h = hls.value
@@ -1882,20 +1899,41 @@ function collectDebug() {
 
   const levels = h?.levels || []
   const cur = h?.currentLevel ?? -1
+  // hls.js 不一定给 attrs.CODECS，有些流只填 codecSet（如 "avc1.640028,mp4a.40.2"）
+  const lv = cur >= 0
+    ? (levels[cur] as unknown as { attrs?: { CODECS?: string }; codecSet?: string } | undefined)
+    : undefined
+  const codecs = lv ? lv.attrs?.CODECS || lv.codecSet || '' : ''
+  // 音频编码从 CODECS 里挑（清单只给组合串，如 "avc1.640028,mp4a.40.2"）
+  const audioCodec = codecs
+    .split(',')
+    .map((s) => s.trim())
+    .find((c) => /^(mp4a|ac-3|ec-3|opus|flac|mp3)/i.test(c)) || ''
+  // 音频已解码字节数：AC3/DTS「有画面没声音」时它恒 0（Chrome 系私有属性）
+  const audioDecoded = (
+    v as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }
+  ).webkitAudioDecodedByteCount
+  const frags = fragLog.value.map((f) => f.ms)
+  const dropped = q?.droppedVideoFrames ?? null
+  const total = q?.totalVideoFrames ?? null
 
   return {
     // ---- 内核层 ----
     video: {
       resolution: v.videoWidth && v.videoHeight ? `${v.videoWidth}×${v.videoHeight}` : '—',
       readyState: v.readyState, // 0..4，>=3 才能播
-      networkState: v.networkState,
+      networkState: v.networkState, // 0 空 / 1 idle / 2 加载中 / 3 无源
       bufferedAhead: +bufferedAhead.toFixed(1),
       currentTime: +v.currentTime.toFixed(1),
       duration: Number.isFinite(v.duration) ? +v.duration.toFixed(1) : 0,
       paused: v.paused,
       playbackRate: v.playbackRate,
-      dropped: q?.droppedVideoFrames ?? null,
-      totalFrames: q?.totalVideoFrames ?? null,
+      dropped,
+      totalFrames: total,
+      dropRate: dropped !== null && total ? +((dropped / total) * 100).toFixed(1) : null,
+      audioCodec: audioCodec || null,
+      audioDecoded: typeof audioDecoded === 'number' ? audioDecoded : null,
+      mediaError: v.error ? `code ${v.error.code}` : null,
     },
     // ---- HLS 层 ----
     hls: h
@@ -1903,28 +1941,51 @@ function collectDebug() {
           level: cur,
           levelCount: levels.length,
           // 清单里的 CODECS（avc1.640028 / hvc1.2.4.L153…）：直连时浏览器唯一能拿到的编码
-          codecs: (cur >= 0 ? ((levels[cur] as unknown as { attrs?: { CODECS?: string } })?.attrs?.CODECS || '') : ''),
-          // 码率：当前档位实际比特率 / 各档列表
+          codecs,
+          // 码率：当前档位实际比特率
           bitrate: cur >= 0 && levels[cur] ? levels[cur].bitrate : null,
           // 倍速联动降档的生效值（-1=不限）——排查"1.25x 卡"时先看它
           capping: h.autoLevelCapping,
           abr: abrTrace.value,
           levels: levels.slice(0, 6).map((l) => Math.round(l.bitrate / 1000)),
           bandwidthEstimate: h.bandwidthEstimate ? Math.round(h.bandwidthEstimate / 1000) : null,
-          frags: fragLog.value.slice(-8),
+          /*
+           * 分片只留统计量，不再平铺 8 条原始数字。
+           * 2026-12-04 实测：8×"185ms" 在右列 ~300px 里换行成两行，把「状态」
+           * 块顶到面板下沿，整个面板被撑高到视口 37%。
+           */
+          fragStats: frags.length
+            ? {
+                last: frags[frags.length - 1],
+                max: Math.max(...frags),
+                avg: Math.round(frags.reduce((a, b) => a + b, 0) / frags.length),
+                n: frags.length,
+              }
+            : null,
           lastError: lastHlsError.value || null,
           // 致命与否决定面板里的颜色与措辞：非致命是"抖动"，不该显示成红色故障
           lastFatal: lastHlsFatal.value,
+          errFatal: hlsErrCount.value.fatal,
+          errWarn: hlsErrCount.value.warn,
         }
       : null,
     // ---- 业务层 ----
     biz: {
       line: props.lineName || '默认',
+      site: props.site || null,
+      vodId: props.vodId || null,
       // 源/输出编码（转码或原生回传；直连为空）
       media: props.mediaInfo ? panelMediaLine(props.mediaInfo) : '',
-      autoRetryHint: props.autoRetryHint || null,
+      // 转码窗口：拖进度"没反应/黑屏"时先看这两个（直连源为 null）
+      transcode:
+        (props.aheadSeconds || 0) > 0
+          ? { ahead: props.aheadSeconds || 0, start: props.aheadStartSeconds || 0 }
+          : null,
+      // 起播耗时：换源 → 首帧
+      firstFrameMs: firstFrameMs.value,
       recoverAttempts,
       maxRecoverAttempts: MAX_RECOVER_ATTEMPTS,
+      traceId: currentTraceId() || null,
       danmaku: (() => {
         const q = dmQuality.value ?? dmQualityStats([], duration.value || shownDur.value)
         return {
@@ -1932,18 +1993,12 @@ function collectDebug() {
           onScreen: (dmr as any)?.active?.length ?? 0,
           lanes: (dmr as any)?.laneCount ?? 0,
           loading: dmLoading.value,
-          density: getPrefs().danmakuDensity,
           source: dmSourceLabel.value || dmSource.value || '未知',
-          scroll: q.scroll,
-          top: q.top,
-          bottom: q.bottom,
           cover: q.cover,
           warn: dmQualityWarn(q),
           offset: dmOffset.value,
         }
       })(),
-      // 起播耗时：换源 → 首帧
-      firstFrameMs: firstFrameMs.value,
     },
     // ---- 播放器状态 ----
     state: {
@@ -1973,9 +2028,18 @@ function refreshDebug(immediate = false) {
     ;(window as any).__playerDebug = null
     return
   }
-  debugSnapshot.value = collectDebug()
+  /*
+   * ★ 挂到 window 的必须是**原始副本**，不能直接挂 ref 里的对象。
+   *
+   * 踩过（直播页同款，MuMu 实测）：`debugSnapshot.value = snap` 之后 ref 会把
+   * 它包成深度响应式 Proxy，MCP 那边 `JSON.stringify(window.__playerDebug)`
+   * 读出来 biz/state 全是 `{}` —— 顶层标量正常、嵌套对象全丢，
+   * 排查时以为"这些字段没采到"。
+   */
+  const snap = collectDebug()
+  debugSnapshot.value = snap
   // MCP 直接读全局变量，不必截图
-  ;(window as any).__playerDebug = debugSnapshot.value
+  ;(window as any).__playerDebug = snap ? JSON.parse(JSON.stringify(snap)) : null
   if (debugTimer) return
   if (!immediate) return
   debugTimer = window.setInterval(() => {
@@ -1985,7 +2049,8 @@ function refreshDebug(immediate = false) {
       return
     }
     debugSnapshot.value = collectDebug()
-    ;(window as any).__playerDebug = debugSnapshot.value
+    const s = debugSnapshot.value
+    ;(window as any).__playerDebug = s ? JSON.parse(JSON.stringify(s)) : null
   }, 250)
 }
 
@@ -2698,6 +2763,10 @@ function noteHlsSpan(data: {
   fatal?: boolean
   response?: { code?: number }
 }): void {
+  // 面板的累计错误数（致命/抖动分开）：放这里而不是 ERROR 回调开头，
+  // 是因为那条回调的 1200 字符窗口被源码断言锁着（403 不快速判死）
+  if (data.fatal) hlsErrCount.value.fatal++
+  else hlsErrCount.value.warn++
   if (!data.fatal && !data.response?.code && !/LoadError|TimeOut/.test(String(data.details))) {
     return
   }
@@ -9234,55 +9303,64 @@ defineExpose({
 
     <!--
       播放信息（调试）。
-      中央偏上、半透明、pointer-events 透传 —— 打开时不能挡住
-      播放/暂停和进度条，否则"看信息"反而没法操作。
-      手机上窄，三层用单列；sm 以上并排两列，信息密度更高。
+      2026-12-04 重排：
+        · Teleport 到 body + z-[60]：弹幕 canvas 挂在 stage 里（z-index:20），
+          面板留在 wrap 内时会被它压住（实测 95% 黑底仍能看到弹幕穿透）
+        · 四组改纵向整行（原来两列里 HLS 块比其它三块高一倍，左右错位）
+        · 分片只给「最近/最慢/平均」；8 条原始数字会在窄列换行、把面板顶高
+        · max-h + 滚动，并允许选中复制（调试面板值得牺牲"点穿"）
     -->
-    <div
-      v-if="debugOn && debugSnapshot"
-      data-tv-scope
-      class="pointer-events-none absolute inset-x-2 top-14 z-[35] mx-auto max-w-3xl rounded-lg bg-black/80 p-2.5 font-mono text-[10px] leading-relaxed text-ink shadow-2xl backdrop-blur sm:inset-x-4 sm:top-16 sm:p-3 sm:text-[11px]"
-    >
-      <!--
-        ★ 关闭按钮（2026-11-04 用户要求：打开后聚焦关闭按钮，返回键可关）。
-          面板整体仍是 pointer-events-none（不能挡住播放/进度条），
-          只给按钮 pointer-events-auto。
-      -->
-      <div class="mb-1.5 flex items-center justify-between">
-        <span class="font-sans text-[11px] font-medium text-player">播放信息</span>
-        <button
-          ref="debugCloseEl"
-          data-tv-first
-          class="pointer-events-auto rounded px-2 py-0.5 font-sans text-[11px] text-ink-3 transition hover:bg-white/10 hover:text-ink"
-          @click="toggleDebug()"
-        >
-          关闭
-        </button>
-      </div>
+    <Teleport to="body">
+      <div
+        v-if="debugOn && debugSnapshot"
+        data-tv-scope
+        class="fixed inset-x-2 top-14 z-[60] mx-auto max-h-[58vh] max-w-4xl select-text overflow-y-auto rounded-lg bg-black/95 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:inset-x-4 sm:top-16 sm:max-w-5xl sm:p-3"
+      >
+        <div class="mb-1.5 flex items-center justify-between">
+          <span class="font-sans text-[length:var(--fs-mini)] font-medium text-player">播放信息</span>
+          <button
+            ref="debugCloseEl"
+            data-tv-first
+            class="rounded px-2 py-0.5 font-sans text-[length:var(--fs-mini)] text-ink-3 transition hover:bg-white/10 hover:text-ink"
+            @click="toggleDebug()"
+          >
+            关闭
+          </button>
+        </div>
 
-      <div class="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
+      <div class="space-y-1 [&>div]:border-l-2 [&>div]:border-player/30 [&>div]:pl-1.5">
         <!-- 内核层 -->
         <div>
-          <div class="text-[10px] text-ink-3">内核</div>
+          <div class="text-ink-3">内核</div>
           <div class="flex flex-wrap gap-x-3">
             <span>解析 {{ debugSnapshot.video.resolution }}</span>
             <span v-if="debugSnapshot.hls?.codecs">编码 {{ debugSnapshot.hls.codecs }}</span>
+            <span v-if="debugSnapshot.video.audioCodec">音频 {{ debugSnapshot.video.audioCodec }}</span>
             <span
               :class="debugSnapshot.video.readyState >= 3 ? 'text-ok' : 'text-warn'"
             >rs={{ debugSnapshot.video.readyState }}</span>
+            <span>ns={{ debugSnapshot.video.networkState }}</span>
             <span
               :class="debugSnapshot.video.bufferedAhead < 2 ? 'text-warn' : ''"
             >缓冲 {{ debugSnapshot.video.bufferedAhead }}s</span>
-            <span v-if="debugSnapshot.video.dropped !== null">
+            <span
+              v-if="debugSnapshot.video.dropped !== null"
+              :class="(debugSnapshot.video.dropRate || 0) > 5 ? 'text-warn' : ''"
+            >
               丢帧 {{ debugSnapshot.video.dropped }}/{{ debugSnapshot.video.totalFrames }}
+              <template v-if="debugSnapshot.video.dropRate !== null">（{{ debugSnapshot.video.dropRate }}%）</template>
             </span>
+            <span v-if="debugSnapshot.video.audioDecoded !== null">
+              音解 {{ Math.round(debugSnapshot.video.audioDecoded / 1024) }}KB
+            </span>
+            <span v-if="debugSnapshot.video.mediaError" class="text-hot">{{ debugSnapshot.video.mediaError }}</span>
             <span>{{ debugSnapshot.video.playbackRate }}x</span>
           </div>
         </div>
 
         <!-- HLS 层 -->
         <div v-if="debugSnapshot.hls">
-          <div class="text-[10px] text-ink-3">HLS</div>
+          <div class="text-ink-3">HLS</div>
           <div class="flex flex-wrap gap-x-3">
             <span>
               档位 {{ debugSnapshot.hls.level + 1 }}/{{ debugSnapshot.hls.levelCount }}
@@ -9290,22 +9368,23 @@ defineExpose({
                 · {{ Math.round(debugSnapshot.hls.bitrate / 1000) }}kbps
               </template>
             </span>
+            <span v-if="debugSnapshot.hls.capping >= 0" class="text-warn">限档 {{ debugSnapshot.hls.capping }}</span>
             <span v-if="debugSnapshot.hls.bandwidthEstimate">
               估速 {{ fmtBandwidth(debugSnapshot.hls.bandwidthEstimate) }}
             </span>
-          </div>
-          <!-- 各档码率：判断"ABR 为什么选这档"直接看这个 -->
-          <div v-if="debugSnapshot.hls.levels.length > 1" class="mt-0.5 text-ink-3">
-            档位码率 {{ debugSnapshot.hls.levels.join(' / ') }} kbps
-          </div>
-          <div v-if="debugSnapshot.hls.frags.length" class="mt-0.5 text-ink-3">
-            分片
+            <!-- 分片只给统计量：原始 8 条会在窄列换行，把整块顶出去（2026-12-04 实测） -->
             <span
-              v-for="(f, i) in debugSnapshot.hls.frags"
-              :key="i"
-              :class="f.ms > 3000 ? 'text-warn' : ''"
-              class="ml-1"
-            >{{ f.ms }}ms</span>
+              v-if="debugSnapshot.hls.fragStats"
+              :class="debugSnapshot.hls.fragStats.max > 3000 ? 'text-warn' : ''"
+            >
+              分片 最近 {{ debugSnapshot.hls.fragStats.last }}ms ·
+              最慢 {{ debugSnapshot.hls.fragStats.max }}ms ·
+              均 {{ debugSnapshot.hls.fragStats.avg }}ms（{{ debugSnapshot.hls.fragStats.n }}）
+            </span>
+            <span
+              v-if="debugSnapshot.hls.errFatal || debugSnapshot.hls.errWarn"
+              :class="debugSnapshot.hls.errFatal ? 'text-hot' : 'text-warn'"
+            >错误 {{ debugSnapshot.hls.errFatal }} 致命 / {{ debugSnapshot.hls.errWarn }} 抖动</span>
           </div>
           <!--
             红字只留给致命错误。非致命（bufferSeekOverHole 这类）hls.js 自己
@@ -9314,7 +9393,6 @@ defineExpose({
           -->
           <div
             v-if="debugSnapshot.hls.lastError"
-            class="mt-0.5"
             :class="debugSnapshot.hls.lastFatal ? 'text-hot' : 'text-warn'"
           >
             {{ debugSnapshot.hls.lastFatal ? '致命错误' : '最近告警（已自愈）' }}
@@ -9324,29 +9402,35 @@ defineExpose({
 
         <!-- 业务层 -->
         <div>
-          <div class="text-[10px] text-ink-3">业务</div>
+          <div class="text-ink-3">业务</div>
           <div class="flex flex-wrap gap-x-3">
             <span>线路 {{ debugSnapshot.biz.line }}</span>
-            <span>起播 {{ debugSnapshot.biz.firstFrameMs ?? '—' }}ms</span>
+            <span v-if="debugSnapshot.biz.site">源 {{ debugSnapshot.biz.site }}</span>
+            <span v-if="debugSnapshot.biz.vodId">id {{ debugSnapshot.biz.vodId }}</span>
+            <span :class="(debugSnapshot.biz.firstFrameMs || 0) > 5000 ? 'text-warn' : ''">
+              起播 {{ debugSnapshot.biz.firstFrameMs ?? '—' }}ms
+            </span>
             <span v-if="debugSnapshot.biz.media">{{ debugSnapshot.biz.media }}</span>
+            <span v-if="debugSnapshot.biz.transcode">
+              转码 已出 {{ debugSnapshot.biz.transcode.ahead }}s · 起 {{ debugSnapshot.biz.transcode.start }}s
+            </span>
             <span
               :class="debugSnapshot.biz.recoverAttempts > 0 ? 'text-warn' : ''"
             >重试 {{ debugSnapshot.biz.recoverAttempts }}/{{ debugSnapshot.biz.maxRecoverAttempts }}</span>
+            <span v-if="debugSnapshot.biz.traceId" class="text-ink-3">
+              trace {{ debugSnapshot.biz.traceId.slice(0, 8) }}
+            </span>
           </div>
-          <div class="mt-0.5 flex flex-wrap gap-x-3 text-ink-3">
+          <!--
+            弹幕质量（2026-11-20）：来源 / 覆盖片长 / 时间轴校准。
+            聚合源时间轴错位时，这里会显示「覆盖不足」，不用抓包猜。
+            滚/顶/底 三段计数和密度档已去掉（恒为 0 / 与设置项重复）。
+          -->
+          <div class="flex flex-wrap gap-x-3 text-ink-3">
             <span>
               弹幕 {{ debugSnapshot.biz.danmaku.count }} 条 ·
               在场 {{ debugSnapshot.biz.danmaku.onScreen }}/{{ debugSnapshot.biz.danmaku.lanes }}轨
             </span>
-            <span>{{ debugSnapshot.biz.danmaku.density }}</span>
-          </div>
-          <!--
-            弹幕质量（2026-11-20）：来源 / 模式分布 / 覆盖片长 / 时间轴校准。
-            聚合源时间轴错位时，这里会显示「覆盖不足」或「分布集中」，
-            不用再抓包猜是源问题还是渲染问题。
-          -->
-          <div class="mt-0.5 flex flex-wrap gap-x-3 text-ink-3">
-            <span>滚 {{ debugSnapshot.biz.danmaku.scroll }} / 顶 {{ debugSnapshot.biz.danmaku.top }} / 底 {{ debugSnapshot.biz.danmaku.bottom }}</span>
             <span>来源 {{ debugSnapshot.biz.danmaku.source }}</span>
             <span :class="debugSnapshot.biz.danmaku.cover > 0 && debugSnapshot.biz.danmaku.cover < 0.8 ? 'text-warn' : ''">
               覆盖 {{ pct(debugSnapshot.biz.danmaku.cover) }}
@@ -9358,7 +9442,7 @@ defineExpose({
 
         <!-- 播放器状态 -->
         <div>
-          <div class="text-[10px] text-ink-3">状态</div>
+          <div class="text-ink-3">状态</div>
           <div class="flex flex-wrap gap-x-3">
             <span :class="debugSnapshot.state.buffering ? 'text-warn' : ''">
               {{ debugSnapshot.state.buffering ? '缓冲中' : '就绪' }}
@@ -9366,13 +9450,16 @@ defineExpose({
             <span>{{ debugSnapshot.video.paused ? '暂停' : '播放' }}</span>
             <span>{{ debugSnapshot.video.currentTime }}/{{ debugSnapshot.video.duration }}</span>
             <span v-if="debugSnapshot.state.fullscreen" class="text-player">全屏</span>
+            <!-- 采集时刻：4Hz 刷新，但数字不跳时看不出数据是不是活的 -->
+            <span class="text-ink-3">{{ stampOf(debugSnapshot.at) }}</span>
           </div>
-          <div v-if="debugSnapshot.state.error" class="mt-0.5 text-hot">
+          <div v-if="debugSnapshot.state.error" class="text-hot">
             {{ debugSnapshot.state.error }}
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </Teleport>
 
     <!-- 长按快退/快进 或 按住方向键扫描中：右上角提示，避免用户以为卡了 -->
     <div

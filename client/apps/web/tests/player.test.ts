@@ -272,7 +272,7 @@ describe('播放信息调试面板', () => {
   it('默认关闭，不产生全局快照', () => {
     const w = mountPlayer()
     expect((window as any).__playerDebug).toBeFalsy()
-    expect(w.text()).not.toContain('播放信息')
+    expect(document.body.textContent || '').not.toContain('播放信息')
     w.unmount()
   })
 
@@ -285,7 +285,7 @@ describe('播放信息调试面板', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }))
     await w.vm.$nextTick()
 
-    expect(w.text()).toContain('播放信息')
+    expect(document.body.textContent || '').toContain('播放信息')
     const dbg = (window as any).__playerDebug
     expect(dbg).toBeTruthy()
     // 三层都要有
@@ -306,7 +306,7 @@ describe('播放信息调试面板', () => {
     await w.vm.$nextTick()
     await w.vm.$nextTick()
 
-    expect(w.text()).not.toContain('播放信息')
+    expect(document.body.textContent || '').not.toContain('播放信息')
     expect((window as any).__playerDebug).toBeFalsy()
     w.unmount()
   })
@@ -485,13 +485,13 @@ describe('点击与键盘不误伤', () => {
     )
     await w.vm.$nextTick()
     // Ctrl+D 不该打开调试面板
-    expect(w.text()).not.toContain('播放信息')
+    expect(document.body.textContent || '').not.toContain('播放信息')
     // Ctrl+F 也不该进全屏
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'f', metaKey: true, bubbles: true }),
     )
     await w.vm.$nextTick()
-    expect(w.text()).not.toContain('播放信息')
+    expect(document.body.textContent || '').not.toContain('播放信息')
     w.unmount()
   })
 
