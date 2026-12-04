@@ -197,14 +197,31 @@ describe('鼠标滚轮调音量（2026-11-03 用户要求）', () => {
 describe('缓冲参数（实测对照后调整）', () => {
   const PLAYER = readFileSync(join(__dirname, '..', 'src', 'components', 'player', 'VideoPlayer.vue'), 'utf8')
 
-  it('按设备分档：TV/2GB 60/120，桌面 120/180，回看 30 秒', () => {
+  it('按设备分档：初始档经 initialBufferProfile，运行期由 applyBufferTarget 动态改', () => {
     expect(PLAYER).toContain('hlsBufferProfile(')
-    expect(PLAYER).toContain('maxBufferLength: buf.maxBufferLength')
-    expect(PLAYER).toContain('maxMaxBufferLength: buf.maxMaxBufferLength')
-    expect(PLAYER).toContain('backBufferLength: buf.backBufferLength')
+    expect(PLAYER).toContain('maxBufferLength: bp.maxBufferLength')
+    expect(PLAYER).toContain('maxMaxBufferLength: bp.maxMaxBufferLength')
+    expect(PLAYER).toContain('backBufferLength: bp.backBufferLength')
+    // 动态改写必须真的存在（慢源加缓冲的入口）
+    expect(PLAYER).toContain('function applyBufferTarget')
+    expect(PLAYER).toContain('adaptiveBufferTarget(')
     // 旧的写死 180/300 必须消失，否则分档不生效
     expect(PLAYER).not.toContain('maxBufferLength: 180')
     expect(PLAYER).not.toContain('maxMaxBufferLength: 300')
+  })
+
+  it('慢源三件套（2026-12-05）：加载策略显式化 + 字节判活 + 恢复阶梯', () => {
+    // 1.7 里旧重试键已无人读取，留在这里会误导；显式策略才是生效的那份
+    expect(PLAYER).not.toContain('fragLoadingMaxRetry')
+    expect(PLAYER).toContain('fragLoadPolicy')
+    expect(PLAYER).toContain('maxTimeToFirstByteMs: 15_000')
+    expect(PLAYER).toContain('startFragPrefetch: true')
+    // 判死看字节不看单点；阶梯最多 5 级，总预算 45s
+    expect(PLAYER).toContain('function noteBytes')
+    expect(PLAYER).toContain('classifyStall(')
+    expect(PLAYER).toContain('ladderActionFor(')
+    expect(PLAYER).toContain('STALL_TOTAL_BUDGET_MS')
+    expect(PLAYER).toContain('function armRebufferGate')
   })
 
   it('注释里保留实测数据（下一个人要能判断能不能再改）', () => {

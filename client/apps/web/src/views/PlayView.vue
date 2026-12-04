@@ -1328,7 +1328,12 @@ function loadFailedLines(): string[] {
   }
 }
 
-function addFailedLine(name: string) {
+/**
+ * @param weight 失败的记账权重（2026-12-05）：
+ *   stall/timeout = 0.5 —— 很可能只是源站慢，不该让这条线被越用越差；
+ *   其余（4xx/解析失败/预检死）= 1。
+ */
+function addFailedLine(name: string, weight = 1) {
   const list = loadFailedLines()
   if (!list.includes(name)) list.push(name)
   try {
@@ -1337,7 +1342,7 @@ function addFailedLine(name: string) {
     /* 存不下就算了，只影响防横跳 */
   }
   // 跨会话的线路健康（#16）：下次进同站同线路直接排后 / 用短看门狗
-  noteLineFail(site, name)
+  noteLineFail(site, name, weight)
   if (name === flag.value) refreshLineWatch()
 }
 
@@ -2474,6 +2479,16 @@ function scheduleHealRetry() {
   }, 15_500)
 }
 
+/**
+ * 慢源自动降档提示（2026-12-05）：只提示一次、不打断播放。
+ * 不走 autoRetryHint（那是"这条线挂了"的语义），走 lineHint 轻提示。
+ */
+function onDownshift(p: { height: number }) {
+  lineHint.value = p.height > 0 ? `网络较慢，已切换到 ${p.height}P` : '网络较慢，已降低清晰度'
+  clearTimeout(lineHintTimer)
+  lineHintTimer = window.setTimeout(() => (lineHint.value = ''), 4000)
+}
+
 async function onHighDrop(p: {
   dropped: number
   total: number
@@ -2565,8 +2580,15 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
     return
   }
   autoRetryHint.value = ''
-  // 已有失败记录说明这次换过来也没成，先把当前线路也记上
-  addFailedLine(flag.value)
+  // kind 要先取出来：下面记账的权重按它分档
+  const kind = isPlayErrorPayload(payload) ? payload.kind : 'unknown'
+  const msg = isPlayErrorPayload(payload) ? payload.msg : String(payload)
+  // 已有失败记录说明这次换过来也没成，先把当前线路也记上。
+  // stall/timeout 记半分：多半是源站慢，不该把这条线永久打入冷宫（2026-12-05）
+  addFailedLine(
+    flag.value,
+    kind === 'stall' || kind === 'timeout' ? 0.5 : 1,
+  )
 
   // ★ 不再自动切到原生播放器（ExoPlayer）。
   //
@@ -2577,8 +2599,6 @@ async function onPlayerError(payload: PlayErrorPayload | string) {
   //
   //   现在保留入口但不自动触发：错误页上有「用原生播放器打开」按钮
   //   （见 useNativePlayer），用户想试才点。换线路 / 转码兜底不变。
-  const kind = isPlayErrorPayload(payload) ? payload.kind : 'unknown'
-  const msg = isPlayErrorPayload(payload) ? payload.msg : String(payload)
   // 链路：播放器侧失败也要落树。code 用 kind，便于按"起播超时 / 解码失败"聚合
   addSpan('player.error', false, 0, `PLAYER_${String(kind).toUpperCase()}`)
   if (activeTrace()) {
@@ -4528,6 +4548,7 @@ onBeforeUnmount(() => {
       :no-audio-fallback="isLibraryPlay"
       @no-audio="onNoAudio(true)"
       @high-drop="onHighDrop"
+      @downshift="onDownshift"
       :can-download="canDownloadCurrent"
       :can-download-all="canDownloadAll"
       :can-cast="canCastCurrent"

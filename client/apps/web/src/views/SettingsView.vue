@@ -609,6 +609,7 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
       '跳过中插广告',
       '右上角信息',
       '底部迷你进度条',
+      '缓冲策略',
     ],
   },
   {
@@ -1138,6 +1139,17 @@ const fitOptions = [
   { value: 'fill', label: '拉伸', hint: '非等比铺满，画面会变形' },
   { value: 'stretchHigh', label: '拉高', hint: '按高度撑满，宽度按比例（左右可能留黑或被裁）' },
   { value: 'stretchWide', label: '拉宽', hint: '按宽度撑满，高度按比例（上下可能留黑或被裁）' },
+]
+/**
+ * 缓冲策略（2026-12-05）。
+ *
+ * 默认 auto：按设备内存动态给上限，慢源自动加 60s 并降低判死门槛；
+ * low 保留旧档给低配盒子；aggressive 只在桌面/≥6GB 设备生效。
+ */
+const bufferOptions = [
+  { value: 'auto', label: '自动', hint: '按设备内存分配；慢源自动多缓冲（推荐）' },
+  { value: 'low', label: '省内存', hint: '固定 48MB 上限，适合 1~2GB 老盒子' },
+  { value: 'aggressive', label: '激进', hint: '更多缓冲，仅桌面或 ≥6GB 设备生效' },
 ]
 const layoutOptions = [
   { value: 'grid', label: '缩略图' },
@@ -8901,6 +8913,17 @@ onBeforeUnmount(() => {
           label="底部迷你进度条"
           :options="onOff"
           @update:model-value="(v) => update('showMiniProgress', v === 'on')"
+        />
+        <!--
+          缓冲策略（2026-12-05）：慢源不换线的关键开关。
+          auto 会按设备内存给上限，并在检测到"下载跟不上播放"时自动加缓冲、
+          降码率、放宽判死；low 是旧档，给低配盒子兜底。
+        -->
+        <TileSelect
+          :model-value="prefs.bufferMode"
+          label="缓冲策略"
+          :options="bufferOptions"
+          @update:model-value="(v) => update('bufferMode', v as 'auto' | 'low' | 'aggressive')"
         />
       </div>
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">

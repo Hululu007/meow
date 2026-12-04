@@ -11,7 +11,7 @@ import { apiBase } from '@/api'
  *   · 不传完整 URL（只传 host），token 不进日志；
  *   · 失败静默：诊断上报绝不影响播放。
  */
-export type PlayerEventKind = 'buffer_hole' | 'buffer_stall' | 'token_stale'
+export type PlayerEventKind = 'buffer_hole' | 'buffer_stall' | 'token_stale' | 'buffer_ladder'
 
 export interface PlayerEvent {
   kind: PlayerEventKind
@@ -28,6 +28,13 @@ export interface PlayerEvent {
   host?: string
   codec?: string
   pixfmt?: string
+  /** 卡住分类（network/decode/gap/hard），buffer_stall / buffer_ladder */
+  stallKind?: string
+  /** 恢复阶梯的级数 / 动作名（nudge/downshift/reload/flush/wait） */
+  step?: number
+  action?: string
+  /** 事件时刻的前向缓冲（秒） */
+  ahead?: number
 }
 
 const lastSent = new Map<string, number>()

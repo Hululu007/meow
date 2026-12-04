@@ -168,6 +168,14 @@ export interface Prefs {
    * 客厅电视这个场景尤其明显。默认关，避免常驻信息挡画面。
    */
   showTimeBadge: boolean
+  /**
+   * 缓冲策略（2026-12-05）。
+   *
+   * auto      = 按设备内存动态（慢源自动加缓冲）
+   * low       = 省内存（旧档 60/120/48MB）
+   * aggressive= 更激进（仅桌面/≥6GB 生效）
+   */
+  bufferMode: 'auto' | 'low' | 'aggressive'
   /** 播放器最底部常驻一条细进度条（不唤控制栏也能看到位置）。默认关。 */
   showMiniProgress: boolean
   /** 上次使用的音量 0 ~ 1，进播放页时恢复 */
@@ -300,6 +308,7 @@ export const DEFAULTS: Prefs = {
   silentAction: 'ask',
   skipCountdown: 5,
   showTimeBadge: false,
+  bufferMode: 'auto',
   showMiniProgress: false,
   volume: 1,
   muted: false,
@@ -444,6 +453,8 @@ export function getPrefs(): Prefs {
     out.videoFit = 'contain'
   }
   if (!['list', 'grid'].includes(out.searchLayout)) out.searchLayout = 'grid'
+  // 缓冲策略：老数据没有这个字段 → auto（默认行为不变，慢源才动态加）
+  if (!['auto', 'low', 'aggressive'].includes(out.bufferMode)) out.bufferMode = 'auto'
   if (!['immediate', 'countdown', 'off'].includes(out.autoNextMode)) out.autoNextMode = 'countdown'
   // 主题风格：非法值回落默认（老数据没有这个字段时也走这里）
   //
