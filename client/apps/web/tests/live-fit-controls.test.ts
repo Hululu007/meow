@@ -66,10 +66,12 @@ describe('直播页：底栏显隐与「分类-台」联动', () => {
 describe('直播页：音量 HUD 位置 + 返回按钮与控制栏同步', () => {
   it('音量 HUD 走屏幕右侧、亮度走左侧（对齐左右手势语义）', () => {
     // 原来都居中：调音量时浮层压在画面正中，挡字幕和弹幕（用户截图指出）
+    // 2026-12-04 进一步对齐点播：改成左右各占 1/3 并居中于该区域
     const at = live.indexOf('data-swipe-hint')
     expect(at).toBeGreaterThan(-1)
     const body = live.slice(Math.max(0, at - 400), at + 200)
-    expect(body).toContain("swipeHint.kind === 'volume' ? 'right-6 sm:right-10' : 'left-6 sm:left-10'")
+    expect(body).toContain("swipeHint.kind === 'brightness' ? 'left-0' : 'right-0'")
+    expect(body).toContain('w-1/3')
     expect(body).not.toContain('left-1/2 top-1/2 -translate-x-1/2')
   })
 

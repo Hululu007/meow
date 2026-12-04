@@ -3245,7 +3245,7 @@ onBeforeUnmount(() => {
           <!-- 换台提示：画面中上部，眼睛在这儿 -->
           <div
             v-if="zapHint"
-            class="pointer-events-none absolute left-1/2 top-[18%] z-20 -translate-x-1/2 rounded-lg bg-black/80 px-5 py-2 text-[length:var(--fs-lg)] font-medium text-white shadow-2xl backdrop-blur"
+            class="pointer-events-none absolute left-1/2 top-[18%] z-20 -translate-x-1/2 rounded-lg bg-black/45 px-5 py-2 text-[length:var(--fs-lg)] font-medium text-white shadow-2xl backdrop-blur"
           >
             {{ zapHint }}
           </div>
@@ -3271,10 +3271,10 @@ onBeforeUnmount(() => {
           <div
             v-if="swipeHint"
             data-swipe-hint
-            class="pointer-events-none absolute top-1/2 z-30 -translate-y-1/2"
-            :class="swipeHint.kind === 'volume' ? 'right-6 sm:right-10' : 'left-6 sm:left-10'"
+            class="pointer-events-none absolute inset-y-0 z-20 flex w-1/3 items-center justify-center"
+            :class="swipeHint.kind === 'brightness' ? 'left-0' : 'right-0'"
           >
-            <div class="flex flex-col items-center gap-2 rounded-xl bg-black/75 px-5 py-4 text-white shadow-2xl backdrop-blur">
+            <div class="flex flex-col items-center gap-2 rounded-xl bg-black/45 px-5 py-4 text-white shadow-2xl backdrop-blur">
               <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                 <path d="M11 5 6 9H2v6h4l5 4V5z" />
                 <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />
@@ -3326,6 +3326,24 @@ onBeforeUnmount(() => {
               <path d="m15 18-6-6 6-6" />
             </svg>
           </button>
+
+          <!--
+            顶部信息区：台名 + 线路（2026-12-04 加，对齐点播播放器的顶栏）。
+            原来全屏看直播时屏幕上没有任何"当前台"的信息，只有换台那 2 秒的
+            闪现提示；台名只在底栏里有。遮罩用 .meow-ctrl-mask-top（与点播同款），
+            渐隐与控制栏同步，不常驻挡画面。左 padding 让开悬浮返回按钮。
+          -->
+          <div
+            v-if="current && !showGuide"
+            class="meow-ctrl-mask-top pointer-events-none absolute inset-x-0 top-0 z-20 pb-8 pl-16 pr-3 transition-opacity duration-200 sm:pl-20"
+            style="padding-top: calc(0.75rem + env(safe-area-inset-top))"
+            :class="showCtrl ? 'opacity-100' : 'opacity-0'"
+          >
+            <p class="truncate text-sm font-medium text-white/90 sm:text-[length:var(--fs-lg)]">{{ current.name }}</p>
+            <p v-if="current.urls.length > 1" class="mt-0.5 truncate text-[11px] text-white/60 sm:text-xs">
+              线路 {{ currentUrlIndex + 1 }}/{{ current.urls.length }}<template v-if="current.urls[currentUrlIndex]?.label"> · {{ current.urls[currentUrlIndex].label }}</template>
+            </p>
+          </div>
 
           <!--
             播放信息调试面板（D 键 / 底栏「信息」）。
@@ -3411,7 +3429,7 @@ onBeforeUnmount(() => {
           -->
           <div
             v-if="!showGuide && !tvLandscape"
-            class="meow-ctrl-bar absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/85 via-black/50 to-transparent px-3 pb-[calc(0.625rem+var(--tabbar-clear))] pt-12 sm:px-5 sm:pb-4 sm:pt-14"
+            class="meow-ctrl-bar meow-ctrl-mask absolute inset-x-0 bottom-0 z-30 px-3 pb-[calc(0.625rem+var(--tabbar-clear))] pt-10 sm:px-5 sm:pb-4 sm:pt-12"
             :class="showCtrl ? 'opacity-100' : 'pointer-events-none invisible opacity-0'"
             data-ctrl-root
           >
