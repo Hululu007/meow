@@ -1848,6 +1848,7 @@ html[data-shell='ios'] .cat-chips {
        浅色此前走 card 的 55% 混色，实测不透明度只有 2.8%，
        卡片和底色几乎看不出边界 —— 这正是"整页糊成一片"的根因。 */
   .set-card {
+    position: relative;
     border-radius: var(--radius-xl);
     border: 1px solid var(--color-line);
     background: var(--color-card-sunken);
@@ -1878,16 +1879,18 @@ html[data-shell='ios'] .cat-chips {
    *   outline 不占布局、不影响圆角内的内容，且能和主题色一起走。
    */
   .set-card.is-flashing {
-    /* ★ 用 .5 之后这里曾经写 color-mix(... , transparent)，实测 outline-color
-       解析出来的 alpha 是 0（看不见）。outline 与 box-shadow 对 color-mix
-       的接受度不一致，这里直接给不透明主题色最稳。
-       ★ 2026-12-04：outline + offset(2px) 会向卡片外扩 4px，滚到首/尾分区时
-       被滚动容器边界裁掉（用户截图），只剩"单层"观感。
-       改成双层内缩：卡片边框变 accent（外层）+ outline 内缩 4px（内层），
-       两圈都在元素内，永不裁切。 */
-    outline: 2px solid var(--color-accent);
-    outline-offset: -4px;
+    /* ★ 主题色直接给不透明值（color-mix 的 alpha 解析在此处不可靠）。
+       ★ 2026-12-04：外扩写法会超出滚动容器，首/尾分区被裁掉
+       （用户截图），只剩"单层"观感 —— 原因与解法见上方注释块。 */
     border-color: var(--color-accent);
+  }
+  .set-card.is-flashing::after {
+    content: '';
+    position: absolute;
+    inset: 4px;
+    border-radius: inherit;
+    border: 2px solid var(--color-accent);
+    pointer-events: none;
   }
   .set-head {
     display: flex;

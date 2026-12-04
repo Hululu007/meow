@@ -5926,19 +5926,13 @@ const NAV_ITEMS = [
   { id: 'plugin', label: '本机插件', desktopOnly: true },
   { id: 'localexec', label: '本机执行', tvOnly: true },
   { id: 'runtime', label: '运行时' },
-  { id: 'source', label: '搜索与源' },
-  { id: 'live', label: '直播源' },
+  { id: 'source', label: '源' },
   { id: 'play', label: '播放' },
   { id: 'danmaku', label: '弹幕' },
-  { id: 'appearance', label: '外观' },
-  // 托盘/关闭行为是"这个壳长什么样、怎么退出"，与外观同族；
-  // 原来夹在「运行时」和「搜索与源」之间，把"换源"这条主路径打断了
-  { id: 'desktop', label: '桌面端行为', desktopOnly: true },
-  { id: 'storage', label: '存储' },
-  { id: 'sync', label: 'WebDAV' },
+  { id: 'appearance', label: '外观与窗口' },
+  { id: 'storage', label: '存储与同步' },
   { id: 'ai', label: 'AI' },
   { id: 'net', label: '网络与加速' },
-  { id: 'update', label: '更新' },
   { id: 'maint', label: '维护' },
   { id: 'about', label: '关于' },
 ] as const
@@ -6213,17 +6207,30 @@ function currentScrollTop(): number {
   return window.scrollY
 }
 
-// 从顶栏同步徽标点进来时带 ?sec=sync：等首屏渲染后再滚过去。
-// 已在设置页时再点徽标不会重挂载组件（onMounted 不触发），所以再 watch 一次。
+/*
+ * 深链 ?sec=…：顶栏同步徽标带 ?sec=sync 等。2026-12-04 分区合并后，
+ * 旧 id（sync/live/update/desktop）映射到合并后的宿主分区，老链接不失效。
+ */
+const SEC_ALIAS: Record<string, string> = {
+  sync: 'storage',
+  live: 'source',
+  update: 'maint',
+  desktop: 'appearance',
+}
+function resolveSec(raw: string): string {
+  const sec = String(raw || '')
+  return SEC_ALIAS[sec] || sec
+}
 onMounted(() => {
-  const sec = String(route.query.sec || '')
+  const sec = resolveSec(String(route.query.sec || ''))
   if (sec) setTimeout(() => scrollToSec(sec), 350)
 })
 
 watch(
   () => route.query.sec,
   (sec) => {
-    if (sec) setTimeout(() => scrollToSec(String(sec)), 350)
+    const id = resolveSec(String(sec || ''))
+    if (id) setTimeout(() => scrollToSec(id), 350)
   },
 )
 
@@ -6355,8 +6362,8 @@ async function scrollToSec(id: string) {
   if (id === 'maint') void loadSearchCacheStats()
   // 出站体检：进「维护」才拉运行时画像（探活是用户手动点的）
   if (id === 'maint') void ensureEgress()
-  // 直播源同理：点到这一栏才拉（见 ensureLives 的注释）
-  if (id === 'live') void ensureLives()
+  // 直播源并入「源」分区（2026-12-04）：进源分区时拉
+  if (id === 'source') void ensureLives()
   /*
    * ★ 锁到落点稳定（2026-11-26 真机：点「9 AI」先到 9，随后高亮自己跳到 7）。
    *   跳转已改成瞬时滚动，但仍要覆盖 260ms 的二次校正；spy 在锁内不写高亮。
@@ -6501,9 +6508,9 @@ async function gotoSelector(sel: string) {
   }
 }
 
-// 滚到「直播源」时补拉：点导航由 scrollToSec 触发，纯滚动由这里补
+// 直播源并入「源」分区后，纯滚动进入源区也要补拉
 watch(activeSec, (id) => {
-  if (id === 'live') void ensureLives()
+  if (id === 'source') void ensureLives()
   if (id === 'maint') void ensureEgress()
 })
 
@@ -7845,7 +7852,7 @@ onBeforeUnmount(() => {
     <section data-sec="source" class="set-card shrink-0">
       <template v-if="visitedSec('source')">
       <div class="set-head">
-        <h2 class="set-title">搜索与源</h2>
+        <h2 class="set-title">源</h2>
         <span class="set-hint">站点源 · 站点管理 · 搜索怎么跑</span>
       </div>
 
@@ -8371,6 +8378,199 @@ onBeforeUnmount(() => {
         </button>
       </p>
 
+      <!-- ── 直播源（并入源分区，2026-12-04 分类收敛） ── -->
+      <div class="set-sub mt-3 border-t border-line pt-3">
+        <span class="font-medium text-ink-2">直播源</span>
+        <span>IPTV 播放列表 · 与站点配置互不影响</span>
+      </div>
+
+
+      <p class="text-[11px] leading-relaxed text-ink-3">
+        直播只靠这里的播放列表。添加时会先拉一遍，解析不出频道就不保存。
+      </p>
+      <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
+        内置两条源：Guovin（836 频道）和 iptv-org 中文台（222 频道）。它们只是索引，
+        源站不稳时可能打不开；可逐条删除换成自己的（删了不会自己回来）。
+      </p>
+      <!-- 多条源时的显示方式：合并（一个台一行、多线路）还是选一条用 -->
+      <label class="mt-2 flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
+        <input
+          :checked="liveMerge"
+          type="checkbox"
+          class="accent-accent"
+          @change="setLiveMerge(($event.target as HTMLInputElement).checked)"
+        />
+        多源合并显示（同一个台的线路合在一起，不重复占列表）
+      </label>
+      <div class="mt-2 space-y-1">
+        <template v-for="l in liveSources" :key="l.url">
+          <!-- 编辑态：改名 / 换地址（换地址时会先真拉一遍再保存） -->
+          <div
+            v-if="liveEditing === l.url"
+            class="flex flex-wrap items-center gap-2 rounded-md bg-field px-2.5 py-1.5"
+          >
+            <input
+              v-model="liveEditName"
+              placeholder="名称（可留空）"
+              class="min-w-[8rem] flex-1 rounded border border-line bg-card px-2 py-1 text-xs text-ink outline-none focus:border-accent"
+            />
+            <input
+              v-model="liveEditUrl"
+              placeholder="https://example.com/live.m3u"
+              class="min-w-[16rem] flex-[2] rounded border border-line bg-card px-2 py-1 font-mono text-xs text-ink outline-none focus:border-accent"
+            />
+            <button
+              class="set-btn set-btn--primary shrink-0"
+              :disabled="!!liveBusy"
+              @click="saveEditLive(l.url)"
+            >
+              {{ liveBusy === l.url ? '保存中…' : '保存' }}
+            </button>
+            <button
+              class="set-btn set-btn--ghost shrink-0"
+              @click="cancelEditLive"
+            >
+              取消
+            </button>
+          </div>
+          <!-- 展示态 -->
+          <div
+            v-else
+            class="flex flex-wrap items-center gap-2 rounded-md bg-field px-2.5 py-1.5"
+          >
+            <span class="min-w-0 flex-1 truncate text-xs text-ink">{{ l.name }}</span>
+            <span
+              v-if="liveBuiltin.includes(l.url)"
+              class="set-tag shrink-0"
+            >
+              内置
+            </span>
+            <span class="max-w-[36%] truncate font-mono text-[11px] text-ink-3">{{ l.url }}</span>
+            <!-- 测试：真拉一遍，报台数 + 更新于几天前（不在打开页面时自动拉，208KB 要 6 秒） -->
+            <button
+              class="set-btn set-btn--ghost shrink-0"
+              :disabled="!!liveBusy || !!liveTestBusy"
+              @click="testLive(l.url)"
+            >
+              {{ liveTestBusy === l.url ? '测试中…' : '测试' }}
+            </button>
+            <button
+              class="set-btn set-btn--ghost shrink-0"
+              :disabled="!!liveBusy"
+              @click="startEditLive(l)"
+            >
+              编辑
+            </button>
+            <button
+              class="set-btn set-btn--ghost set-btn--danger shrink-0"
+              :disabled="!!liveBusy"
+              @click="doRemoveLive(l.url)"
+            >
+              {{ liveBusy === l.url ? '删除中…' : '删除' }}
+            </button>
+          </div>
+          <!-- 测试结果：可用时带「更新于 X 天前」，超 7 天提示已停更 -->
+          <p
+            v-if="liveTestMsg[l.url]"
+            class="px-1 text-[11px]"
+            :class="/^可用/.test(liveTestMsg[l.url]) && !/已停更/.test(liveTestMsg[l.url]) ? 'text-ok' : 'text-warn'"
+          >
+            {{ liveTestMsg[l.url] }}
+          </p>
+        </template>
+        <p v-if="!liveSources.length && liveErr" class="text-[11px] text-warn">
+          直播源读取失败（{{ liveErr }}）——后端可能还没起来。
+          <button class="ml-1 underline" @click="refreshLives">重试</button>
+        </p>
+        <p v-else-if="!liveSources.length" class="text-[11px] text-ink-3">还没有配置直播源。</p>
+        <!-- 删错内置源时的撤回入口：不用再去手输那些 CDN 地址 -->
+        <button
+          v-if="canResetBuiltin && liveSources.length"
+          class="set-btn mt-1"
+          :disabled="!!liveBusy"
+          @click="doResetBuiltin"
+        >
+          {{ liveBusy === '__reset__' ? '恢复中…' : '恢复内置源' }}
+        </button>
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2.5">
+        <input
+          v-model="liveName"
+          placeholder="名字（可留空）"
+          class="w-36 shrink-0 rounded-md border border-line bg-field px-2.5 py-1.5 text-xs outline-none transition focus:border-accent"
+        />
+        <input
+          v-model="liveUrlInput"
+          placeholder="https://example.com/live.m3u"
+          class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-field px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
+          title="支持 m3u 与「频道名,地址」形状的 txt；分组用 #genre# 或 group-title"
+          @keyup.enter="doAddLive"
+        />
+        <button
+          class="set-btn set-btn--primary"
+          :disabled="liveBusy === 'add'"
+          @click="doAddLive"
+        >
+          {{ liveBusy === 'add' ? '校验中…' : '添加' }}
+        </button>
+      </div>
+      <!-- iptv-org 国家快捷添加：国家码不好记（英国是 uk 不是 gb），点一下就加 -->
+      <!--
+        ★ 这里**不要**再标 data-tv-col（2026-12-02 改为整栏 settings-content 一列）。
+        原来这两块标 live-country 是为了让上下键跨过"不同滚动区"的隔离进网格；
+        但嵌套列会让焦点一旦进入就出不去（列内没有候选后只剩"列外"兜底，
+        而兜底只认识顶栏/搜索框，回不到下面的「播放」分区）。
+        外层整栏一列后，列内几何天然跨滚动区，网格逐行可达、出网格也能继续往下。
+      -->
+      <div class="mt-2 flex flex-wrap items-center gap-1.5">
+        <span class="text-[11px] text-ink-3">快捷添加 iptv-org：</span>
+        <button
+          v-for="c in LIVE_COUNTRY_PRESETS"
+          :key="c.code"
+          class="set-chip"
+          :disabled="!!liveBusy || hasCountryPreset(c.code)"
+          :title="`${countryPresetUrl(c.code)}（实测 ${c.ch} 个台）`"
+          @click="addCountryLive(c)"
+        >
+          {{ liveBusy === countryPresetUrl(c.code) ? '校验中…' : c.label }}
+        </button>
+        <button
+          class="set-btn set-btn--ghost"
+          @click="toggleAllCountries"
+        >
+          {{ showAllCountries ? '收起' : '更多国家/地区 ▾' }}
+        </button>
+      </div>
+      <!-- 全部 250 个国家/地区：按需拉 countries.json，只在这个折叠区里渲染 -->
+      <div v-if="showAllCountries" class="mt-1.5 rounded-md bg-field p-2">
+        <p v-if="countriesBusy" class="text-[11px] text-ink-3">正在拉国家列表…</p>
+        <p v-else-if="countriesMsg" class="text-[11px] text-warn">
+          {{ countriesMsg }}
+          <button class="ml-1 underline" @click="loadAllCountries">重试</button>
+        </p>
+        <div
+          v-else
+          class="grid max-h-56 grid-cols-2 gap-1 overflow-y-auto p-2 sm:grid-cols-3 lg:grid-cols-5"
+          data-tv-inset-focus
+        >
+          <button
+            v-for="c in allCountries"
+            :key="c.code"
+            class="flex min-w-0 items-center gap-1 truncate rounded px-1.5 py-1 text-left text-[11px] text-ink-2 transition hover:bg-accent/20 hover:text-accent"
+            :class="hasCountryPreset(c.code) ? 'opacity-40' : ''"
+            :title="hasCountryPreset(c.code) ? '已添加' : countryPresetUrl(c.code)"
+            @click="addCountryLive(c)"
+          >
+            <span class="shrink-0">{{ c.flag }}</span>
+            <span class="truncate">{{ c.label }}</span>
+          </button>
+        </div>
+        <p class="mt-1 px-0.5 text-[10px] leading-relaxed text-ink-3">
+          港澳台与海外中文台已经在内置的「iptv-org 中文台」里，再加对应国家会多出重复线路。
+        </p>
+      </div>
+      <p v-if="liveMsg" class="mt-1.5 text-[11px] text-ink-3">{{ liveMsg }}</p>
+
       <!-- ── 站点明细与源健康 ── -->
       <div class="set-sub mt-3 border-t border-line pt-3">
         <span class="font-medium text-ink-2">站点明细与源健康</span>
@@ -8615,201 +8815,7 @@ onBeforeUnmount(() => {
       </section>
 
     <!-- ══════════ 直播源 ══════════ -->
-    <section data-sec="live" class="set-card shrink-0">
-      <template v-if="visitedSec('live')">
-      <div class="set-head">
-        <h2 class="set-title">直播源</h2>
-        <span class="set-hint">IPTV 播放列表 · 与站点配置互不影响</span>
-      </div>
-      <p class="text-[11px] leading-relaxed text-ink-3">
-        直播只靠这里的播放列表。添加时会先拉一遍，解析不出频道就不保存。
-      </p>
-      <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
-        内置两条源：Guovin（836 频道）和 iptv-org 中文台（222 频道）。它们只是索引，
-        源站不稳时可能打不开；可逐条删除换成自己的（删了不会自己回来）。
-      </p>
-      <!-- 多条源时的显示方式：合并（一个台一行、多线路）还是选一条用 -->
-      <label class="mt-2 flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
-        <input
-          :checked="liveMerge"
-          type="checkbox"
-          class="accent-accent"
-          @change="setLiveMerge(($event.target as HTMLInputElement).checked)"
-        />
-        多源合并显示（同一个台的线路合在一起，不重复占列表）
-      </label>
-      <div class="mt-2 space-y-1">
-        <template v-for="l in liveSources" :key="l.url">
-          <!-- 编辑态：改名 / 换地址（换地址时会先真拉一遍再保存） -->
-          <div
-            v-if="liveEditing === l.url"
-            class="flex flex-wrap items-center gap-2 rounded-md bg-field px-2.5 py-1.5"
-          >
-            <input
-              v-model="liveEditName"
-              placeholder="名称（可留空）"
-              class="min-w-[8rem] flex-1 rounded border border-line bg-card px-2 py-1 text-xs text-ink outline-none focus:border-accent"
-            />
-            <input
-              v-model="liveEditUrl"
-              placeholder="https://example.com/live.m3u"
-              class="min-w-[16rem] flex-[2] rounded border border-line bg-card px-2 py-1 font-mono text-xs text-ink outline-none focus:border-accent"
-            />
-            <button
-              class="set-btn set-btn--primary shrink-0"
-              :disabled="!!liveBusy"
-              @click="saveEditLive(l.url)"
-            >
-              {{ liveBusy === l.url ? '保存中…' : '保存' }}
-            </button>
-            <button
-              class="set-btn set-btn--ghost shrink-0"
-              @click="cancelEditLive"
-            >
-              取消
-            </button>
-          </div>
-          <!-- 展示态 -->
-          <div
-            v-else
-            class="flex flex-wrap items-center gap-2 rounded-md bg-field px-2.5 py-1.5"
-          >
-            <span class="min-w-0 flex-1 truncate text-xs text-ink">{{ l.name }}</span>
-            <span
-              v-if="liveBuiltin.includes(l.url)"
-              class="set-tag shrink-0"
-            >
-              内置
-            </span>
-            <span class="max-w-[36%] truncate font-mono text-[11px] text-ink-3">{{ l.url }}</span>
-            <!-- 测试：真拉一遍，报台数 + 更新于几天前（不在打开页面时自动拉，208KB 要 6 秒） -->
-            <button
-              class="set-btn set-btn--ghost shrink-0"
-              :disabled="!!liveBusy || !!liveTestBusy"
-              @click="testLive(l.url)"
-            >
-              {{ liveTestBusy === l.url ? '测试中…' : '测试' }}
-            </button>
-            <button
-              class="set-btn set-btn--ghost shrink-0"
-              :disabled="!!liveBusy"
-              @click="startEditLive(l)"
-            >
-              编辑
-            </button>
-            <button
-              class="set-btn set-btn--ghost set-btn--danger shrink-0"
-              :disabled="!!liveBusy"
-              @click="doRemoveLive(l.url)"
-            >
-              {{ liveBusy === l.url ? '删除中…' : '删除' }}
-            </button>
-          </div>
-          <!-- 测试结果：可用时带「更新于 X 天前」，超 7 天提示已停更 -->
-          <p
-            v-if="liveTestMsg[l.url]"
-            class="px-1 text-[11px]"
-            :class="/^可用/.test(liveTestMsg[l.url]) && !/已停更/.test(liveTestMsg[l.url]) ? 'text-ok' : 'text-warn'"
-          >
-            {{ liveTestMsg[l.url] }}
-          </p>
-        </template>
-        <p v-if="!liveSources.length && liveErr" class="text-[11px] text-warn">
-          直播源读取失败（{{ liveErr }}）——后端可能还没起来。
-          <button class="ml-1 underline" @click="refreshLives">重试</button>
-        </p>
-        <p v-else-if="!liveSources.length" class="text-[11px] text-ink-3">还没有配置直播源。</p>
-        <!-- 删错内置源时的撤回入口：不用再去手输那些 CDN 地址 -->
-        <button
-          v-if="canResetBuiltin && liveSources.length"
-          class="set-btn mt-1"
-          :disabled="!!liveBusy"
-          @click="doResetBuiltin"
-        >
-          {{ liveBusy === '__reset__' ? '恢复中…' : '恢复内置源' }}
-        </button>
-      </div>
-      <div class="mt-2 flex flex-wrap items-center gap-2.5">
-        <input
-          v-model="liveName"
-          placeholder="名字（可留空）"
-          class="w-36 shrink-0 rounded-md border border-line bg-field px-2.5 py-1.5 text-xs outline-none transition focus:border-accent"
-        />
-        <input
-          v-model="liveUrlInput"
-          placeholder="https://example.com/live.m3u"
-          class="min-w-[16rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-field px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
-          title="支持 m3u 与「频道名,地址」形状的 txt；分组用 #genre# 或 group-title"
-          @keyup.enter="doAddLive"
-        />
-        <button
-          class="set-btn set-btn--primary"
-          :disabled="liveBusy === 'add'"
-          @click="doAddLive"
-        >
-          {{ liveBusy === 'add' ? '校验中…' : '添加' }}
-        </button>
-      </div>
-      <!-- iptv-org 国家快捷添加：国家码不好记（英国是 uk 不是 gb），点一下就加 -->
-      <!--
-        ★ 这里**不要**再标 data-tv-col（2026-12-02 改为整栏 settings-content 一列）。
-        原来这两块标 live-country 是为了让上下键跨过"不同滚动区"的隔离进网格；
-        但嵌套列会让焦点一旦进入就出不去（列内没有候选后只剩"列外"兜底，
-        而兜底只认识顶栏/搜索框，回不到下面的「播放」分区）。
-        外层整栏一列后，列内几何天然跨滚动区，网格逐行可达、出网格也能继续往下。
-      -->
-      <div class="mt-2 flex flex-wrap items-center gap-1.5">
-        <span class="text-[11px] text-ink-3">快捷添加 iptv-org：</span>
-        <button
-          v-for="c in LIVE_COUNTRY_PRESETS"
-          :key="c.code"
-          class="set-chip"
-          :disabled="!!liveBusy || hasCountryPreset(c.code)"
-          :title="`${countryPresetUrl(c.code)}（实测 ${c.ch} 个台）`"
-          @click="addCountryLive(c)"
-        >
-          {{ liveBusy === countryPresetUrl(c.code) ? '校验中…' : c.label }}
-        </button>
-        <button
-          class="set-btn set-btn--ghost"
-          @click="toggleAllCountries"
-        >
-          {{ showAllCountries ? '收起' : '更多国家/地区 ▾' }}
-        </button>
-      </div>
-      <!-- 全部 250 个国家/地区：按需拉 countries.json，只在这个折叠区里渲染 -->
-      <div v-if="showAllCountries" class="mt-1.5 rounded-md bg-field p-2">
-        <p v-if="countriesBusy" class="text-[11px] text-ink-3">正在拉国家列表…</p>
-        <p v-else-if="countriesMsg" class="text-[11px] text-warn">
-          {{ countriesMsg }}
-          <button class="ml-1 underline" @click="loadAllCountries">重试</button>
-        </p>
-        <div
-          v-else
-          class="grid max-h-56 grid-cols-2 gap-1 overflow-y-auto p-2 sm:grid-cols-3 lg:grid-cols-5"
-          data-tv-inset-focus
-        >
-          <button
-            v-for="c in allCountries"
-            :key="c.code"
-            class="flex min-w-0 items-center gap-1 truncate rounded px-1.5 py-1 text-left text-[11px] text-ink-2 transition hover:bg-accent/20 hover:text-accent"
-            :class="hasCountryPreset(c.code) ? 'opacity-40' : ''"
-            :title="hasCountryPreset(c.code) ? '已添加' : countryPresetUrl(c.code)"
-            @click="addCountryLive(c)"
-          >
-            <span class="shrink-0">{{ c.flag }}</span>
-            <span class="truncate">{{ c.label }}</span>
-          </button>
-        </div>
-        <p class="mt-1 px-0.5 text-[10px] leading-relaxed text-ink-3">
-          港澳台与海外中文台已经在内置的「iptv-org 中文台」里，再加对应国家会多出重复线路。
-        </p>
-      </div>
-      <p v-if="liveMsg" class="mt-1.5 text-[11px] text-ink-3">{{ liveMsg }}</p>
-
     
-      </template>
-      </section>
 
     <!-- ══════════ 播放 ══════════ -->
     <section data-sec="play" class="set-card shrink-0">
@@ -9135,7 +9141,7 @@ onBeforeUnmount(() => {
     <section data-sec="appearance" class="set-card shrink-0">
       <template v-if="visitedSec('appearance')">
       <div class="set-head">
-        <h2 class="set-title">外观</h2>
+        <h2 class="set-title">外观与窗口</h2>
         <span class="set-hint">主题配色 · 列表密度 · 背景图</span>
       </div>
 
@@ -9207,15 +9213,13 @@ onBeforeUnmount(() => {
       />
     
       </template>
-      </section>
-
-    <!-- ══════════ 桌面端行为（仅 PC）══════════ -->
-    <section v-if="desktop" data-sec="desktop" class="set-card shrink-0">
-      <template v-if="visitedSec('desktop')">
-      <div class="set-head">
-        <h2 class="set-title">桌面端行为</h2>
-        <span class="set-hint">Windows 桌面版 · 托盘与退出</span>
+            <!-- ── 桌面端行为（并入外观与窗口，2026-12-04） ── -->
+      <div class="set-sub mt-3 border-t border-line pt-3">
+        <span class="font-medium text-ink-2">桌面端行为</span>
+        <span>托盘 / 关闭按钮 / 启动等壳层行为</span>
       </div>
+
+
       <div class="set-grid set-grid-narrow">
         <TileSelect
           :model-value="prefs.closeToTray ? 'on' : 'off'"
@@ -9238,9 +9242,10 @@ onBeforeUnmount(() => {
         默认开：点窗口 X 只是收进系统托盘，后端与播放不会中断；想彻底退出请用托盘右键菜单。
         关掉后点 X 会直接退出应用。
       </p>
+    </section>
+
+    <!-- ══════════ 桌面端行为（仅 PC）══════════ -->
     
-      </template>
-      </section>
 
     <!-- 旧版「播放与显示」已拆成 播放 / 弹幕 / 搜索与源 三块，此注释保留以免误合回 -->
 
@@ -9252,7 +9257,7 @@ onBeforeUnmount(() => {
     <section data-sec="storage" class="set-card shrink-0">
       <template v-if="visitedSec('storage')">
       <div class="set-head">
-        <h2 class="set-title">存储</h2>
+        <h2 class="set-title">存储与同步</h2>
         <span class="set-hint">离线缓存 · 观看记录</span>
         <div class="set-actions flex items-center gap-2 text-[11px] text-ink-3">
           <span>共 {{ fmtBytes(cacheBytes) }}</span>
@@ -9492,23 +9497,12 @@ onBeforeUnmount(() => {
 
     
       </template>
-      </section>
-
-    <!-- ══════════ WebDAV ══════════ -->
-    <section data-sec="sync" class="set-card shrink-0">
-      <template v-if="visitedSec('sync')">
-      <div class="set-head">
-        <h2 class="set-title">WebDAV</h2>
-        <span class="set-hint">多端同步观看记录与设置快照</span>
-        <label class="set-actions flex items-center gap-2 text-[11px] text-ink-3">
-          <span>启用</span>
-          <ToggleSwitch
-            :model-value="dav.enabled"
-            label="启用 WebDAV 同步"
-            @update:model-value="toggleSync"
-          />
-        </label>
+            <!-- ── WebDAV 同步（并入存储与同步，2026-12-04） ── -->
+      <div class="set-sub mt-3 border-t border-line pt-3">
+        <span class="font-medium text-ink-2">WebDAV 同步</span>
+        <span>多端同步观看记录与设置快照</span>
       </div>
+
 
       <div class="mt-2 flex flex-wrap items-center gap-2.5">
         <span class="w-20 shrink-0 text-xs text-ink-3">服务地址</span>
@@ -9772,9 +9766,10 @@ onBeforeUnmount(() => {
         启用后自动上传历史，设置变更时建快照（保留最近 10 份）。启动只合并历史，不改设置；
         片库配置默认不自动上传；地址密码只存本机。
       </p>
+    </section>
+
+    <!-- ══════════ WebDAV ══════════ -->
     
-      </template>
-      </section>
 
     <!-- ══════════ AI ══════════ -->
     <section data-sec="ai" class="set-card flex shrink-0 flex-col">
@@ -9936,14 +9931,21 @@ onBeforeUnmount(() => {
       </section>
 
     <!-- ══════════ 更新 ══════════ -->
-    <section data-sec="update" class="set-card shrink-0">
-      <template v-if="visitedSec('update')">
+    
+
+    <!-- ══════════ 维护 ══════════ -->
+    <section data-sec="maint" class="set-card flex shrink-0 flex-col">
+      <template v-if="visitedSec('maint')">
       <div class="set-head">
-        <h2 class="set-title">更新</h2>
-        <span class="set-hint">
-          {{ tvModule ? '壳 / 运行时模块' : tvMode ? '壳' : desktop ? '壳 / 本机插件' : '壳 / fnOS 应用' }} · 源与备用源
-        </span>
+        <h2 class="set-title">维护</h2>
+        <span class="set-hint">备份 · 日志 · 重置 · 调试</span>
       </div>
+      <!-- ── 应用更新（并入维护，2026-12-04） ── -->
+      <div class="set-sub mt-3 border-t border-line pt-3">
+        <span class="font-medium text-ink-2">应用更新</span>
+        <span>壳 / 运行时模块 / 插件 / fnOS 应用</span>
+      </div>
+
 
       <!-- 更新中心：壳 / 模块 / 插件 / fpk 的统一检查入口
            「去安装 / 去更新」的跨区跳转交给本页导航逻辑（见 gotoSelector） -->
@@ -10113,17 +10115,6 @@ onBeforeUnmount(() => {
       -->
       <FpkUpgradePanel v-if="!desktop && !tvMode" />
 
-    
-      </template>
-      </section>
-
-    <!-- ══════════ 维护 ══════════ -->
-    <section data-sec="maint" class="set-card flex shrink-0 flex-col">
-      <template v-if="visitedSec('maint')">
-      <div class="set-head">
-        <h2 class="set-title">维护</h2>
-        <span class="set-hint">备份 · 日志 · 重置 · 调试</span>
-      </div>
 
       <!-- ── 远程调试（TV / PC）：原独立分区，归到维护 ── -->
       <template v-if="debugPlatform">

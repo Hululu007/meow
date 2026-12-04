@@ -24,9 +24,9 @@ const api = readFileSync(join(SRC, 'api', 'index.ts'), 'utf8')
 /** 只取「搜索与源」这一段，避免命中直播源/维护区里的同名文案 */
 const section = (() => {
   const start = view.indexOf('<section data-sec="source"')
-  const end = view.indexOf('<section data-sec="live"')
+  const end = view.indexOf('<section data-sec="play"')
   expect(start, '找不到搜索与源 section').toBeGreaterThan(-1)
-  expect(end, '找不到 live section，切片失效').toBeGreaterThan(start)
+  expect(end, '找不到 play section，切片失效').toBeGreaterThan(start)
   return view.slice(start, end)
 })()
 
