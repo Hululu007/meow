@@ -162,10 +162,10 @@ export interface Prefs {
    */
   skipCountdown: number
   /**
-   * 播放器右上角常驻显示「当前时间 / 总时长」。
+   * 播放器右上角常驻信息：**播放中显示「当前 / 总时长」，暂停时显示本机时间**。
    *
-   * 电视上控制栏会自动隐藏，想知道播到哪就得按键唤出——加这个开关让
-   * 想随时看进度的人可以常驻。默认关，避免挡画面。
+   * 暂停时用户想看的是几点，不是又一遍进度（进度中央/底栏已经有了）；
+   * 客厅电视这个场景尤其明显。默认关，避免常驻信息挡画面。
    */
   showTimeBadge: boolean
   /** 播放器最底部常驻一条细进度条（不唤控制栏也能看到位置）。默认关。 */
@@ -410,6 +410,13 @@ function migrate(): void {
     touched = true
   }
   delete raw.autoNext
+  // timeBadgeMode 是短暂试过的三态（off/progress/clock），已回到布尔。
+  // 选过 progress/clock 的都视为"开"，别把用户的选择吞掉。
+  if (typeof raw.timeBadgeMode === 'string' && raw.showTimeBadge === undefined) {
+    raw.showTimeBadge = raw.timeBadgeMode !== 'off'
+    touched = true
+  }
+  delete raw.timeBadgeMode
   if (touched) localStorage.setItem(KEY, JSON.stringify(raw))
 }
 
