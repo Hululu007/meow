@@ -127,6 +127,22 @@ describe('手机扫码页与设置页配置项对齐', () => {
     expect(src, '手机页 /push 默认值仍是 merge').toContain("||'replace'")
   })
 
+  /*
+   * 2026-12-04：手机页视觉对齐设置页竖屏 —— 吸顶分区胶囊 + 同一套字号。
+   * 手机页 12 个分区单列直铺约 3600px，没有胶囊时找「跳过片尾」要滚 2000px；
+   * 胶囊让用户先看到有哪些组、点一下直达、滚动时高亮跟随。
+   */
+  it('手机页有吸顶分区胶囊（与设置页竖屏同一套）', () => {
+    const src = readFileSync(PUSH, 'utf8')
+    expect(src, '缺少胶囊容器').toContain('id=\\"chips\\"')
+    expect(src, '缺少胶囊样式').toContain('.chips button.on')
+    expect(src, '缺少滚动高亮').toContain('function syncChips()')
+    // 分组名取每个 section 的第一个 h2：「多仓」是「搜索与源」里的子块（第二个 h2），
+    // 不能做成独立胶囊，否则分区数与扫码弹层清单对不上
+    expect(src).toContain("document.querySelectorAll('body > section')")
+    expect(src).toContain("sec.querySelector('h2')")
+  })
+
   it('密度必须三键联写（否则档位与参数会不一致）', () => {
     const src = readFileSync(PUSH, 'utf8')
     // 选档后要同时补 duration/area —— 只写 density 会得到
