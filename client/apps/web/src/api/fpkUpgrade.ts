@@ -34,6 +34,22 @@ import {
 export const FPK_APP_NAME = 'meow'
 
 /**
+ * 应用中心里**已安装应用**的名字候选（2026-12-05，OECT 在线更新失败的真因）。
+ *
+ * <p>改名那次把 fpk 的 appname 从 `meow` 改成了 `meowtv`（飞牛官方签名要求
+ * 包名唯一），但这里一直拿 `meow` 去 `app/installed` 里精确匹配 → OECT 上
+ * 永远匹配不到 → installed=null → 卷号守卫在 1% 处中止，文案是
+ * 「读不到应用所在的存储卷」。
+ *
+ * <p>★ 注意区分两把「名字」：
+ *   · **索引键 / 资产前缀** = `meow`（`fnpack.json` 的 apps.meow、
+ *     `meow_x.y.z_arch.fpk` 文件名）——客户端协议键，**不能跟着改**；
+ *   · **应用中心 appName** = 实际安装名：新版 `meowtv`、旧版 `meow`，
+ *     必须按已安装列表的**命中值**取，用于 `app/detail` 与 `update/task`。
+ */
+export const FPK_APP_CANDIDATES = ['meowtv', 'meow'] as const
+
+/**
  * 索引地址。默认走 jsDelivr 的**主域名**（Cloudflare）。
  *
  * <p>★ 为什么不是 `raw.githubusercontent.com`：NAS 实测 `Connection reset by peer`
@@ -525,26 +541,49 @@ export interface InstalledApp {
   installType: string
 }
 
-function findApp(list: unknown): InstalledApp | null {
-  const arr = Array.isArray(list)
-    ? list
-    : ((list as { list?: unknown[]; apps?: unknown[]; items?: unknown[] } | null)?.list ||
-      (list as { apps?: unknown[] } | null)?.apps ||
-      (list as { items?: unknown[] } | null)?.items ||
+/**
+ * 从 `app/installed` 列表里挑出本应用（新版 `meowtv` 优先，旧版 `meow` 兜底）。
+ *
+ * <p>2026-12-05：改成**按候选名匹配**。原实现精确匹配 `meow`，OECT 上实际
+ * 装的是 `meowtv` → 永远 null → 在线更新在卷号守卫处中止。返回值里的
+ * `name` 是命中值，后续 `app/detail` 与 `update/task` 必须用它。
+ *
+ * <p>导出成纯函数是为了能用"真机形状"的夹具单测（见 fpk-update-alignment）。
+ */
+export function pickInstalledApp(list: unknown): InstalledApp | null {
+  // 兼容三种喂法：ac() 已拆过的内层对象 / 原始 {code,data} / 直接数组
+  const raw = list as { data?: unknown } | null
+  const body =
+    raw && typeof raw === 'object' && !Array.isArray(raw) && raw.data != null ? raw.data : list
+  const arr = Array.isArray(body)
+    ? body
+    : ((body as { list?: unknown[]; apps?: unknown[]; items?: unknown[] } | null)?.list ||
+      (body as { apps?: unknown[] } | null)?.apps ||
+      (body as { items?: unknown[] } | null)?.items ||
       [])
+  const byName = new Map<string, InstalledApp>()
   for (const item of arr || []) {
     const o = item as Record<string, unknown>
     if (!o) continue
     const name = String(o.appName ?? o.name ?? o.appKey ?? o.id ?? '').trim()
-    if (name !== FPK_APP_NAME) continue
-    return {
+    if (!(FPK_APP_CANDIDATES as readonly string[]).includes(name)) continue
+    byName.set(name, {
       name,
       version: String(o.version ?? o.installedVersion ?? '').trim(),
-      volumeID: Number(o.installedVolumeID ?? o.volumeID ?? 0) || null,
+      volumeID:
+        Number(o.installedVolumeID ?? o.installVolumeID ?? o.volumeID ?? 0) || null,
       installType: String(o.installType ?? o.type ?? '').trim(),
-    }
+    })
+  }
+  for (const c of FPK_APP_CANDIDATES) {
+    const hit = byName.get(c)
+    if (hit) return hit
   }
   return null
+}
+
+function findApp(list: unknown): InstalledApp | null {
+  return pickInstalledApp(list)
 }
 
 interface ShellAppDetail {
@@ -569,8 +608,12 @@ async function fillVolume(app: InstalledApp): Promise<void> {
   if (app.volumeID != null) return
   let d: ShellAppDetail | null = null
   try {
-    const res = await fetch(`${apiBase()}/api/_shell/app/detail?app=${FPK_APP_NAME}`, {
-      cache: 'no-store',
+    // 必须用**实际安装名**（meowtv / meow）：拿 'meow' 查 meowtv 的详情，
+    // RPC 找不到应用只会退到环境变量，拿不到该应用的真实卷
+    const res = await fetch(
+      `${apiBase()}/api/_shell/app/detail?app=${encodeURIComponent(app.name)}`,
+      {
+        cache: 'no-store',
       signal: AbortSignal.timeout(8000),
     })
     if (!res.ok) return
@@ -955,10 +998,13 @@ export async function runFpkUpgrade(
   }
 
   onProgress({ phase: 'installing', percent: 0, text: '正在升级，服务会重启…' })
+  // update/task 的 appName 必须是**应用中心里的实际安装名**（meowtv / meow），
+  // 不是索引键 'meow'——名字对不上中心会找不到已登记的包（2026-12-05 OECT）
+  const centerAppName = installed?.name || FPK_APP_CANDIDATES[0]
   const upd = await ac<Record<string, unknown>>(
     'update/task',
     {
-      appName: FPK_APP_NAME,
+      appName: centerAppName,
       packageType,
       updateVersion: realVersion,
       systemParameters: {

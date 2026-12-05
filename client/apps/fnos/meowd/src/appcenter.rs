@@ -86,9 +86,16 @@ fn fail(code: StatusCode, msg: &str) -> Response {
 }
 
 /// 先 socket、后环境变量。任一路径拿到卷号即可。
+///
+/// <p>2026-12-05（OECT 在线更新失败）：RPC **成功但没带卷号**时也要退环境变量。
+/// 原来 `Ok(Ok(v))` 直接返回，`installVolumeID=null` 会让客户端判"读不到卷号"
+/// 而中止升级——宁可多退一次，也别把能拿到的卷号丢掉。
 async fn resolve(app: &str) -> anyhow::Result<serde_json::Value> {
     match tokio::time::timeout(RPC_TIMEOUT, rpc_detail(app)).await {
-        Ok(Ok(v)) => return Ok(v),
+        Ok(Ok(v)) if v.get("installVolumeID").map(|x| !x.is_null()).unwrap_or(false) => {
+            return Ok(v)
+        }
+        Ok(Ok(_)) => tracing::warn!("app detail rpc ok but installVolumeID is null, fallback to env"),
         Ok(Err(e)) => tracing::warn!(error = %e, "app detail rpc failed, fallback to env"),
         Err(_) => tracing::warn!("app detail rpc timeout, fallback to env"),
     }

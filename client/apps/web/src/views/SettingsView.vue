@@ -8210,6 +8210,18 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
+        <!--
+          写入过程/结果提示（2026-12-05 用户要求）：放在「写入中…」按钮**正上方**。
+          原来它渲染在整张卡片下方，用户点完按钮视线在按钮上，提示隔着一屏
+          仓列表，等于看不到。
+        -->
+        <p
+          v-if="cfgMsg"
+          class="mt-2 text-[11px] leading-relaxed"
+          :class="cfgMsgOk ? 'text-ok' : 'text-hot'"
+        >
+          {{ cfgMsg }}
+        </p>
         <div class="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
           <button
             class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
@@ -8291,13 +8303,6 @@ onBeforeUnmount(() => {
           切仓会整包替换并改用该仓的 jar，旧配置自动备份。
         </p>
       </div>
-      <p
-        v-if="cfgMsg"
-        class="mt-1.5 text-[11px] leading-relaxed"
-        :class="cfgMsgOk ? 'text-ok' : 'text-hot'"
-      >
-        {{ cfgMsg }}
-      </p>
       <!-- 导入后的出站体检结论（后台异步跑完才出现）：飞牛防火墙拦出站时
            这一条比"导入成功但源都搜不到"有用得多。 -->
       <p v-if="cfgEgressHint" class="mt-1.5 text-[11px] leading-relaxed text-amber-400">
