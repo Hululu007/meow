@@ -2512,7 +2512,11 @@ function scheduleHealRetry() {
  * 不走 autoRetryHint（那是"这条线挂了"的语义），走 lineHint 轻提示。
  */
 function onDownshift(p: { height: number }) {
-  lineHint.value = p.height > 0 ? `网络较慢，已切换到 ${p.height}P` : '网络较慢，已降低清晰度'
+  // 文案要说清"临时"和"会自己回来"：hls.js 在带宽恢复后会自动升回原档，
+  // 用户不需要手动操作（2026-12-05 用户要求有体验感、别像出了故障）。
+  lineHint.value = p.height > 0
+    ? `网络较慢，已临时降到 ${p.height}P，网络恢复后自动切回`
+    : '网络较慢，已临时降低清晰度，网络恢复后自动切回'
   clearTimeout(lineHintTimer)
   lineHintTimer = window.setTimeout(() => (lineHint.value = ''), 4000)
 }

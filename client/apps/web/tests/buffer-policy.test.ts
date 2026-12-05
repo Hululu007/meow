@@ -6,7 +6,6 @@ import {
   evaluateSlowMode,
   fragRatio,
   ladderActionFor,
-  rebufferGateSec,
   SLOW_EXTRA_SEC,
 } from '../src/components/player/bufferPolicy'
 
@@ -216,13 +215,5 @@ describe('恢复阶梯', () => {
     expect(ladderActionFor(3, true)).toBe('flush')
     expect(ladderActionFor(4, true)).toBe('wait')
     expect(ladderActionFor(5, true)).toBe('fail')
-  })
-})
-
-describe('欠载恢复门槛', () => {
-  it('慢源 5s，普通 TV 3s，桌面 2s', () => {
-    expect(rebufferGateSec(true, true)).toBe(5)
-    expect(rebufferGateSec(false, true)).toBe(3)
-    expect(rebufferGateSec(false, false)).toBe(2)
   })
 })

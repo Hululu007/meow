@@ -176,6 +176,12 @@ export interface Prefs {
    * aggressive= 更激进（仅桌面/≥6GB 生效）
    */
   bufferMode: 'auto' | 'low' | 'aggressive'
+  /**
+   * 慢时自动临时降清晰度（2026-12-05）：只在源本身有多码率时有效。
+   * 降档由 hls.js 做，带宽恢复后它会自己升回原档；这里给用户一个关掉的口子
+   * （有些人宁可卡也不接受画质波动）。
+   */
+  autoDownshift: boolean
   /** 播放器最底部常驻一条细进度条（不唤控制栏也能看到位置）。默认关。 */
   showMiniProgress: boolean
   /** 上次使用的音量 0 ~ 1，进播放页时恢复 */
@@ -287,11 +293,13 @@ export const DEFAULTS: Prefs = {
   homeCols: 6,
   homeHero: true,
   danmaku: true,
-  danmakuDensity: 'standard',
-  danmakuOpacity: 0.9,
+  // 2026-12-05 用户口径：默认稀疏（18s/55% 显示区）+ 65% 透明度，
+  // 满屏弹幕在 TV 上又挤又挡脸，默认静一点。
+  danmakuDensity: 'sparse',
+  danmakuOpacity: 0.65,
   danmakuScale: 1,
-  danmakuDuration: 12,
-  danmakuArea: 0.7,
+  danmakuDuration: 18,
+  danmakuArea: 0.55,
   danmakuBlock: '',
   danmakuHeat: 'bar',
   videoFit: 'contain',
@@ -309,6 +317,7 @@ export const DEFAULTS: Prefs = {
   skipCountdown: 5,
   showTimeBadge: false,
   bufferMode: 'auto',
+  autoDownshift: true,
   showMiniProgress: false,
   volume: 1,
   muted: false,

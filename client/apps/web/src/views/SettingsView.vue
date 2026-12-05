@@ -610,6 +610,7 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
       '右上角信息',
       '底部迷你进度条',
       '缓冲策略',
+      '慢时自动降清晰度',
     ],
   },
   {
@@ -8926,6 +8927,16 @@ onBeforeUnmount(() => {
           label="缓冲策略"
           :options="bufferOptions"
           @update:model-value="(v) => update('bufferMode', v as 'auto' | 'low' | 'aggressive')"
+        />
+        <!--
+          慢时自动临时降清晰度：只在源提供多码率时生效，hls.js 在网络恢复后
+          会自动升回原档。关掉它 = 宁可卡也不接受画质波动（部分用户口径）。
+        -->
+        <TileSelect
+          :model-value="prefs.autoDownshift ? 'on' : 'off'"
+          label="慢时自动降清晰度"
+          :options="onOff"
+          @update:model-value="(v) => update('autoDownshift', v === 'on')"
         />
       </div>
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">

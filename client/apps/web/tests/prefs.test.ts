@@ -95,11 +95,12 @@ describe('danmakuDensity 档位', () => {
     __resetPrefsCache()
   })
 
-  it('默认是标准档，且等于历史默认值 12s / 70%', () => {
+  it('默认是稀疏档（2026-12-05 用户口径）：18s / 55%，透明度 65%', () => {
     const p = getPrefs()
-    expect(p.danmakuDensity).toBe('standard')
-    expect(p.danmakuDuration).toBe(12)
-    expect(p.danmakuArea).toBe(0.7)
+    expect(p.danmakuDensity).toBe('sparse')
+    expect(p.danmakuDuration).toBe(18)
+    expect(p.danmakuArea).toBe(0.55)
+    expect(p.danmakuOpacity).toBe(0.65)
   })
 
   it('切档位会同时写好时长和区域', () => {

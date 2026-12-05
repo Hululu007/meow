@@ -221,7 +221,13 @@ describe('缓冲参数（实测对照后调整）', () => {
     expect(PLAYER).toContain('classifyStall(')
     expect(PLAYER).toContain('ladderActionFor(')
     expect(PLAYER).toContain('STALL_TOTAL_BUDGET_MS')
-    expect(PLAYER).toContain('function armRebufferGate')
+    /*
+     * 2026-12-05 用户实测反馈：欠载恢复门槛会主动 pause() 再 resume，
+     * 被感知成"自动暂停"，反而拉长卡顿；Web/MSE 本来就会在数据到时自动续播。
+     * 门槛已整体移除，欠载只记一笔给慢源自适应，不再拦播放。
+     */
+    expect(PLAYER).not.toContain('armRebufferGate')
+    expect(PLAYER).toContain('function noteUnderrun')
   })
 
   it('注释里保留实测数据（下一个人要能判断能不能再改）', () => {

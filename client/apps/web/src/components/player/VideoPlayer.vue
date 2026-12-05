@@ -119,7 +119,6 @@ import {
   evaluateSlowMode,
   ladderActionFor,
   LADDER_WAIT_MS,
-  rebufferGateSec,
   STALL_TOTAL_BUDGET_MS,
   type FragSample,
   type StallKind,
@@ -1907,13 +1906,12 @@ function fmtBandwidth(kbps: number): string {
 function toggleDebug() {
   debugOn.value = !debugOn.value
   /*
-   * 面板打开时关掉弹幕层（2026-12-04）。
+   * 2026-12-05 用户口径：面板打开时**弹幕照常显示**（恢复之前的关系）。
    *
-   * 弹幕 canvas 挂在 stage 里（`z-index:20`），面板即使 Teleport 到 body、
-   * z-index 抬到 60 也压不住它 —— 实测面板里能清楚看到弹幕文字。直接
-   * 用现成的开关把整层藏掉；关闭面板时按用户弹幕开关(dmOn)恢复。
+   * 上一版为了"面板压得住弹幕"直接把弹幕层藏掉，结果用户一开面板就看不
+   * 到弹幕了。现在面板是半透明（bg-black/80 + backdrop-blur），弹幕在它
+   * 后面继续滚、作为背景可见——不挡排查字段，也不切断观看氛围。
    */
-  dm.value?.setEnabled(debugOn.value ? false : dmOn.value)
   if (debugOn.value) {
     // 每次打开重新计长帧（面板关着时的掉帧不该算进这次观察）
     longFrameCount = 0
@@ -2051,7 +2049,6 @@ function collectDebug() {
             byteAgeMs: lastByteAt ? Math.round(performance.now() - lastByteAt) : null,
             lastBitrateBps: lastMeasuredBps || null,
             ladderStep: stallStep,
-            gate: rebufferGateWanted || null,
           },
           lastError: lastHlsError.value || null,
           // 致命与否决定面板里的颜色与措辞：非致命是"抖动"，不该显示成红色故障
@@ -2290,15 +2287,17 @@ let stallStartedAt = 0
 /** 降档冷却，避免每 2 秒降一次直接掉到最低档 */
 let lastDownshiftAt = 0
 
-/** 欠载恢复门槛：等缓冲到这么多秒再放行；0 = 不拦 */
-let rebufferGateWanted = 0
-let rebufferGateAt = 0
-/** 8 秒死等上限（防止源真的死了还一直停在门槛里） */
-let rebufferGateTimer: number | null = null
-/** 门槛轮询（500ms 看一次缓冲够不够） */
-let gateCheckTimer: number | null = null
-/** 是为了等缓冲才暂停的（用户自己暂停不该被自动恢复） */
-let gatePausedByUs = false
+/*
+ * ★ 欠载恢复门槛（rebuffer gate）已移除（2026-12-05 用户实测反馈）。
+ *
+ * 原实现（对齐 ExoPlayer 的 bufferForPlaybackAfterRebufferMs）：卡顿后主动
+ * pause()，等缓冲到 3~5 秒再 play()。用户实际观感是"缓冲一下它自己暂停了，
+ * 过一会儿又自己播"——控制栏还切到暂停态，像被遥控。
+ *
+ * Web/MSE 本来就会在数据到时自动续播，这个硬门槛只是**额外拉长**卡顿时长；
+ * 收益（防 0.3s 抽搐）大多发生在源真供不上时，而那种情况现在由慢源模式
+ * （加缓冲/降档/45s 耐等）兜底，不该再靠暂停用户。
+ */
 
 /** deviceMemory 只有 Chromium 系有；WKWebView 返回 undefined，走保守预算 */
 function navMemoryGB(): number | undefined {
@@ -2437,6 +2436,9 @@ function noteUnderrun() {
 
 /** 多码率降 2 档；单码率/冷却中返回 false */
 function downshiftLevel(): boolean {
+  // 用户关掉「慢时自动降清晰度」时直接跳过这一级，阶梯会落到 reload。
+  // 单码率源本来就降不了（levels < 2），也不发提示——没什么可说的。
+  if (prefs.value.autoDownshift === false) return false
   const h = hls.value
   if (!h?.levels || h.levels.length < 2) return false
   const now = performance.now()
@@ -2528,82 +2530,6 @@ async function prefetchNextFrag(curSn: number) {
   } catch {
     /* 构造失败就当没这回事 */
   }
-}
-
-/** 欠载恢复门槛：等缓冲够了再放行（只在一次卡顿之后生效） */
-function armRebufferGate() {
-  const v = video.value
-  if (!v) return
-  rebufferGateWanted = rebufferGateSec(slowMode.value, isTvShell())
-  rebufferGateAt = performance.now()
-  clearRebufferGateTimer()
-  rebufferGateTimer = window.setTimeout(() => {
-    rebufferGateTimer = null
-    rebufferGateWanted = 0
-    finishRebufferGate()
-  }, 8_000)
-}
-
-function clearRebufferGateTimer() {
-  if (rebufferGateTimer !== null) {
-    clearTimeout(rebufferGateTimer)
-    rebufferGateTimer = null
-  }
-  if (gateCheckTimer !== null) {
-    clearTimeout(gateCheckTimer)
-    gateCheckTimer = null
-  }
-}
-
-/**
- * 门槛是否还没满足（满足就清掉并放行）。
- *
- * <p>这是对标 ExoPlayer 的 bufferForPlaybackAfterRebufferMs（5s）：
- * 没有它，一个 0.5Mbps 的源会"播 0.3 秒、卡 2 秒"地抽搐；
- * 有它就是"等 5 秒、流畅播 10 秒"。只在卡顿之后生效，首次起播不拦。
- */
-function rebufferGateBlocking(): boolean {
-  if (rebufferGateWanted <= 0) return false
-  const v = video.value
-  if (!v) return false
-  if (bufferedAheadSec(v) >= rebufferGateWanted) {
-    rebufferGateWanted = 0
-    clearRebufferGateTimer()
-    return false
-  }
-  if (performance.now() - rebufferGateAt > 8_000) {
-    rebufferGateWanted = 0
-    clearRebufferGateTimer()
-    return false
-  }
-  return true
-}
-
-/** 门槛满足/超时后收尾：撤掉"缓冲中"，把我们按下的播放还回去 */
-function finishRebufferGate() {
-  buffering.value = false
-  thawDanmakuFromBuffer()
-  const v = video.value
-  if (!v || !gatePausedByUs) return
-  gatePausedByUs = false
-  if (v.paused && !errorMsg.value) {
-    v.play().catch(() => {
-      /* 自动播放被拦：保留暂停按钮，用户点一下即可 */
-    })
-  }
-}
-
-/** 门槛轮询：500ms 一次，直到满足或超时 */
-function scheduleRebufferGateCheck() {
-  if (gateCheckTimer !== null) return
-  gateCheckTimer = window.setTimeout(() => {
-    gateCheckTimer = null
-    if (rebufferGateWanted > 0 && rebufferGateBlocking()) {
-      scheduleRebufferGateCheck()
-      return
-    }
-    finishRebufferGate()
-  }, 500)
 }
 
 /** 源地址的 host（上报用，不带 query/token） */
@@ -2951,8 +2877,6 @@ function setupSource(url: string) {
   stallStep = 0
   stallStepAt = 0
   stallStartedAt = 0
-  rebufferGateWanted = 0
-  clearRebufferGateTimer()
   // 观看时长也是每集重新计（父组件看到数值回落会把基准一起重置）
   watchedSec = 0
   watchedTickAt = 0
@@ -8463,29 +8387,12 @@ onMounted(() => {
      * 会让每个快源一进来就进慢源模式、白加 60s 缓冲。
      */
     const started = !!video.value && video.value.currentTime > 0.5
-    if (started) {
-      noteUnderrun()
-      armRebufferGate()
-    }
+    if (started) noteUnderrun()
     const vv = video.value
     // 欠载兜底要看"连续两次 + 垫子见底"，判据在 maybeDropRateForUnderrun
     if (vv) maybeDropRateForUnderrun(vv)
   }
   const onBufferEnd = () => {
-    // 缓冲门槛没满足：先别放行，否则就是"播 0.3 秒又卡"
-    if (rebufferGateBlocking()) {
-      const vv = video.value
-      if (vv && !vv.paused) {
-        gatePausedByUs = true
-        try {
-          vv.pause()
-        } catch {
-          /* 暂停失败就当没拦 */
-        }
-      }
-      scheduleRebufferGateCheck()
-      return
-    }
     buffering.value = false
     thawDanmakuFromBuffer()
   }

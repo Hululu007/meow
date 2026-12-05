@@ -234,17 +234,3 @@ export const LADDER_WAIT_MS = [0, 6_000, 8_000, 10_000, 20_000] as const
 /** 整条阶梯的判死总时长：慢源最多耐等这么久 */
 export const STALL_TOTAL_BUDGET_MS = 45_000
 
-/**
- * 欠载恢复门槛（对标 ExoPlayer 的 bufferForPlaybackAfterRebufferMs）。
- *
- * <p>没有门槛时，一个 0.5Mbps 的源会"播 0.3 秒、卡 2 秒"地抽搐；
- * 有门槛就变成"等 5 秒、流畅播 10 秒"。只在**一次卡顿之后**生效，
- * 首次起播不拦（否则用户会以为播放器坏了）。
- */
-export function rebufferGateSec(slowMode: boolean, tvShell: boolean): number {
-  if (slowMode) return 5
-  return tvShell ? 3 : 2
-}
-
-/** 第一次卡顿后，最多等这么久就放行，避免死等 */
-export const REBUFFER_GATE_TIMEOUT_MS = 8_000
