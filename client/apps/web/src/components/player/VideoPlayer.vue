@@ -8505,6 +8505,20 @@ onMounted(() => {
      * 用户想关弹框却把视频暂停了。
      */
     if (showDmSearch.value) {
+      /*
+       * 2026-12-05 用户要求：第一次返回先把焦点送回「搜索」按钮，再按一次才关弹框。
+       *
+       * 原因：几百集的搜索结果里，焦点已经滚到列表深处；想改关键词要一路
+       * 上滚到搜索钮，遥控器上几乎不可能。返回键当"回顶"用最符合直觉，
+       * 焦点已经在按钮上（或非 TV）时再按返回就直接关。
+       */
+      if (isTvEnv() && document.activeElement !== dmSubmitEl.value) {
+        const btn = dmSubmitEl.value
+        if (btn) {
+          const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+          if (typeof w.__meowTvFocus === 'function' && w.__meowTvFocus(btn, true)) return true
+        }
+      }
       closeDmSearch()
       return true
     }

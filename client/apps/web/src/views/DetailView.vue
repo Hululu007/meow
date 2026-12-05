@@ -127,6 +127,7 @@ function measureDesc() {
 }
 
 function onDescResize() {
+  onEpViewportResize()
   void nextTick(measureDesc)
 }
 
@@ -604,6 +605,18 @@ const cacheBatchId = ref('')
 const epCount = computed(() => lines.value[activeLine.value]?.episodes?.length || 0)
 
 /**
+ * 视口宽度（响应式）：长集名网格要按"横屏最少两列"重算。
+ *
+ * <p>不用 CSS 断点单独解决：列宽是 JS 按集名长度算出来的 inline style，
+ * 纯 CSS 断点改不了它。只用 `isWideLayout()` 读一次也不行 —— 转屏/分屏
+ * 时 width 变了但 computed 没有依赖，会一直停在转屏前的列数。
+ */
+const viewportW = ref(typeof window === 'undefined' ? 0 : window.innerWidth)
+function onEpViewportResize() {
+  viewportW.value = window.innerWidth
+}
+
+/**
  * 选集分段（2026-11-04 用户要求：集数过多时按 100 集分段）。
  *
  * <p>为什么必须分段 + 内部滚动：短剧/长剧动辄 100~300 集，整季一次性铺开
@@ -656,11 +669,21 @@ const epLabelMetrics = computed(() => {
   return { long: maxEm > 4.5, px }
 })
 const epLongNames = computed(() => epLabelMetrics.value.long)
-const epGridStyle = computed(() =>
-  epLongNames.value
-    ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${epLabelMetrics.value.px}px), 1fr))` }
-    : undefined,
-)
+const epGridStyle = computed(() => {
+  if (!epLongNames.value) return undefined
+  const px = epLabelMetrics.value.px
+  /*
+   * 横屏最少两列（2026-12-05 用户要求）：
+   * 原来 `minmax(min(100%, px), 1fr)` 在容器放不下 2×px 时直接掉成一列 ——
+   * 长集名（简介式命名）横屏也只看得到一列，整页往下堆。
+   * 横屏把每格上限改成 `(100% - 8px) / 2`（gap-2 = 0.5rem），
+   * 这样两列必然放得下，px 较小时仍会自动排到 3~6 列。
+   * 竖屏保持原样（一列铺满，不横向溢出）。
+   */
+  const wide = viewportW.value >= 768
+  const track = wide ? `min(calc((100% - 0.5rem) / 2), ${px}px)` : `min(100%, ${px}px)`
+  return { gridTemplateColumns: `repeat(auto-fill, minmax(${track}, 1fr))` }
+})
 
 /** 聚焦长集名时把文字横滚到中间（TV 上首尾都能看到） */
 function revealEpLabel(ev: FocusEvent) {
@@ -1166,7 +1189,13 @@ onBeforeUnmount(() => {
           <div ref="epScrollEl" class="mt-3 -mx-2 max-h-[52vh] overflow-y-auto px-2 pb-2 pt-1">
             <div
               class="grid gap-2 max-sm:gap-1.5"
-              :class="epLongNames ? '' : 'grid-cols-3 max-sm:grid-cols-4 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-6 xl:grid-cols-8'"
+              :class="
+                epLongNames
+                  ? /* 老内核（Chrome 66）不认 CSS min()/calc() 的网格轨道，inline style 会被丢弃；
+                       横屏至少两列靠这个类兜底，新内核的 inline style 再把它细化到 2~6 列 */
+                    'landscape:grid-cols-2'
+                  : 'grid-cols-3 max-sm:grid-cols-4 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-6 xl:grid-cols-8'
+              "
               :style="epGridStyle"
             >
               <button

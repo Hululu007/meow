@@ -20,7 +20,9 @@ describe('详情页：去掉快捷集数胶囊 + 长集名自适应', () => {
 
   it('长集名按最长那条自适应列宽（所有端），横屏自动多列、竖屏不溢出', () => {
     expect(detail).toContain('const epLabelMetrics = computed(')
-    expect(detail).toContain('minmax(min(100%, ${epLabelMetrics.value.px}px), 1fr)')
+    // 2026-12-05 追加：横屏长集名也至少两列（轨道上限改成容器一半）
+    expect(detail).toContain("min(calc((100% - 0.5rem) / 2), ${px}px)")
+    expect(detail).toContain("'landscape:grid-cols-2'")
     // 短名保持原来的密集网格
     expect(detail).toContain('max-sm:grid-cols-4 sm:grid-cols-5 md:grid-cols-8')
     expect(detail).toContain('ep-label no-scrollbar block overflow-x-auto whitespace-nowrap')

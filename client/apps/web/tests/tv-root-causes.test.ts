@@ -189,6 +189,10 @@ describe('问题1：弹幕搜索弹框必须限高且可滚', () => {
     expect(dmBlock).not.toContain('.pause()')
     expect(dmBlock).not.toContain('toggle()')
 
+    // 2026-12-05：第一次返回先把焦点送回「搜索」按钮，再按一次才关弹框
+    expect(dmBlock).toContain('document.activeElement !== dmSubmitEl.value')
+    expect(dmBlock).toContain('__meowTvFocus')
+
     // 全分支里 showDmSearch 只能出现这一次判断（重复判断会让顺序被改回去）
     expect(body.split('showDmSearch.value').length - 1).toBe(1)
   })
