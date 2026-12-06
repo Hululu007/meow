@@ -280,6 +280,55 @@ export type ThemeStyle =
 /** 明暗偏好；system = 跟随操作系统 */
 export type ThemeMode = 'light' | 'dark' | 'system'
 
+/**
+ * 老设备的弹幕默认值一次性迁移（2026-12-05）。
+ *
+ * <p>1.5.2 把默认档改成稀疏（18s/55%）+ 65% 透明，但升级过的设备存着旧默认
+ * （standard / 12 / 0.7 / 0.9），界面上还是「标准」，看起来像新默认没生效
+ * （OECT 1.5.2 实测）。四项**全都**等于旧默认才迁移；只要用户改过任意一项，
+ * 值就不一样，自然不碰。
+ *
+ * <p>为什么还需要 `meow.dmUserSetV2`：用户可能升级后主动选回「标准 + 90%」，
+ * 那与旧默认完全同形。savePrefs 见到用户改动弹幕参数就打这个标记，
+ * 之后的加载/远端覆盖都不再迁移 —— 否则他的选择每次启动都会被翻掉。
+ *
+ * <p>远端下发的 prefs 走同一函数（main.ts 的 state 通道），因为后端存的
+ * 也可能还是旧默认；只迁本地不迁远端的话，下次启动又被覆盖回去。
+ */
+const DM_USER_KEY = 'meow.dmUserSetV2'
+const DM_DEFAULT_KEYS = ['danmakuDensity', 'danmakuDuration', 'danmakuArea', 'danmakuOpacity'] as const
+
+export function migrateDanmakuDefaults(p: Partial<Prefs>): boolean {
+  try {
+    if (localStorage.getItem(DM_USER_KEY)) return false
+  } catch {
+    return false
+  }
+  if (
+    p.danmakuDensity === 'standard' &&
+    p.danmakuDuration === 12 &&
+    p.danmakuArea === 0.7 &&
+    p.danmakuOpacity === 0.9
+  ) {
+    p.danmakuDensity = 'sparse'
+    p.danmakuDuration = 18
+    p.danmakuArea = 0.55
+    p.danmakuOpacity = 0.65
+    return true
+  }
+  return false
+}
+
+/** 用户显式改过弹幕参数：打标记，阻止上面的默认值迁移再翻掉他的选择 */
+function markDanmakuUserSet(patch: Partial<Prefs>) {
+  if (!DM_DEFAULT_KEYS.some((k) => k in patch)) return
+  try {
+    localStorage.setItem(DM_USER_KEY, '1')
+  } catch {
+    /* 隐私模式：标记写不进去也不影响本次保存 */
+  }
+}
+
 export const DEFAULTS: Prefs = {
   updateSource: '',
   updateBackupSource: '',
@@ -510,6 +559,8 @@ export function getPrefs(): Prefs {
   if (raw.danmakuDensity === undefined || !['sparse', 'standard', 'dense', 'custom'].includes(out.danmakuDensity)) {
     out.danmakuDensity = paramsToDensity(out.danmakuDuration, out.danmakuArea)
   }
+  // 见 migrateDanmakuDefaults：老设备停在旧默认时一次性升级到新默认
+  const migratedDmDefaults = migrateDanmakuDefaults(out)
   if (!['bar', 'inline', 'off'].includes(out.danmakuHeat)) out.danmakuHeat = 'bar'
   // 倒计时秒数收紧到 3–30
   const delay = Number(out.autoNextDelay)
@@ -532,8 +583,9 @@ export function getPrefs(): Prefs {
   //   out 是从 DEFAULTS 展开的，DEFAULTS 里本来就没有 wallpaperDim，
   //   所以 `'wallpaperDim' in out` 永远为 false，清理逻辑等于死代码。
   //   主题迁移也一样：raw 里还是 miuix，写回后才是 claude。
-  const dirty =
+  let dirty =
     'wallpaperDim' in raw || (raw as { themeStyle?: unknown }).themeStyle === 'miuix'
+  if (migratedDmDefaults) dirty = true
   // 跳过提示的倒计时：0 = 直接跳，否则 3–15 秒
   const scd = Number(out.skipCountdown)
   if (!Number.isFinite(scd) || scd < 0) out.skipCountdown = 5
@@ -555,7 +607,13 @@ export function getPrefs(): Prefs {
  * `silent` 用于音量/倍速这类"每拖一下都变"的高频项：只落 localStorage，
  * 不广播 `meow:prefs`。否则入口处的自动同步会被拖音量条刷屏。
  */
-export function savePrefs(patch: Partial<Prefs>, opts: { silent?: boolean } = {}): Prefs {
+export function savePrefs(
+  patch: Partial<Prefs>,
+  opts: { silent?: boolean; external?: boolean } = {},
+): Prefs {
+  // external = 来自后端/WebDAV 的合并下发，不是用户在本机改的；
+  // 只有本机改动才打「用户选过」标记（见 migrateDanmakuDefaults）
+  if (!opts.external) markDanmakuUserSet(patch)
   const next = { ...getPrefs(), ...patch }
   cache = next
   try {

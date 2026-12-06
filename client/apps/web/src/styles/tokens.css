@@ -2653,6 +2653,8 @@ html[data-legacy-css='1'] .glass-dialog {
 html[data-legacy-css='1'] .glass-dialog::before {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  /* 0.92 在投影仪上仍偏透（背景大字透出来）；压到 0.97，留一点玻璃感 */
+  opacity: 0.97;
 }
 
 /*

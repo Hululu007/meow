@@ -56,7 +56,14 @@ import {
   listFavorites,
   type FavoriteChange,
 } from './stores/favorites'
-import { getPrefs, getWebdav, savePrefs, saveWebdav, type Prefs } from './stores/prefs'
+import {
+  getPrefs,
+  getWebdav,
+  migrateDanmakuDefaults,
+  savePrefs,
+  saveWebdav,
+  type Prefs,
+} from './stores/prefs'
 import { fetchHealthState, resetHealth } from './api/health'
 import { registerAction } from './actions/registry'
 import { setBackupUpdateSource, setUpdateSource, setUpdateToken } from './api/appUpdate'
@@ -856,8 +863,15 @@ async function startStateChannel() {
     if (remotePrefs.at > lastAt) {
       applyingRemotePrefs = true
       try {
+        /*
+         * 后端存的也可能是旧弹幕默认（standard/12/0.7/0.9）。
+         * 本地已经迁到稀疏时，这里再原样写回去就会把它翻掉 ——
+         * 先按同一口径迁移远端值；external:true 表示这不是本机用户改动，
+         * 不能打「用户选过」标记（否则用户真选标准+90% 也会被当成没改过）。
+         */
+        migrateDanmakuDefaults(remotePrefs.prefs as Partial<Prefs>)
         // 不 silent：主题/列数/弹幕样式要靠这个事件刷新 UI
-        savePrefs(remotePrefs.prefs as Partial<Prefs>)
+        savePrefs(remotePrefs.prefs as Partial<Prefs>, { external: true })
       } finally {
         applyingRemotePrefs = false
       }

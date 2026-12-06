@@ -4,6 +4,7 @@ import {
   DENSITY_PRESETS,
   __resetPrefsCache,
   getPrefs,
+  migrateDanmakuDefaults,
   paramsToDensity,
   savePrefs,
   setDanmakuDensity,
@@ -101,6 +102,67 @@ describe('danmakuDensity 档位', () => {
     expect(p.danmakuDuration).toBe(18)
     expect(p.danmakuArea).toBe(0.55)
     expect(p.danmakuOpacity).toBe(0.65)
+  })
+
+  it('老设备停在旧默认（标准 12/0.7/0.9）时一次性迁到稀疏/65%', () => {
+    localStorage.setItem(
+      'meow.prefs',
+      JSON.stringify({
+        danmakuDensity: 'standard',
+        danmakuDuration: 12,
+        danmakuArea: 0.7,
+        danmakuOpacity: 0.9,
+      }),
+    )
+    __resetPrefsCache()
+    const p = getPrefs()
+    expect(p.danmakuDensity).toBe('sparse')
+    expect(p.danmakuDuration).toBe(18)
+    expect(p.danmakuArea).toBe(0.55)
+    expect(p.danmakuOpacity).toBe(0.65)
+    // 迁移结果必须落盘：刷新不能又退回标准
+    __resetPrefsCache()
+    expect(getPrefs().danmakuOpacity).toBe(0.65)
+  })
+
+  it('用户改过任意一项（如透明度 0.8）就不迁移，保留原设置', () => {
+    localStorage.setItem(
+      'meow.prefs',
+      JSON.stringify({
+        danmakuDensity: 'standard',
+        danmakuDuration: 12,
+        danmakuArea: 0.7,
+        danmakuOpacity: 0.8,
+      }),
+    )
+    __resetPrefsCache()
+    const p = getPrefs()
+    expect(p.danmakuDensity).toBe('standard')
+    expect(p.danmakuDuration).toBe(12)
+    expect(p.danmakuOpacity).toBe(0.8)
+  })
+
+  it('用户显式选回「标准 + 90%」后不再迁移（标记生效）', () => {
+    // 这两个动作与旧默认完全同形，但确实是用户选的
+    setDanmakuDensity('standard')
+    savePrefs({ danmakuOpacity: 0.9 })
+    __resetPrefsCache()
+    const p = getPrefs()
+    expect(p.danmakuDensity).toBe('standard')
+    expect(p.danmakuOpacity).toBe(0.9)
+  })
+
+  it('远端下发的旧默认也能迁移（external 不写用户标记）', () => {
+    const remote = {
+      danmakuDensity: 'standard',
+      danmakuDuration: 12,
+      danmakuArea: 0.7,
+      danmakuOpacity: 0.9,
+    } as const
+    const mutable = { ...remote } as Record<string, unknown>
+    expect(migrateDanmakuDefaults(mutable as never)).toBe(true)
+    expect(mutable.danmakuDensity).toBe('sparse')
+    expect(mutable.danmakuOpacity).toBe(0.65)
   })
 
   it('切档位会同时写好时长和区域', () => {
