@@ -231,7 +231,9 @@ watch(open, (v) => {
   -webkit-backdrop-filter: var(--mat-thick);
 }
 html[data-legacy-css='1'] .tile-menu {
-  background: var(--color-elevated);
+  /* 菜单多半压在实底卡片/视频上（不是正文），0.82 透明不会幽灵文字；
+     只丢模糊（2026-12-06：投影仪「更多/倍速/弹幕设置」要能看出透明） */
+  background: var(--color-strip-veil);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }

@@ -138,10 +138,16 @@ describe('投影仪（Chrome 66）遗留焦点框：只认 tv-nav 的 class', ()
     expect(legacy).toMatch(/input:focus[\s\S]{0,200}outline: 2px solid/)
   })
 
-  it('backdrop-filter 兜底覆盖所有用到的档位（-xl 是顶栏）', () => {
-    for (const size of ['', '-sm', '-md', '-lg', '-xl', '-2xl']) {
-      expect(legacy).toContain(`.backdrop-blur${size}`)
-    }
+  it('backdrop-filter 兜底只收「吸顶条」，不再统一刷实（2026-12-06）', () => {
+    /*
+     * 投影仪实报：旧规则把所有 `.backdrop-blur*` 刷成实色 --color-elevated，
+     * 播放器浮层（bg-black/45~85 + blur）全变成实心深蓝 —— 右上角时间徽标、
+     * 返回提示、播放信息面板都一样。现在只兜底真正需要盖住滚动内容的
+     * header-veil 吸顶条，播放器浮层保留自身 rgba（不模糊但透画面）。
+     */
+    const code = legacy.replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(code).toContain("[class*='header-veil']")
+    expect(code).not.toMatch(/\.backdrop-blur(-[a-z0-9]+)?[\s,{]/)
   })
 })
 

@@ -641,6 +641,16 @@ function installTvBackHandler() {
     ? ((prev as { __meowInner?: (() => boolean) | null }).__meowInner ?? null)
     : prev
   const wrapped = () => {
+    /*
+     * ★ 每次调用时重新读 `__meowInner`，不要闭包捕获（2026-12-06 修复）。
+     *
+     * 播放页/直播页卸载时只能改这个属性（它拿不到我们的闭包）。若这里
+     * 捕获旧值，页面卸载后 wrapper 还会调用**已卸载组件的返回链**：
+     * 组件里的弹框状态（showDmSearch 等）仍是旧值，会把一次返回静默吃掉，
+     * 用户看到"详情页要按两次返回、播放页要按三次"。
+     * 让属性成为唯一真源，卸载方改成 null/下一任即刻生效。
+     */
+    const inner = (wrapped as { __meowInner?: (() => boolean) | null }).__meowInner
     if (inner) {
       try {
         if (inner()) return true

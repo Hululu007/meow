@@ -2603,8 +2603,14 @@ html[data-style='graphite'][data-mode='light'] { --color-accent-rgb: 0 102 204; 
 }
 
 /* 老内核：没有 backdrop-filter，底色再压实一档 */
+/*
+ * 老内核：保留 0.82 透明，只丢模糊（用户 2026-12-06 明确要求，勿再改回实底）。
+ *
+ * 已知代价：菜单浮在文字上时会透出背景文字（幽灵文字）。用户接受这个观感，
+ * 换取与现代一致的"玻璃底"。若某天要压掉幽灵文字，先问维护者再动。
+ */
 html[data-legacy-css='1'] .glass-panel {
-  background: var(--color-elevated);
+  background: var(--color-strip-veil);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: none;
@@ -2637,11 +2643,16 @@ html[data-legacy-css='1'] .glass-panel {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
+/*
+ * 弹层：保留 ::before 的 0.92 底色 + 只丢 blur（用户 2026-12-06 明确要求）。
+ * 代价同 glass-panel：无模糊时 8% 的背景文字会透出来。不要再擅自改回实底。
+ */
 html[data-legacy-css='1'] .glass-dialog {
-  background: var(--color-elevated);
+  background: transparent;
 }
 html[data-legacy-css='1'] .glass-dialog::before {
-  display: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /*

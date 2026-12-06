@@ -189,9 +189,18 @@ describe('问题1：弹幕搜索弹框必须限高且可滚', () => {
     expect(dmBlock).not.toContain('.pause()')
     expect(dmBlock).not.toContain('toggle()')
 
-    // 2026-12-05：第一次返回先把焦点送回「搜索」按钮，再按一次才关弹框
-    expect(dmBlock).toContain('document.activeElement !== dmSubmitEl.value')
+    /*
+     * 2026-12-05：焦点在结果列表里时，第一次返回先把焦点送回「搜索」按钮，
+     * 再按一次才关弹框。
+     *
+     * ★ 2026-12-06 修复：判据必须是 tv-nav 的虚拟焦点 `.meow-tv-focus`。
+     *   `__meowTvFocus()` 只加类、不改 DOM 焦点，电视上 activeElement 恒为
+     *   BODY；用它判"焦点已在按钮上"永远为假 → 返回键被无限吃掉。
+     */
+    expect(dmBlock).toContain('.meow-tv-focus')
+    expect(dmBlock).toContain('dmListEl.value')
     expect(dmBlock).toContain('__meowTvFocus')
+    expect(dmBlock).not.toContain('document.activeElement')
 
     // 全分支里 showDmSearch 只能出现这一次判断（重复判断会让顺序被改回去）
     expect(body.split('showDmSearch.value').length - 1).toBe(1)

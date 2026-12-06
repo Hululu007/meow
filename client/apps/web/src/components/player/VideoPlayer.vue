@@ -685,28 +685,28 @@ const playing = ref(false)
  * 右上角信息（`showTimeBadge`）：**播放中显示进度，暂停时显示本机时间**
  * （2026-12-04 用户口径）。暂停时用户想看的是几点，不是又一遍进度。
  *
- * 时钟 30 秒一跳：只显示到分钟，跳太勤只会白白触发重渲染 ——
- * 播放页本身每 250ms 就有一次 timeupdate。暂停瞬间补一次 tick，
- * 否则最多要等半分钟才更新。
+ * 时钟每秒一跳（2026-12-06 改为 24 小时制带秒）。只在 showTimeBadge
+ * 打开时挂定时器；暂停瞬间补一次 tick，暂停时立即显示准确到秒的本机时间。
  */
 const clockText = ref('')
 let clockTimer: number | undefined
+/*
+ * 24 小时制 + 秒（2026-12-06 用户口径）。
+ *
+ * ★ 不用 Intl.DateTimeFormat：它会跟系统区域走（中文环境给出「上午 9:37」），
+ *   而且要显示秒就得每秒重算一次 locale 格式化；这里直接 padStart 更稳，
+ *   老内核（投影仪 Chrome 66）也没有 Intl hourCycle 支持。
+ */
 function tickClock() {
-  try {
-    clockText.value = new Intl.DateTimeFormat(undefined, {
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date())
-  } catch {
-    // 老内核没有 Intl.DateTimeFormat 的 options 支持：退回 24 小时制
-    const d = new Date()
-    clockText.value = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  }
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  clockText.value = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 function syncClockTimer(on: boolean = prefs.value.showTimeBadge) {
   if (on && !clockTimer) {
     tickClock()
-    clockTimer = window.setInterval(tickClock, 30_000)
+    // 带秒就必须每秒跳；只在 showTimeBadge 打开时存在，单节点文本更新开销可忽略
+    clockTimer = window.setInterval(tickClock, 1_000)
   } else if (!on && clockTimer) {
     clearInterval(clockTimer)
     clockTimer = undefined
@@ -4796,8 +4796,8 @@ function syncDm() {
  */
 /** 遥控器单击固定步长：主流 TV 都是 10 秒一档，累加会让按几下跳多少不可预测 */
 const TV_SEEK_STEP = 10
-/** 同方向按键间隔小于这个值 = 按住（壳的 repeat 间隔 30~50ms） */
-const TV_HOLD_GAP_MS = 150
+/** 同方向按键间隔小于这个值 = 按住（壳 repeat 通常 30~50ms；慢设备放宽到 300ms） */
+const TV_HOLD_GAP_MS = 300
 /** 这么久没有新按键 = 松手 */
 const TV_IDLE_MS = 260
 const TV_TICK_MS = 100
@@ -4843,9 +4843,10 @@ const tvSeekLive = ref(false)
 /** 长按推进速度：慢起步（微调），越按越快 */
 function tvSeekSpeed(): number {
   const held = performance.now() - tvSeek.startedAt
-  if (held < 1000) return 12
-  if (held < 3000) return 30
-  return 60
+  // 2026-12-06 用户要求加速阶梯：15 → 45 → 90 秒/秒
+  if (held < 1000) return 15
+  if (held < 3000) return 45
+  return 90
 }
 
 function tvClampSeek(t: number): number {
@@ -8506,17 +8507,34 @@ onMounted(() => {
      */
     if (showDmSearch.value) {
       /*
-       * 2026-12-05 用户要求：第一次返回先把焦点送回「搜索」按钮，再按一次才关弹框。
+       * 2026-12-05 用户要求：焦点在结果列表深处时，第一次返回先把焦点送回
+       * 「搜索」按钮（几百集的列表往上滚几乎不可能），再按一次才关弹框。
        *
-       * 原因：几百集的搜索结果里，焦点已经滚到列表深处；想改关键词要一路
-       * 上滚到搜索钮，遥控器上几乎不可能。返回键当"回顶"用最符合直觉，
-       * 焦点已经在按钮上（或非 TV）时再按返回就直接关。
+       * ★ 判据必须是 tv-nav 的虚拟焦点（`.meow-tv-focus`），**不能**用
+       *   `document.activeElement`（2026-12-06 修复）。
+       *   `__meowTvFocus()` 只加类、不改 DOM 焦点（tv-nav.js 的 highlight），
+       *   电视上 activeElement 恒为 BODY —— 用它判"焦点是否已在按钮上"永远
+       *   为假，返回键会每次都走"聚焦"分支并 return true，弹框再也关不掉
+       *   （用户实报「再按返回无法关闭」）。
+       *
+       * ★ 只在焦点确实位于结果列表内时才"回顶"。焦点已经在头部（输入框 /
+       *   搜索 / ×）时，返回就是关闭 —— 否则用户在头部按返回会被无故吃掉一次。
+       *
+       * ★ 聚焦不带 pin：pin 是给"打开弹框的初始落点"防 initialFocus 抢焦点用的；
+       *   这里再 pin 会多出一个 1.5s 窗口，期间 observer 的纠正被压住，
+       *   布局重排后焦点框和 tv-nav 内部状态容易错位。
        */
-      if (isTvEnv() && document.activeElement !== dmSubmitEl.value) {
-        const btn = dmSubmitEl.value
-        if (btn) {
-          const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
-          if (typeof w.__meowTvFocus === 'function' && w.__meowTvFocus(btn, true)) return true
+      if (isTvEnv()) {
+        const focused = document.querySelector<HTMLElement>('.meow-tv-focus')
+        const list = dmListEl.value
+        if (focused && list && list.contains(focused)) {
+          const w = window as unknown as {
+            __meowTvFocus?: (t: Element, pin?: boolean) => boolean
+          }
+          const focus = (el: Element | null) =>
+            !!el && typeof w.__meowTvFocus === 'function' && w.__meowTvFocus(el)
+          // 搜索中按钮是 disabled，tv-nav 会拒绝聚焦 → 退到输入框，别误关弹框
+          if (focus(dmSubmitEl.value) || focus(dmInputEl.value)) return true
         }
       }
       closeDmSearch()
@@ -8762,9 +8780,27 @@ onBeforeUnmount(() => {
    * 直接清 null 会把 App 的「关模态 / pageBack」也一起抹掉。
    */
   {
+    /*
+     * 带弹框离开时先关掉：showDmSearch 若留 true，卸载后这个闭包仍可能被
+     * 全局返回链调用（见下面 App 包裹的情形），一次返回会被静默吃掉。
+     */
+    if (showDmSearch.value) closeDmSearch()
     const w = window as any
-    if (w.__meowTvConsumeBack && (w.__meowTvConsumeBack as any).__meowOwn === ownConsumeBack) {
+    const top = w.__meowTvConsumeBack
+    if (top && (top as any).__meowOwn === ownConsumeBack) {
       w.__meowTvConsumeBack = prevConsumeBack
+    } else if (
+      top &&
+      (top as any).__meowInner &&
+      ((top as any).__meowInner as any).__meowOwn === ownConsumeBack
+    ) {
+      /*
+       * App 的 wrapper 在我们上面（弹框打开时它会接管返回键）。
+       * 它现在每次调用都读 `__meowInner`，把它换回我们下面那一任即可；
+       * 否则卸载后链里还挂着本组件的死闭包 —— 详情页第一次返回会被它吃掉，
+       * 播放页则表现为"第二次返回退不出去，要按三次"（2026-12-06 实报）。
+       */
+      ;(top as any).__meowInner = prevConsumeBack
     }
   }
   window.removeEventListener('keydown', onKey)
@@ -9707,9 +9743,11 @@ defineExpose({
       右上角信息（设置项 showTimeBadge）：播放中显示「当前 / 总时长」，
       暂停时显示本机时间。控制栏 5 秒后自动隐藏，想知道播到哪/几点就得按键，
       这个开关让它们常驻。pointer-events-none：不干扰点击与电视焦点。
+      ★ 顶栏（返回/投屏那一排，showCtrl）显示时隐藏：两者都在右上角，
+        叠在一起会盖住投屏按钮的图标（2026-12-06 用户要求）。
     -->
     <div
-      v-if="prefs.showTimeBadge && duration > 0 && !errorMsg"
+      v-if="prefs.showTimeBadge && duration > 0 && !errorMsg && !showCtrl"
       class="pointer-events-none absolute right-3 top-3 z-20 rounded-lg bg-black/45 px-2.5 py-1 font-mono text-[length:var(--fs-base)] tabular-nums text-ink ring-1 ring-white/10 backdrop-blur-md"
     >
       {{ playing ? `${fmt(currentTime)} / ${fmt(duration)}` : clockText }}
@@ -9941,10 +9979,19 @@ defineExpose({
         · max-h + 滚动，并允许选中复制（调试面板值得牺牲"点穿"）
     -->
     <Teleport to="body">
+      <!--
+        2026-12-06：面板从「自身 fixed」改为「遮罩 + 卡片」两层。
+        移动端安全区靠全局 `body > .fixed` 规则（tokens.css，含刘海/Home 条
+        的 max(env(...)) padding）：遮罩吃 padding，卡片作为子元素自动收窄，
+        不用再手写一套 env 计算。桌面/TV 该规则不生效（>767px），行为不变。
+      -->
       <div
         v-if="debugOn && debugSnapshot"
+        class="pointer-events-none fixed inset-0 z-[60] flex justify-center"
+      >
+      <div
         data-tv-scope
-        class="fixed inset-x-2 top-14 z-[60] mx-auto max-h-[58vh] max-w-4xl select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:inset-x-4 sm:top-16 sm:max-w-5xl sm:p-3"
+        class="pointer-events-auto mt-14 mb-2 w-full max-w-4xl max-h-[calc(100%-4rem)] select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:mt-16 sm:mb-0 sm:max-h-[58vh] sm:max-w-5xl sm:p-3"
       >
         <div class="mb-1.5 flex items-center justify-between">
           <span class="font-sans text-[length:var(--fs-mini)] font-medium text-player">播放信息</span>
@@ -10137,6 +10184,7 @@ defineExpose({
         </div>
       </div>
       </div>
+      </div>
     </Teleport>
 
     <!-- 长按快退/快进 或 按住方向键扫描中：右上角提示，避免用户以为卡了 -->
@@ -10302,7 +10350,7 @@ defineExpose({
         <!-- 时间气泡 -->
         <div
           v-if="tipTime != null"
-          class="pointer-events-none absolute bottom-full z-10 mb-1 -translate-x-1/2 rounded bg-black/85 px-1.5 py-0.5 font-mono text-[11px] text-ink shadow"
+          class="pointer-events-none absolute bottom-full z-10 mb-1 -translate-x-1/2 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[11px] text-ink shadow"
           :style="{ left: tipLeft + '%' }"
         >
           {{ fmt(tipTime) }}<template v-if="dmHeatTipCount != null"> · {{ dmHeatTipCount }} 条</template>
@@ -10614,7 +10662,7 @@ defineExpose({
     <div
       v-if="showHelp"
       data-panel="help"
-      class="absolute bottom-16 z-40 max-h-[calc(100%-5rem)] w-[20rem] overflow-y-auto rounded-xl border border-white/10 bg-black/92 p-3 text-ink shadow-2xl"
+      class="absolute bottom-16 z-40 max-h-[calc(100%-5rem)] w-[20rem] overflow-y-auto rounded-xl border border-white/10 bg-black/80 p-3 text-ink shadow-2xl backdrop-blur-md"
       :style="panelStyle('help')"
       data-tv-scope
       @click.stop
@@ -10657,7 +10705,7 @@ defineExpose({
     <div
       v-if="showMore"
       data-panel="more"
-      class="absolute bottom-16 z-40 max-h-[calc(100%-5rem)] w-44 overflow-y-auto rounded-xl border border-white/10 bg-black/90 p-1 text-ink shadow-2xl"
+      class="absolute bottom-16 z-40 max-h-[calc(100%-5rem)] w-44 overflow-y-auto rounded-xl border border-white/10 bg-black/80 p-1 text-ink shadow-2xl backdrop-blur-md"
       :style="panelStyle('more')"
       data-tv-scope
       @click.stop
@@ -10950,7 +10998,7 @@ defineExpose({
     <div
       v-if="inIntro && !introDismissed"
       data-skip-bar="intro"
-      class="absolute bottom-24 right-4 z-30 flex items-center gap-1 rounded-md bg-black/70 py-1 pl-2.5 pr-1 text-xs text-ink backdrop-blur sm:right-5"
+      class="absolute bottom-24 right-4 z-30 flex items-center gap-1 rounded-md bg-black/55 py-1 pl-2.5 pr-1 text-xs text-ink backdrop-blur-md sm:right-5"
     >
       <button
         class="flex items-center gap-2 py-0.5 transition hover:text-accent"
@@ -10994,7 +11042,7 @@ defineExpose({
     <div
       v-if="inOutro && playing && !outroDismissed"
       data-skip-bar="outro"
-      class="absolute bottom-24 right-4 z-30 flex items-center gap-1 rounded-md bg-black/70 py-1 pl-2.5 pr-1 text-xs text-ink backdrop-blur sm:right-5"
+      class="absolute bottom-24 right-4 z-30 flex items-center gap-1 rounded-md bg-black/55 py-1 pl-2.5 pr-1 text-xs text-ink backdrop-blur-md sm:right-5"
     >
       <button
         class="flex items-center gap-2 py-0.5 transition hover:text-accent"
@@ -11049,7 +11097,7 @@ defineExpose({
     <div
       v-if="showLinePanel"
       data-panel="line"
-      class="absolute bottom-20 z-40 flex max-h-[calc(100%-6rem)] w-[22rem] max-w-[calc(100%-1rem)] flex-col rounded-xl border border-white/10 bg-black/90 p-3 text-ink"
+      class="absolute bottom-20 z-40 flex max-h-[calc(100%-6rem)] w-[22rem] max-w-[calc(100%-1rem)] flex-col rounded-xl border border-white/10 bg-black/80 p-3 text-ink backdrop-blur-md"
       :style="panelStyle('line')"
       data-tv-scope
       @click.stop
@@ -11098,7 +11146,7 @@ defineExpose({
     <div
       v-if="showEpPanel"
       data-panel="ep"
-      class="absolute bottom-20 z-40 flex max-h-[calc(100%-6rem)] w-[22rem] max-w-[calc(100%-1rem)] flex-col rounded-xl border border-white/10 bg-black/90 p-3 text-ink"
+      class="absolute bottom-20 z-40 flex max-h-[calc(100%-6rem)] w-[22rem] max-w-[calc(100%-1rem)] flex-col rounded-xl border border-white/10 bg-black/80 p-3 text-ink backdrop-blur-md"
       :style="panelStyle('ep')"
       data-tv-scope
       @click.stop
@@ -11144,7 +11192,7 @@ defineExpose({
     <div
       v-if="showDmPanel"
       data-panel="dm"
-      class="absolute bottom-20 z-40 max-h-[calc(100%-6rem)] w-[19rem] max-w-[calc(100%-1rem)] overflow-y-auto rounded-xl border border-white/10 bg-black/90 p-3.5 text-ink"
+      class="absolute bottom-20 z-40 max-h-[calc(100%-6rem)] w-[19rem] max-w-[calc(100%-1rem)] overflow-y-auto rounded-xl border border-white/10 bg-black/80 p-3.5 text-ink backdrop-blur-md"
       :style="panelStyle('dm')"
       data-tv-scope
       @click.stop
@@ -11391,7 +11439,7 @@ defineExpose({
           max-w-lg/86vh 收到 max-w-md/72vh。遮罩仍能聚焦，但视频可见。
       -->
       <div
-        class="flex max-h-[72vh] w-full max-w-md flex-col rounded-xl border border-white/10 bg-elevated p-3.5 meow-light-card"
+        class="flex max-h-[72vh] w-full max-w-md flex-col rounded-xl border border-white/10 bg-[var(--color-strip-veil)] p-3.5 meow-light-card backdrop-blur-md"
         @click.stop
       >
         <div class="mb-3 flex shrink-0 items-center justify-between">

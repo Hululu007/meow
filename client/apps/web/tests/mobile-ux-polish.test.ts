@@ -315,8 +315,14 @@ describe('④ 播放器底栏遮罩', () => {
     expect(bottomBar.length).toBeGreaterThan(2000)
     expect(blurInClass(bottomBar)).toBe(false)
 
-    // 倍速触发器与播放器浮层（原先全是 backdrop-blur-xl，legacy 下会变深蓝）
-    expect(blurInClass(read('src/components/player/RateSelect.vue'))).toBe(false)
+    /*
+     * 倍速菜单是浮层（不在控制栏本体上），2026-12-06 起允许 md 档模糊：
+     * legacy §7 已收窄，不再把 .backdrop-blur* 刷成实色；仍禁止 xl（面积大、
+     * 低内核掉帧风险高）。
+     */
+    const rate = read('src/components/player/RateSelect.vue')
+    expect(rate).toContain('backdrop-blur-md')
+    expect(rate).not.toContain('backdrop-blur-xl')
     for (const m of player.matchAll(/class="([^"]*)"/g)) {
       expect(m[1]).not.toContain('backdrop-blur-xl')
     }
@@ -407,7 +413,7 @@ describe('④ 播放器底栏遮罩', () => {
     expect(css).toContain('.meow-on-dark')
     // 两块浅色卡片必须挂上逃生舱类，否则白字压白底
     expect(read('src/components/player/RateSelect.vue')).toContain('meow-light-card')
-    expect(read('src/components/player/VideoPlayer.vue')).toContain('bg-elevated p-3.5 meow-light-card')
+    expect(read('src/components/player/VideoPlayer.vue')).toContain('bg-[var(--color-strip-veil)] p-3.5 meow-light-card')
     // 续播提示条是黑底胶囊，必须白字
     expect(read('src/views/PlayView.vue')).toContain('text-ink meow-on-dark')
   })

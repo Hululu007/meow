@@ -60,6 +60,11 @@ describe('详情页：线路为空时的出口', () => {
     expect(body).toContain('在其它源搜索')
     expect(body).toContain('data-tv-first')
     expect(body).toContain('otherState')
+    // 2026-12-06：其他源必须边搜边补（用户实报「只显示一个」）。
+    // 旧实现第一次命中就 return，聚合后半程的源全丢。
+    expect(DETAIL_CODE).toContain('otherScanning')
+    expect(DETAIL_CODE).toContain('const deadline = Date.now() + 20_000')
+    expect(DETAIL_CODE).toContain('仍在查找')
   })
 
   it('无播放源时主按钮变成「去其他源」，不再渲染禁用的「立即播放」', () => {

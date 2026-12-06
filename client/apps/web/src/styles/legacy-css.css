@@ -108,18 +108,19 @@ html[data-legacy-css='1'][data-tv='1'] [role='button']:focus {
 }
 
 /* ── 7. backdrop-filter 失效时的观感兜底 ───────────────────────
- * 老内核不渲染毛玻璃，半透明背景会直接糊在内容上，改成实色。
+ * 老内核不渲染毛玻璃。以前这里把**所有** `.backdrop-blur*` 一律改成实色
+ * `--color-elevated`，2026-12-06 投影仪实测发现副作用很大：
+ *   · 播放器浮层本身是 bg-black/45~85（透出画面是对的，只要不模糊），
+ *     被刷成实心深蓝：右上角时间徽标、返回提示、弹幕提示、播放信息面板
+ *     全部变成一块块"navy 色卡片"，和画面完全不搭（用户实报截图）。
+ *   · 浅色主题下更明显：本该是半透明黑，变成了偏亮的主题 elevated。
+ *
+ * 现在只给**真正需要盖住滚动内容**的顶栏/吸顶条兜底：它们的底色是
+ * `header-veil`（半透明纱），blur 没了以后文字会压在滚过去的海报上。
+ * 播放器/直播浮层自己就是深色 rgba，保持半透明即可，不再统一刷实。
  */
-html[data-legacy-css='1'] .backdrop-blur,
-html[data-legacy-css='1'] .backdrop-blur-sm,
-html[data-legacy-css='1'] .backdrop-blur-md,
-html[data-legacy-css='1'] .backdrop-blur-lg,
-html[data-legacy-css='1'] .backdrop-blur-xl,
-html[data-legacy-css='1'] .backdrop-blur-2xl {
-  /* ★ 用主题色兜底而不是写死深色（2026-11-06）：浅色主题下写死深色会把
-     顶栏/面板整片刷黑。--color-elevated 各主题都有，且比背景亮一档，
-     正好承担"毛玻璃没了、内容要盖住"的角色。 */
-  background-color: var(--color-elevated, rgba(14, 15, 18, 0.96));
+html[data-legacy-css='1'] [class*='header-veil'] {
+  background-color: var(--color-base);
 }
 
 /* ── 8. grid 子项高度约束（★ 滚不动的根因）───────────────────────
@@ -304,6 +305,7 @@ html[data-legacy-css='1'] .mtb-item > * + * {
  * 内容要盖住"的角色（与 §7 同一口径）。
  */
 html[data-legacy-css='1'] .mobile-tabbar {
+  /* 无 blur 时透明会透出背景文字（幽灵文字），低内核用实底 */
   background: var(--color-elevated);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;

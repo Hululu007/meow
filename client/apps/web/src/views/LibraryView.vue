@@ -261,7 +261,7 @@ async function loadRoot() {
   try {
     overview.value = await fetchLibrary()
     if (!overview.value.libs.length) {
-      error.value = '还没有配置片库。点上面的「添加片库」填一个 WebDAV 地址。'
+      error.value = '还没有配置片库。点右上角「添加片库」配置一个即可。'
       return
     }
     // 根层封面：逐个库探一层（取每个分类目录里第一个视频的片名去刮）。
@@ -1752,7 +1752,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <p v-if="!(overview?.tops || []).length && !error" class="mt-16 text-center text-sm text-ink-3">
-            片库为空。点右上角「添加片库」填一个 WebDAV 地址。
+            片库为空。点右上角「添加片库」配置一个即可。
           </p>
         </template>
 

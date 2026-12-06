@@ -458,6 +458,8 @@ function searchOtherSources() {
  */
 const otherSources = ref<Candidate[]>([])
 const otherState = ref<'idle' | 'loading' | 'done'>('idle')
+/** 聚合仍在后台补充其他源（列表已先显示时给一句「仍在查找」） */
+const otherScanning = ref(false)
 let otherSeq = 0
 
 function normTitle(s: string): string {
@@ -493,31 +495,50 @@ async function loadOtherSources() {
   const wd = searchTitle.value
   if (!wd || otherState.value !== 'idle') return
   otherState.value = 'loading'
+  otherScanning.value = true
   const seq = ++otherSeq
-  const deadline = Date.now() + 9000
+  /*
+   * 2026-12-06：改成**边搜边补**。
+   *
+   * 原实现第一次命中「某个源有结果」就 return，聚合还在后台跑剩下的源 ——
+   * 用户看到的结果永远只有最先返回的那一个（用户实报「只显示一个」）。
+   * 现在：命中先渲染，with 继续轮询快照，新站逐个追加；顺序保持稳定
+   * （先到的在前，后到的追加），避免 TV 上焦点框跟着重排跳。
+   *
+   * 截止时间 20s：聚合本身慢，9s 常把后半程源砍掉；快照是本地读，
+   * 400ms 一次的成本可以忽略。snap.done 会提前退出。
+   */
+  const deadline = Date.now() + 20_000
   try {
     const task = await startSearch(wd, getPrefs().searchThreads)
     if (seq !== otherSeq) return
-    let groups: SearchGroup[] = []
     while (Date.now() < deadline) {
       const snap = await fetchSearchSnapshot(task.taskId)
       if (seq !== otherSeq) return
-      groups = (snap as { groups?: SearchGroup[] }).groups || []
+      const groups = (snap as { groups?: SearchGroup[] }).groups || []
       const hit = pickGroup(groups, wd)
       if (hit && hit.sources?.length) {
-        otherSources.value = dedupeBySite(hit.sources)
-        otherState.value = 'done'
-        return
+        const have = new Set(otherSources.value.map((c) => c.site))
+        const add = dedupeBySite(hit.sources).filter((c) => !have.has(c.site))
+        if (add.length) otherSources.value = [...otherSources.value, ...add]
+        // 先有就先显示；后台继续补，otherScanning 控制「仍在查找」提示
+        if (otherSources.value.length) otherState.value = 'done'
       }
       if ((snap as { done?: boolean }).done) break
-      await new Promise((r) => setTimeout(r, 400))
+      /*
+       * 有结果后把轮询降频（400ms → 800ms）：列表已经在屏上了，没必要
+       * 每秒 2.5 次读快照；20s 窗口里请求数从约 50 降到约 30。
+       * 快照是读后端内存（本地 HTTP，不重新打源站），低端设备也几乎无感。
+       */
+      await new Promise((r) => setTimeout(r, otherState.value === 'done' ? 800 : 400))
     }
-    const hit = pickGroup(groups, wd)
-    otherSources.value = hit ? dedupeBySite(hit.sources) : []
   } catch {
     /* 搜索失败就退回「去搜索」按钮，不影响详情本身 */
   } finally {
-    if (seq === otherSeq) otherState.value = 'done'
+    if (seq === otherSeq) {
+      otherState.value = 'done'
+      otherScanning.value = false
+    }
   }
 }
 
@@ -1240,7 +1261,9 @@ onBeforeUnmount(() => {
           </p>
           <template v-else-if="otherSources.length">
             <p class="mt-4 text-xs text-ink-3">
-              在其他源找到 {{ otherSources.length }} 个可播，点一下直接看
+              在其他源找到 {{ otherSources.length }} 个可播，点一下直接看<template
+                v-if="otherScanning"
+              ><span class="opacity-60"> · 仍在查找…</span></template>
             </p>
             <div class="mt-3 flex flex-wrap justify-center gap-2">
               <button

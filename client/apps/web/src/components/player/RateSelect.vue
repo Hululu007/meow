@@ -151,7 +151,7 @@ onBeforeUnmount(() => {
       v-if="open"
       ref="menu"
       data-tv-scope
-      class="rate-menu fixed z-[110] max-h-[60vh] overflow-y-auto rounded-lg border border-line bg-elevated p-1 meow-light-card shadow-2xl"
+      class="rate-menu fixed z-[110] max-h-[60vh] overflow-y-auto rounded-lg border border-line bg-[var(--color-strip-veil)] p-1 meow-light-card shadow-2xl backdrop-blur-md"
       :style="menuStyle"
       @click.stop
     >

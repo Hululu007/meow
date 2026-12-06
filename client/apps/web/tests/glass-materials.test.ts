@@ -7,7 +7,8 @@
  *
  * 约束（tokens.css 里记过的坑）：
  *  1. 不用 color-mix 算透明度（切主题会留旧值）；
- *  2. 老内核没有 backdrop-filter，必须有实底降级；
+ *  2. 老内核没有 backdrop-filter：浮在 UI 文本上的菜单/弹框用实底（透明
+ *     会透出背景文字），只有播放器浮层（浮在视频上）保留 rgba（2026-12-06）；
  *  3. 弹窗底用 ::before + opacity，父级 isolation，主题切换实时重算。
  */
 import { describe, expect, it } from 'vitest'
@@ -25,7 +26,7 @@ const pillSelect = read('components', 'common', 'PillSelect.vue')
 const tilePanel = read('components', 'common', 'TilePanel.vue')
 
 describe('玻璃材质分级', () => {
-  it('定义了共享的厚玻璃类（0.92 + 模糊 + 降级）', () => {
+  it('定义了共享的厚玻璃类（0.92 + 模糊 + 老内核实底降级）', () => {
     expect(tokens).toContain('.glass-dialog {')
     expect(tokens).toContain('.glass-dialog::before')
     expect(tokens).toContain('opacity: 0.92')
@@ -45,14 +46,19 @@ describe('玻璃材质分级', () => {
     }
   })
 
-  it('下拉菜单用玻璃底（strip-veil + mat-thick），带老内核实底降级', () => {
+  it('下拉菜单用玻璃底（strip-veil + mat-thick），老内核实底降级', () => {
     for (const [name, src, cls] of [
       ['TileSelect', tileSelect, 'tile-menu'],
       ['PillSelect', pillSelect, 'pill-menu'],
     ] as const) {
       expect(src, name + ' 菜单不是玻璃').toContain('background: var(--color-strip-veil)')
       expect(src, name + ' 没有模糊').toContain('backdrop-filter: var(--mat-thick)')
-      expect(src, name + ' 缺少老内核降级').toContain(`html[data-legacy-css='1'] .${cls}`)
+      const at = src.indexOf(`html[data-legacy-css='1'] .${cls}`)
+      expect(at, name + ' 缺少老内核降级').toBeGreaterThan(-1)
+      // 2026-12-06：降级只准丢模糊，不准把底色换成实色（投影仪会变成不透明色块）
+      const legacyBlock = src.slice(at, at + 260)
+      // 2026-12-06：菜单多半压在实底卡片/视频上，保留 0.82 透明、只丢模糊
+      expect(legacyBlock, name + ' 老内核丢了透明度').toContain('--color-strip-veil')
     }
   })
 
