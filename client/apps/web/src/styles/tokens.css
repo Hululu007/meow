@@ -1410,6 +1410,19 @@ body,
   height: 100%;
 }
 
+/*
+ * 页面底色也要画到 html 上（2026-12-06）。
+ *
+ * 只给 body 设背景时，越界/回弹露出来的是壳的底色（iOS WKWebView 设的是黑），
+ * 与主题色不一致；html 有背景后，WebKit 把画布背景延伸到回弹区。
+ * （壳侧已顺手关纵向回弹，这条是浅色主题/浏览器场景的兜底。）
+ */
+html {
+  background: var(--color-base);
+  /* 桌面/安卓 Chrome 的越界链条截断；iOS 不认此属性，不冲突 */
+  overscroll-behavior-y: none;
+}
+
 /**
  * Inter 的本地优先声明（A8，2026-11-18）。
  *

@@ -47,6 +47,16 @@ struct WebView: UIViewRepresentable {
         view.scrollView.backgroundColor = .black
         view.scrollView.contentInsetAdjustmentBehavior = .never
         /*
+         * 关掉纵向回弹（2026-12-06 用户实报「拖拽时上下出现黑块、顶栏被拽走」）。
+         *
+         * 回弹是 UIScrollView 的 overscroll：拖出文档边界的区域露的是
+         * scrollView.backgroundColor（上面刚设的 .black），所以上下是纯黑；
+         * sticky 顶栏在 overscroll 时也顶不住、整页平移。下拉刷新由网页
+         * HomeView 自己那套（touchmove 撑高指示条）负责，壳不需要回弹。
+         */
+        view.scrollView.bounces = false
+        view.scrollView.alwaysBounceVertical = false
+        /*
          * 原生边缘返回手势（2026-11-25 用户反馈）：之前一直是 false，所以 IPA 里
          * 从左边缘右滑不会回上一页。开着；播放页/直播页会通过 navGesture 桥
          * 临时关掉，避免和横滑调进度、全屏手势打架。
