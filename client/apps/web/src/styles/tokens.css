@@ -1755,6 +1755,29 @@ html[data-shell='ios'] .cat-chips {
 }
 
 /*
+ * 「可撤回」胶囊的入场（2026-12-07）：备份刚产生的那一次轻弹一下，
+ * 平时是静止胶囊 —— 不做常亮告警（裸黄点曾被读成"有更新"）。
+ * transform/opacity 都是可合成属性，不触发重排（§4.8 三条坑的同族约束）。
+ */
+@keyframes undo-pop {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.6;
+  }
+  60% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+.undo-pop {
+  animation: undo-pop 0.45s var(--ease-spring) 1 both;
+}
+
+/*
  * 列表错峰（A7）：相邻三列各差 35ms。
  *
  * 只做 3 档而不是逐项递增：60 张卡逐项递增会让最后一张等 1 秒，

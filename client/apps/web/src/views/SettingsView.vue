@@ -76,6 +76,7 @@ import {
   fetchEgressReport,
   fetchLives,
   fetchLivePlaylist,
+  deleteConfigHistory,
   getConfigBackup,
   getConfigHistory,
   getImportJobState,
@@ -531,6 +532,12 @@ async function saveAndReconnect() {
     if (desktop && !manualApi.value) syncApiUrlFromRuntime()
     apiMsgOk.value = store.online
     apiMsg.value = store.online ? '已连接' : store.error || '未连接'
+    /*
+     * 备份状态跟着**当前连的后端**走（config.sites.json.bak 在各自数据目录）。
+     * 没有整页刷新的重连也要重读一次，否则「可撤回」胶囊还是上一台后端的结论
+     * （2026-12-07 用户报：两个客户端一个有点一个没有）。
+     */
+    void loadCfgBackup()
   } finally {
     apiBusy.value = false
   }
@@ -3199,6 +3206,52 @@ const depotDlgEntries = computed(() =>
 )
 
 /**
+ * 删除一条导入历史（2026-12-07 用户反馈：面板里没有删除入口）。
+ *
+ * <p>语义边界要说清：删的只是「地址备忘录」的一条记录，当前配置、
+ * config.sites.json.bak 都不动——用户不会因为点错而丢源。
+ * 删完就地更新列表；正在删的那条按钮转成「删除中…」防连点。
+ */
+const historyRemoving = ref('')
+async function removeHistoryEntry(url: string) {
+  if (
+    !(await confirmDialog('从导入历史里删除这条地址？\n只删记录，不影响当前配置。', {
+      danger: true,
+    }))
+  )
+    return
+  historyRemoving.value = url
+  try {
+    const r = await deleteConfigHistory(url)
+    if ((r.removed ?? 0) > 0) {
+      historyEntries.value = r.entries || []
+    } else {
+      // 没删成（老后端 404 / 已被并发删掉）：重读一次，让面板和后端对齐
+      historyEntries.value = (await getConfigHistory()).entries
+    }
+  } catch (e) {
+    cfgMsgOk.value = false
+    cfgMsg.value = '删除历史失败：' + (e instanceof Error ? e.message : String(e))
+    return
+  } finally {
+    historyRemoving.value = ''
+  }
+  /*
+   * 被删的行会卸载，焦点可能落到 body（TV 上方向键就断了）。
+   * 等一帧后把焦点送回历史列表第一项——没有 tv-nav 的环境只是普通 focus()。
+   */
+  await nextTick()
+  const el = document.querySelector(
+    '[data-cfg-history] button[data-tv-first]',
+  ) as HTMLElement | null
+  if (el) {
+    const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+    if (typeof w.__meowTvFocus === 'function') w.__meowTvFocus(el, true)
+    else el.focus()
+  }
+}
+
+/**
  * 从历史里点一条：回填地址并直接「读取」一次。
  *
  * <p>只回填不读的话用户还要再点一下；直接读取是**只读**动作（不写配置），
@@ -3297,6 +3350,38 @@ async function loadCfgBackup() {
   cfgBackup.value = r.backup
 }
 void loadCfgBackup()
+
+/**
+ * 「可撤回」胶囊只在备份**刚产生**时播一次入场动画（undo-pop），
+ * 之后是静止胶囊 —— 不能当成常亮的告警徽标（2026-12-07 用户反馈：
+ * 裸黄点被读成"有更新"，还问"没发现有什么好更新的"）。
+ * 已看过的时间记在 localStorage：同一份备份跨重启/跨面板不再重播。
+ */
+const backupFresh = ref(false)
+watch(
+  () => cfgBackup.value.at,
+  (at) => {
+    if (!at) {
+      backupFresh.value = false
+      return
+    }
+    let seen = 0
+    try {
+      seen = Number(localStorage.getItem('meow.cfgBackup.seenAt')) || 0
+    } catch {
+      /* 隐私模式读不了就不播动画 */
+    }
+    backupFresh.value = at > seen
+    if (backupFresh.value) {
+      try {
+        localStorage.setItem('meow.cfgBackup.seenAt', String(at))
+      } catch {
+        /* 写不了也无所谓：本次会话内只播这一次 */
+      }
+    }
+  },
+  { immediate: true },
+)
 
 /** 撤销上一次导入：用备份覆盖回来。 */
 async function restoreLastConfig() {
@@ -7963,12 +8048,13 @@ onBeforeUnmount(() => {
         <!--
           源配置历史：三种"回到旧配置"（导入历史 / 多仓 / 上一次配置）的统一入口。
           放在地址框与「读取」之间，是"地址"这个字段自己的附属动作。
-          有可撤回的备份时点一个黄点，别让用户以为没救。
+          有可撤回的备份时旁边出现「可撤回」胶囊（替代 2026-12-07 之前的裸黄点：
+          裸点会被读成"有更新"，胶囊自带文字并直达「上一次配置」页）。
         -->
         <button
-          class="relative flex shrink-0 items-center gap-1 rounded-md border border-line bg-field px-2 py-1.5 text-xs text-ink-3 transition hover:bg-card-hover hover:text-ink"
-          title="源配置历史：用过的配置地址 / 多仓切回 / 撤回上一次导入"
-          aria-label="源配置历史"
+          class="flex shrink-0 items-center gap-1 rounded-md border border-line bg-field px-2 py-1.5 text-xs text-ink-3 transition hover:bg-card-hover hover:text-ink"
+          :title="cfgBackup.exists ? '源配置历史：用过的配置地址 / 多仓切回 / 撤回上一次导入' : '源配置历史：用过的配置地址 / 多仓切回'"
+          :aria-label="cfgBackup.exists ? '源配置历史（有可撤回的上一次配置）' : '源配置历史'"
           :disabled="historyBusy"
           @click="openSourcePanel('history')"
         >
@@ -7977,11 +8063,22 @@ onBeforeUnmount(() => {
             <path d="M12 7v5l3 2" />
           </svg>
           <span class="max-sm:hidden">源配置历史</span>
-          <span
-            v-if="cfgBackup.exists"
-            class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-warn"
-            title="有可撤回的上一次配置"
-          />
+        </button>
+        <!--
+          可撤回胶囊：备份存在时才有。点是直达「上一次配置」页，
+          不是另一个"更新提醒"——这就是它和裸黄点的本质区别。
+          undo-pop 只在备份刚产生的那一次播放（见 backupFresh），
+          平时是静止胶囊，不当告警徽标用。
+        -->
+        <button
+          v-if="cfgBackup.exists"
+          :class="backupFresh ? 'undo-pop' : ''"
+          class="shrink-0 rounded-full bg-warn/15 px-2.5 py-1.5 text-xs text-warn transition hover:bg-warn/25"
+          title="有可撤回的上一次配置：点这里查看"
+          aria-label="上一次导入可撤回，点此查看"
+          @click="openSourcePanel('backup')"
+        >
+          可撤回
         </button>
         <button
           class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
@@ -10611,11 +10708,13 @@ onBeforeUnmount(() => {
         stale: depotStale,
       }"
       :history-busy="historyBusy"
+      :history-removing="historyRemoving"
       :depot-busy="depotBusy"
       :restore-busy="restoreBusy"
       @update:tab="sourceDlgTab = $event"
       @close="sourceDlgOpen = false"
       @pick="pickImportHistory"
+      @remove-history="removeHistoryEntry"
       @switch-repo="importDepotEntry"
       @probe="probeDepot"
       @restore-backup="restoreLastConfig"

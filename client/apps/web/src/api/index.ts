@@ -2678,6 +2678,21 @@ export async function getConfigHistory(): Promise<{ entries: ConfigHistoryEntry[
 }
 
 /**
+ * 删除一条导入历史（2026-12-07 用户反馈：历史面板没有删除入口）。
+ *
+ * 只删 config.import.history.json 里的记录，不碰当前配置/备份。
+ * 老后端没有 DELETE → 404/501：返回 removed=0，调用方提示即可。
+ */
+export async function deleteConfigHistory(
+  url: string,
+): Promise<{ removed?: number; entries?: ConfigHistoryEntry[]; msg?: string }> {
+  return request<{ removed?: number; entries?: ConfigHistoryEntry[]; msg?: string }>(
+    `/api/config/history?url=${encodeURIComponent(url)}`,
+    { method: 'DELETE', timeout: 15_000 },
+  )
+}
+
+/**
  * 从当前配置里移除一个站点（后端会先备份再写盘重建）。
  *
  * 只能删配置文件里真实存在的站；内置站（不在 config.sites.json）返回 404。

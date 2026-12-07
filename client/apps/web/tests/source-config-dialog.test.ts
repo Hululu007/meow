@@ -38,7 +38,7 @@ describe('源配置历史面板', () => {
   })
 
   it('设置页只有一个入口，事件接回原有动作', () => {
-    expect(view).toContain('aria-label="源配置历史"')
+    expect(view).toContain(`:aria-label="cfgBackup.exists ? '源配置历史（有可撤回的上一次配置）' : '源配置历史'"`)
     expect(view).toContain('openSourcePanel(\'history\')')
     expect(view).toContain('@pick="pickImportHistory"')
     expect(view).toContain('@switch-repo="importDepotEntry"')

@@ -1510,6 +1510,7 @@ public class ApiServer {
         return path.startsWith("/api/state/")
                 || path.equals("/api/config/import")
                 || path.equals("/api/config/backup")
+                || path.equals("/api/config/history")
                 || path.equals("/api/config/site/remove")
                 || path.equals("/api/lives")
                 || path.equals("/api/policy")
@@ -2044,6 +2045,13 @@ public class ApiServer {
              * 历史按钮回填，不必再翻聊天记录。
              */
             if ("/api/config/history".equals(path)) {
+                // DELETE ?url=... = 删除一条历史记录（2026-12-07 用户反馈）。
+                // 只动 config.import.history.json，不碰当前配置/备份。
+                if ("DELETE".equalsIgnoreCase(ex.getRequestMethod())) {
+                    Map<String, String> hq = query(ex);
+                    sendJson(ex, 200, importHistoryRemove(hq.get("url")));
+                    return;
+                }
                 sendJson(ex, 200, importHistoryJson());
                 return;
             }
@@ -18066,6 +18074,45 @@ public class ApiServer {
             return new JSONObject().put("ok", true).put("entries", entries).toString();
         } catch (Throwable t) {
             return "{\"ok\":true,\"entries\":[]}";
+        }
+    }
+
+    /**
+     * 删除一条导入历史（2026-12-07 用户反馈：历史面板没有删除入口）。
+     *
+     * <p>只重写 config.import.history.json；当前配置与 config.sites.json.bak
+     * 都不动——删历史不等于回滚配置。url 不传/没命中时 removed=0，调用方
+     * （前端）据此提示；文件坏了当空表处理，与读路径同口径。
+     */
+    private static String importHistoryRemove(String url) {
+        try {
+            if (url == null || url.trim().isEmpty()) {
+                return new JSONObject().put("ok", false).put("removed", 0)
+                        .put("msg", "缺少 url 参数").toString();
+            }
+            JSONArray old = importHistoryRead();
+            JSONArray out = new JSONArray();
+            int removed = 0;
+            for (int i = 0; i < old.length(); i++) {
+                JSONObject e = old.optJSONObject(i);
+                if (e == null) continue;
+                if (url.equals(e.optString("url", ""))) {
+                    removed++;
+                    continue;
+                }
+                out.put(e);
+            }
+            if (removed > 0) {
+                core.DataPaths.write(IMPORT_HISTORY,
+                        new JSONObject().put("entries", out).toString());
+            }
+            return new JSONObject().put("ok", true).put("removed", removed)
+                    .put("entries", out).toString();
+        } catch (Throwable t) {
+            // 这份 org.json 的 JSONException 是受检异常，catch 里再 new JSONObject()
+            // 会连锁报错——用 quote 拼字符串，与 importHistoryJson 的兜底同口径。
+            return "{\"ok\":false,\"removed\":0,\"msg\":"
+                    + JSONObject.quote("删除失败：" + t.getMessage()) + "}";
         }
     }
 

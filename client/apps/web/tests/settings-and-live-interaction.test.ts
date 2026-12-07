@@ -55,7 +55,7 @@ describe('配置源：导入历史', () => {
   })
 
   it('前端地址行有历史按钮，弹框回填并直接读取', () => {
-    expect(SETTINGS).toContain('aria-label="源配置历史"')
+    expect(SETTINGS).toContain(`:aria-label="cfgBackup.exists ? '源配置历史（有可撤回的上一次配置）' : '源配置历史'"`)
     expect(SETTINGS).toContain('<SourceConfigDialog')
     expect(SETTINGS).toContain('getConfigHistory')
     // 只回填不读等于多一步点击；读取是只读动作，直接跑

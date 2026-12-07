@@ -24,6 +24,20 @@ import { onBeforeRouteLeave } from 'vue-router'
  * （首页每次进来都会 refresh），顺序可能变。用元素自身可识别的特征
  * （seen 选择器路径）更稳；找不到就只恢复滚动，至少位置对。
  */
+/**
+ * 目标位置在**当次渲染**里够不够滚过去。
+ *
+ * <p>★ 2026-12-07 用户报「点回首页偶发闪屏」：正常进首页看不出恢复动作
+ * （快照缓存让内容高度首帧就够）；偶发的是「首页快照被淘汰/页面重载后
+ * 缓存为空，但 sessionStorage 里还留着上次的深位置」——旧实现会在 2 秒里
+ * 每 120ms 重试，数据一到就把已经显示出来的页面**突然拽到第 3/4 行**。
+ * 所以恢复只做**一次**：高度不够就放弃（停在顶部），绝不追着内容增长走。
+ */
+export function canRestoreTo(top: number, maxScroll: number): boolean {
+  if (!Number.isFinite(top) || top <= 0) return true
+  return maxScroll + 8 >= top
+}
+
 export function useReturnRestore(key: string): void {
   const storageKey = `meow.restore.${key}`
 
@@ -95,7 +109,18 @@ export function useReturnRestore(key: string): void {
     }
   }
 
+  /** 正在进行的恢复；用户一操作/组件卸载就取消，避免"延迟跳位"。 */
+  let cancelRestore: (() => void) | null = null
+
+  function stopRestore(): void {
+    if (cancelRestore) {
+      cancelRestore()
+      cancelRestore = null
+    }
+  }
+
   function restore(): void {
+    stopRestore()
     let payload: { top?: number; cls?: string; focus?: string } | null = null
     try {
       const raw = sessionStorage.getItem(storageKey)
@@ -107,78 +132,125 @@ export function useReturnRestore(key: string): void {
       return
     }
     if (!payload) return
-    /*
-     * 恢复要重试：列表数据是异步拉的（首页 boot 后才有卡片），
-     * 而内容撑开后才有可能滚到目标位置。只等两帧在 TV 上不够 ——
-     * 实测冷启动要 1~2 秒才出首屏数据，两帧（~32ms）时容器还没有滚动高度。
-     *
-     * 所以按"直到滚到位或超时"重试：每 120ms 试一次，最多 2 秒。
-     * 判据是 scrollTop 真的设进去了（差值在几像素内），不是"调用过"。
-     */
+
+    const targetTop = Math.max(0, Number(payload.top) || 0)
+    let stopped = false
+    let timer = 0
     let tries = 0
+
+    /*
+     * 用户一旦滚轮/触摸/按键，说明他已经在操作这一屏了 —— 立即放弃恢复。
+     * 旧实现没有这个出口，用户开始往下翻之后还会被 120ms 的重试拽回去。
+     */
+    const onUserInput = () => finish()
+    function finish(): void {
+      if (stopped) return
+      stopped = true
+      if (timer) {
+        window.clearTimeout(timer)
+        timer = 0
+      }
+      window.removeEventListener('wheel', onUserInput, true)
+      window.removeEventListener('touchstart', onUserInput, true)
+      window.removeEventListener('pointerdown', onUserInput, true)
+      window.removeEventListener('keydown', onUserInput, true)
+      cancelRestore = null
+    }
+    cancelRestore = finish
+    window.addEventListener('wheel', onUserInput, { capture: true, passive: true })
+    window.addEventListener('touchstart', onUserInput, { capture: true, passive: true })
+    window.addEventListener('pointerdown', onUserInput, { capture: true, passive: true })
+    window.addEventListener('keydown', onUserInput, true)
+
     const attempt = () => {
+      if (stopped) return
       tries++
-      {
-        try {
+      /*
+       * 滚动只认「当次已经渲染出来的高度」：
+       *   够 → 恢复一次；不够 → 放弃，停在顶部。
+       * 不再按 120ms 一直重试 2 秒：那正是「首页快照被淘汰时，数据一到
+       * 页面突然跳到第 3/4 行」的成因（2026-12-07 用户报偶发闪屏）。
+       */
+      let scrollOk = true
+      try {
+        if (targetTop > 0) {
           if (payload!.cls) {
             // 按 class 找同一个容器（取首个匹配，足够区分"右栏/内容区"这类）
             const first = payload!.cls.split(/\s+/).filter(Boolean)[0]
-            if (first) {
-              const el = document.querySelector('.' + CSS.escape(first)) as HTMLElement | null
-              if (el && el.scrollHeight > el.clientHeight) {
-                el.scrollTop = payload!.top!
-              }
+            const el = first
+              ? (document.querySelector('.' + CSS.escape(first)) as HTMLElement | null)
+              : null
+            if (!el || !canRestoreTo(targetTop, el.scrollHeight - el.clientHeight)) {
+              scrollOk = false
+            } else {
+              el.scrollTop = targetTop
+              scrollOk = Math.abs(el.scrollTop - targetTop) < 8
+            }
+          } else {
+            const doc = document.scrollingElement || document.documentElement
+            if (!canRestoreTo(targetTop, doc.scrollHeight - window.innerHeight)) {
+              scrollOk = false
+            } else {
+              window.scrollTo(0, targetTop)
+              const now =
+                window.scrollY ||
+                (document.scrollingElement ? document.scrollingElement.scrollTop : 0)
+              scrollOk = Math.abs(now - targetTop) < 8
             }
           }
-          if (!payload!.cls) {
-            window.scrollTo(0, payload!.top!)
-          }
-          const now =
-            window.scrollY ||
-            (document.scrollingElement ? document.scrollingElement.scrollTop : 0)
-          const scrollDone = Math.abs(now - payload!.top!) < 8
-          /*
-           * ★ 焦点是否恢复成功，要单独判。
-           *
-           * 踩过（2026-10-30 实测「片库页添加弹框返回没聚焦到原位置」）：
-           * 原来只判 window 滚动量是否到位，`top` 为 0 时首帧就 scrollDone=true，
-           * 于是**立刻停止重试**——可那一刻目标按钮还没渲染出来，
-           * `querySelector` 命中不到，focus 就永远没恢复。
-           * 表现：sessionStorage 里的记录被正常消费了，焦点却落在别处。
-           */
-          let focusDone = !payload!.focus
-          if (payload!.focus) {
-            const target = document.querySelector(payload!.focus)
-            if (target && (target as HTMLElement).getBoundingClientRect().width > 2) {
-              /*
-               * 走 `__meowTvFocus` 而不是手动加 class。
-               *
-               * 手动 `classList.add('meow-tv-focus')` 只画框，**不会同步 tv-nav
-               * 内部的 current 索引**；下一次按方向键时它会从旧索引（通常是 -1）
-               * 出发算几何，表现为"按一下方向键，焦点从别处开始跳"。
-               * `__meowTvFocus` 内部就是 `highlight()`，两件事一起做。
-               */
-              const w = window as unknown as {
-                __meowTvFocus?: (t: Element, pin?: boolean) => boolean
-              }
-              if (typeof w.__meowTvFocus === 'function') {
-                // pin=true：挡住 initialFocus 的两次兜底落点（否则恢复完立刻被改）
-                if (w.__meowTvFocus(target, true)) focusDone = true
-              } else {
-                // 非 TV 环境（没有 tv-nav）：手动标一下，浏览器里也只是视觉提示
-                document.querySelectorAll('.meow-tv-focus').forEach((e) => {
-                  e.classList.remove('meow-tv-focus')
-                })
-                target.classList.add('meow-tv-focus')
-                focusDone = true
-              }
-            }
-          }
-          if ((!scrollDone || !focusDone) && tries < 17) window.setTimeout(attempt, 120)
-        } catch {
-          /* 恢复失败不影响页面本身 */
-          if (tries < 17) window.setTimeout(attempt, 120)
         }
+      } catch {
+        scrollOk = false
+      }
+      if (!scrollOk) {
+        // 内容和上次不是同一份（快照被淘汰/换站/渲染层重载）：宁可不恢复
+        finish()
+        return
+      }
+
+      /*
+       * ★ 焦点是否恢复成功，要单独判。
+       *
+       * 踩过（2026-10-30 实测「片库页添加弹框返回没聚焦到原位置」）：
+       * 原来只判 window 滚动量是否到位，`top` 为 0 时首帧就 scrollDone=true，
+       * 于是**立刻停止重试**——可那一刻目标按钮还没渲染出来，
+       * `querySelector` 命中不到，focus 就永远没恢复。
+       *
+       * 焦点只给 3 次（约 360ms）机会：它依赖同一次渲染的 DOM，
+       * 正常一帧内就出现；等更久说明列表已经换了，再恢复也是错位。
+       */
+      let focusDone = !payload!.focus
+      if (payload!.focus) {
+        const target = document.querySelector(payload!.focus)
+        if (target && (target as HTMLElement).getBoundingClientRect().width > 2) {
+          /*
+           * 走 `__meowTvFocus` 而不是手动加 class。
+           *
+           * 手动 `classList.add('meow-tv-focus')` 只画框，**不会同步 tv-nav
+           * 内部的 current 索引**；下一次按方向键时它会从旧索引（通常是 -1）
+           * 出发算几何，表现为"按一下方向键，焦点从别处开始跳"。
+           * `__meowTvFocus` 内部就是 `highlight()`，两件事一起做。
+           */
+          const w = window as unknown as {
+            __meowTvFocus?: (t: Element, pin?: boolean) => boolean
+          }
+          if (typeof w.__meowTvFocus === 'function') {
+            // pin=true：挡住 initialFocus 的两次兜底落点（否则恢复完立刻被改）
+            if (w.__meowTvFocus(target, true)) focusDone = true
+          } else {
+            // 非 TV 环境（没有 tv-nav）：手动标一下，浏览器里也只是视觉提示
+            document.querySelectorAll('.meow-tv-focus').forEach((e) => {
+              e.classList.remove('meow-tv-focus')
+            })
+            target.classList.add('meow-tv-focus')
+            focusDone = true
+          }
+        }
+      }
+      if (!focusDone && tries < 3) {
+        timer = window.setTimeout(attempt, 120)
+      } else {
+        finish()
       }
     }
     requestAnimationFrame(() => requestAnimationFrame(attempt))
@@ -201,6 +273,7 @@ export function useReturnRestore(key: string): void {
   })
   onUnmounted(() => {
     // 兜底：非路由原因卸载（切站、注销）也记一下
+    stopRestore()
     window.removeEventListener('pagehide', save)
   })
   // keep-alive 场景（目前没用，留着以防将来给列表页加）

@@ -34,6 +34,8 @@ const props = defineProps<{
     stale: boolean
   }
   historyBusy?: boolean
+  /** 正在删除的那条 url（按钮禁用/文案用） */
+  historyRemoving?: string
   depotBusy?: boolean
   restoreBusy?: boolean
 }>()
@@ -42,6 +44,7 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'update:tab', tab: SourcePanelTab): void
   (e: 'pick', url: string): void
+  (e: 'remove-history', url: string): void
   (e: 'switch-repo', entry: DepotEntry): void
   (e: 'probe'): void
   (e: 'restore-backup'): void
@@ -176,44 +179,65 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
         >
           <!-- ① 导入历史 -->
           <template v-if="tab === 'history'">
-            <p v-if="!history.length" class="py-10 text-center text-xs text-ink-3">
-              还没有导入记录。导入一次配置后，地址会留在这里。
-            </p>
-            <button
-              v-for="(e, i) in history"
-              :key="e.url"
-              :ref="i === 0 ? setFirst : undefined"
-              :data-tv-first="i === 0 ? true : undefined"
-              type="button"
-              class="flex w-full flex-col gap-0.5 rounded-md px-3 py-2 text-left transition hover:bg-card-hover"
-              :class="e.url === currentUrl ? 'bg-accent/10' : ''"
-              :title="e.url"
-              @click="emit('pick', e.url)"
-            >
-              <span class="flex items-center gap-2">
-                <span class="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">
-                  {{ shortUrl(e.url) }}
-                </span>
-                <span
-                  v-if="e.active"
-                  class="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] text-accent"
+            <div data-cfg-history>
+              <p v-if="!history.length" class="py-10 text-center text-xs text-ink-3">
+                还没有导入记录。导入一次配置后，地址会留在这里。
+              </p>
+              <!--
+                行 = 主按钮（读回/切回）+ 行尾「删除」按钮（2026-12-07 用户反馈）。
+                不能把删除塞进整行 button 里（button 不能嵌套 button），
+                所以行改成 div + 两个平级按钮；TV 焦点仍从主按钮起。
+              -->
+              <div
+                v-for="(e, i) in history"
+                :key="e.url"
+                class="flex items-center gap-1.5"
+              >
+                <button
+                  :ref="i === 0 ? setFirst : undefined"
+                  :data-tv-first="i === 0 ? true : undefined"
+                  type="button"
+                  class="flex min-w-0 flex-1 flex-col gap-0.5 rounded-md px-3 py-2 text-left transition hover:bg-card-hover"
+                  :class="e.url === currentUrl ? 'bg-accent/10' : ''"
+                  :title="e.url"
+                  @click="emit('pick', e.url)"
                 >
-                  使用中
-                </span>
-                <span
-                  v-else-if="e.url === currentUrl"
-                  class="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] text-accent"
+                  <span class="flex items-center gap-2">
+                    <span class="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">
+                      {{ shortUrl(e.url) }}
+                    </span>
+                    <span
+                      v-if="e.active"
+                      class="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] text-accent"
+                    >
+                      使用中
+                    </span>
+                    <span
+                      v-else-if="e.url === currentUrl"
+                      class="shrink-0 rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] text-accent"
+                    >
+                      已填
+                    </span>
+                  </span>
+                  <span class="flex flex-wrap items-center gap-x-2 text-[11px] text-ink-3">
+                    <span v-if="when(e.at)" class="tabular-nums">{{ when(e.at) }}</span>
+                    <span v-if="e.sites != null">可用 {{ e.sites }} 站</span>
+                    <span v-if="e.total != null && e.total > (e.sites || 0)">共 {{ e.total }}</span>
+                    <span v-if="e.mode">{{ e.mode === 'replace' ? '切换' : '并入' }}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="shrink-0 self-stretch rounded-md bg-card px-2.5 py-1.5 text-[11px] text-ink-3 transition hover:bg-warn/20 hover:text-warn disabled:opacity-40"
+                  :disabled="historyRemoving === e.url"
+                  title="删除这条历史记录（不影响当前配置）"
+                  aria-label="删除这条历史记录"
+                  @click.stop="emit('remove-history', e.url)"
                 >
-                  已填
-                </span>
-              </span>
-              <span class="flex flex-wrap items-center gap-x-2 text-[11px] text-ink-3">
-                <span v-if="when(e.at)" class="tabular-nums">{{ when(e.at) }}</span>
-                <span v-if="e.sites != null">可用 {{ e.sites }} 站</span>
-                <span v-if="e.total != null && e.total > (e.sites || 0)">共 {{ e.total }}</span>
-                <span v-if="e.mode">{{ e.mode === 'replace' ? '切换' : '并入' }}</span>
-              </span>
-            </button>
+                  {{ historyRemoving === e.url ? '删除中…' : '删除' }}
+                </button>
+              </div>
+            </div>
           </template>
 
           <!-- ② 多仓 -->

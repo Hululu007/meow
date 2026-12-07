@@ -359,7 +359,11 @@ describe('返回落点：设置页回当前分区 / 片库回原按钮', () => {
       'utf8',
     )
     expect(src, '焦点没单独判完成').toContain('focusDone')
-    expect(src, '重试条件没带 focusDone').toMatch(/\(!scrollDone \|\| !focusDone\)/)
+    // 2026-12-07：滚动改成单次尝试 + 高度门槛（不再 2s 重试把人拽走），
+    // 焦点保留短重试（3 次 / 360ms），两条路分开判。
+    expect(src, '焦点重试带上 focusDone').toMatch(/!focusDone && tries < 3/)
+    expect(src, '滚动只做一次，高度不够就放弃').toContain('canRestoreTo(targetTop')
+    expect(src, '旧的重试循环已移除').not.toContain('tries < 17')
   })
 
   it('恢复焦点走 __meowTvFocus（手动加 class 会丢 current 索引）', () => {
