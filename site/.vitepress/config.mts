@@ -159,7 +159,10 @@ const ecosystemSidebar = [
   },
   {
     text: '源包',
-    items: [{ text: '源包与配置格式', link: '/ecosystem/source-format' }],
+    items: [
+      { text: '源包与配置格式', link: '/ecosystem/source-format' },
+      { text: '源服务镜像（使用 / 自制）', link: '/ecosystem/source-service' },
+    ],
   },
 ]
 

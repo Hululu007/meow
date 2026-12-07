@@ -302,114 +302,16 @@ sources/
 }
 ```
 
-### 源服务镜像
+### 跑起来 / 自己做镜像
 
-社区镜像（多架构 amd64/arm64，镜像里已带 **主爬虫 + Jable 扩展 + 54 站默认源**）：
+官方镜像、挂载自有源包、用公开骨架自建镜像，三条路、加仓加直播、落地页入口与排错
+都收在独立一页：[源服务镜像（使用 / 自制）](/ecosystem/source-service)。
 
-```bash
-docker pull chrplus/meow-sources:latest
+- **官方镜像**：一条 `docker run`，内置默认源，不挂载就能用；
+- **挂载源包**：`-v /path/to/sources:/mounted-sources:ro`，不重建镜像；
+- **自建镜像**：公开骨架 + 自己的 `default-sources` + `docker build`。
 
-docker run -d --name meow-sources -p 18080:8080 \
-  chrplus/meow-sources:latest
-```
-
-**默认不用填部署机器的 IP**：nginx 在响应时把 `config.all.json`（含多仓
-`packs/<id>/config.all.json`）里的 `__SOURCE_BASE__` 替换成客户端请求的 `Host`。
-电视 / 手机用哪个 IP 访问，jar 就跟随哪个；带 `X-Forwarded-Proto: https` 时自动用 https。
-容器只知道自己内网 IP，推断不出宿主机的局域网地址，所以「请求 Host」是唯一可靠的桥。
-
-> 兼容旧镜像：2026-12 之前构建的 `chrplus/meow-sources` 还没有这个重写逻辑，仍必须传
-> `MEOW_SOURCES_BASE`。判断方法：不传时看容器日志有没有「由 nginx 按请求 Host 重写」这句；
-> 没有就是旧镜像，按下一段补 `-e`。
-
-只有反向代理改写了 `Host`、或要固定公网域名 / HTTPS 时才显式设置
-`MEOW_SOURCES_BASE`：entrypoint 会在启动时做字面量替换，之后不再跟随请求 Host。
-
-```bash
-docker run -d --name meow-sources -p 18080:8080 \
-  -e MEOW_SOURCES_BASE=https://sources.example.com \
-  chrplus/meow-sources:latest
-```
-
-镜像默认源已包含 54 站和 Jable，不挂载即可导入。用自己的完整源包时，把目录挂到
-`/mounted-sources`（含 `config.all.json` 时整目录覆盖默认源）：
-
-```bash
-docker run -d --name meow-sources -p 18080:8080 \
-  -v /path/to/sources:/mounted-sources:ro \
-  chrplus/meow-sources:latest
-```
-
-compose 分工：
-
-- `docker-compose.yml` / `docker-compose.build.yml`：主栈，**不含 sources**
-- `docker-compose.with-sources.yml`：主栈 + sources，一键启动
-- `docker-compose.sources.yml`：只启动源服务
-
-```bash
-cd deploy/docker
-
-# 主栈 + 源服务
-docker compose -f docker-compose.with-sources.yml up -d
-
-# 只启动源服务
-docker compose -f docker-compose.sources.yml up -d
-```
-
-### 自己做源服务镜像
-
-公开库已经带了镜像骨架，**内部默认源（肥猫 / 18no / Jable）在私仓，不随公开库发布**。
-你可以用同一套骨架装自己的源包：
-
-1. 准备源包目录（`config.all.json` + `source-pack.json` + dex jar），结构见上一节。
-2. 从仓库取三个骨架文件：
-   - `deploy/docker/Dockerfile.sources`
-   - `deploy/docker/nginx.sources.conf`
-   - `deploy/docker/entrypoint.sh`
-3. 把源包放进 `default-sources/`（目录不存在就新建），保证里面有 `config.all.json`。
-4. 构建（在 `deploy/docker/` 下执行）：
-   ```bash
-   docker build -f Dockerfile.sources -t my-meow-sources:latest .
-   ```
-5. 起容器（默认按请求 Host 生成地址，不用传 IP；要固定公网地址再加 `-e MEOW_SOURCES_BASE=...`）：
-   ```bash
-   docker run -d --name my-meow-sources -p 18080:8080 \
-     my-meow-sources:latest
-   ```
-6. 导入前跑一遍校验：
-   ```bash
-   python3 deploy/source-pack/validate.py --dir default-sources \
-     --base-url http://<HOST>:18080
-   ```
-
-骨架里已经解决的问题，照抄即可，**不要改回去**：
-
-| 设计 | 原因 |
-|---|---|
-| 禁止 SPA fallback（找不到必须 404） | 回落 `index.html` 会让客户端把 HTML 当 JSON/jar，比 404 更难查 |
-| `.jar` 显式 `application/java-archive` | 部分客户端按 MIME 判断类型 |
-| `Cache-Control: no-cache` | 源包更新后客户端能立刻回源 |
-| **按请求 Host 重写 `__SOURCE_BASE__`** | 部署不用预先知道机器 IP；多仓的每个 config 也自动跟随 |
-| `Vary: Host, X-Forwarded-Proto` | 响应随访问地址变化，避免中间缓存串地址 |
-| `__SOURCE_BASE__` **递归**替换 | 多仓索引下每个仓的 config 在 `packs/<id>/`，只改根配置会漏 |
-| 挂载源优先 | `/mounted-sources` 含 `config.all.json` 时整目录覆盖内置源 |
-| 健康检查同时要 `source-pack.json` + `config.all.json` | 只有旧 config 的目录视为未规范化 |
-
-**不要把真实源包提交到公开库**：`default-sources/` 在 `.gitignore` 里，公开仓库里也没有这个目录；
-新克隆的仓库直接 `docker build` 会因 `COPY default-sources/` 失败，先建目录放自己的源包。
-
-镜像更新：换 `/mounted-sources` 里的源包文件后**要重启容器**——entrypoint 只在启动时
-把挂载目录复制到 nginx root，不重启就一直供旧文件（实测 2026-11-23）。如果源目录是
-直接作为 nginx root 挂载（没有 entrypoint 复制），换文件才不用重启。
-改内置源或 nginx 规则要重新 `docker build`。
-多架构发布不能 `docker tag` 后 `push`（会把 manifest 覆盖成单架构），
-要用 `docker buildx imagetools create` 保留所有平台：
-
-```bash
-docker buildx build --platform linux/amd64,linux/arm64 \
-  -f Dockerfile.sources \
-  -t my-meow-sources:1.0.0 -t my-meow-sources:latest --push .
-```
+本页只保留配置格式与字段规则；镜像怎么跑、怎么二开看上面那页。
 
 ### 校验与更新
 
