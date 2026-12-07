@@ -132,13 +132,15 @@ compose 分工：
 - `docker-compose.with-sources.yml`：主栈 + sources 一键启动；
 - `docker-compose.sources.yml`：只启动源服务。
 
-官方镜像 `chrplus/meow-sources:latest`（当前指向 2.0.1）内置主爬虫 + Jable 扩展 + 54 站默认源；
-自定义完整源包通过 `/mounted-sources` 只读挂载覆盖。
+官方镜像 `chrplus/meow-sources:latest`（当前指向 **2.1.0**）内置主爬虫 + Jable 扩展 +
+默认多仓（肥猫 / 脚本源 / 18no）；短路径入口 `/`、`/vod`、`/live`，
+`/live-dynamic` 有 drpy 时实时生成、否则回落静态。自定义完整源包通过
+`/mounted-sources` 只读挂载覆盖。
 
 **镜像骨架已开源**：`Dockerfile.sources` / `nginx.sources.conf` / `entrypoint.sh`
 在公开库可直接复用；只有 `default-sources/`（真实默认源：肥猫 / 18no / Jable）
 留在私仓，公开库 gitignore。自己做镜像的步骤见
-[源包与配置格式 · 自己做源服务镜像](/ecosystem/source-format#自己做源服务镜像)。
+[源服务镜像 · 用法三：自己做镜像](/ecosystem/source-service#用法三-自己做镜像)。
 
 规则一致：
 
