@@ -8323,72 +8323,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 多仓候选：按"能用几站"排序，可用的排前面 -->
-      <div v-if="!depotDetached && depotEntries.length" class="mt-2 space-y-1">
-        <div
-          v-for="(e, i) in depotEntries"
-          :key="e.url + '#' + i"
-          class="flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5"
-          :class="e.ok === false ? 'bg-field/50' : 'bg-field'"
-        >
-          <span
-            class="min-w-0 flex-1 truncate text-xs"
-            :class="e.ok === false ? 'text-ink-3' : 'text-ink'"
-            :title="e.url"
-          >
-            {{ e.name }}
-          </span>
-          <!-- 当前生效的仓（导入成功时后端记录，重启后仍在）。
-               归一化比较：导入会把根地址补成 /tv，索引里存的是原地址。 -->
-          <span
-            v-if="sameRepoUrl(depotActive, e.url)"
-            class="shrink-0 rounded-full bg-accent/20 px-2 py-0.5 text-[10px] text-accent"
-          >
-            当前
-          </span>
-          <span
-            v-if="e.ok"
-            class="shrink-0 rounded-full px-2 py-0.5 text-[10px]"
-            :class="
-              e.jarKnown === false
-                ? 'bg-field text-ink-3'
-                : (e.inJar || 0) + (e.direct || 0) >= 5
-                  ? 'bg-ok/15 text-ok'
-                  : 'bg-warn/15 text-warn'
-            "
-            :title="
-              e.hintDetail ||
-              (e.jarKnown === false
-                ? `总 ${e.sites} 站，其中带类的 ${e.csp} 个；本机没有内置 jar，无法判断能加载几站`
-                : `总 ${e.sites} 站，其中带类的 ${e.csp} 个、本机当前 jar 里有 ${e.inJar} 个、直连 ${e.direct} 个`)
-            "
-          >
-            {{ sameRepoUrl(depotActive, e.url) ? '当前使用中（数字为上次探测口径）' : e.hint }}
-          </span>
-          <span
-            v-else-if="e.ok === false"
-            class="shrink-0 text-[10px]"
-            :class="e.timeout ? 'text-warn' : 'text-ink-3'"
-            :title="e.url"
-          >{{ e.timeout ? '探测超时（仓可能只是慢）' : e.error || '不可用' }}</span>
-          <!-- 缓存里"直接导入索引"生成的条目还没探测过：允许先切，数字等刷新探测 -->
-          <span v-else class="shrink-0 text-[10px] text-ink-3">未探测</span>
-          <button
-            v-if="e.ok !== false && !sameRepoUrl(depotActive, e.url)"
-            class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-accent/20 hover:text-accent disabled:opacity-40"
-            :disabled="cfgBusy"
-            @click="importDepotEntry(e)"
-          >
-            切到这个仓
-          </button>
-        </div>
-        <p class="text-[11px] leading-relaxed text-ink-3">
-          探测数的是「按现在的源包能带起来多少站」，不代表今天一定能搜到片。
-          仓自带源包时数字会偏低——切仓会整包替换并换成
-          <span class="text-ink-2">它自己的</span>源包，换完以实际为准。
-          加密源包应用会自动解密。旧配置自动备份。
-        </p>
-      </div>
       <!-- 导入后的出站体检结论（后台异步跑完才出现）：飞牛防火墙拦出站时
            这一条比"导入成功但源都搜不到"有用得多。 -->
       <p v-if="cfgEgressHint" class="mt-1.5 text-[11px] leading-relaxed text-amber-400">
@@ -8466,6 +8400,72 @@ onBeforeUnmount(() => {
         </ul>
       </div>
 
+      <!-- 多仓候选：按"能用几站"排序，可用的排前面 -->
+      <div v-if="!depotDetached && depotEntries.length" class="mt-2 space-y-1">
+        <div
+          v-for="(e, i) in depotEntries"
+          :key="e.url + '#' + i"
+          class="flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5"
+          :class="e.ok === false ? 'bg-field/50' : 'bg-field'"
+        >
+          <span
+            class="min-w-0 flex-1 truncate text-xs"
+            :class="e.ok === false ? 'text-ink-3' : 'text-ink'"
+            :title="e.url"
+          >
+            {{ e.name }}
+          </span>
+          <!-- 当前生效的仓（导入成功时后端记录，重启后仍在）。
+               归一化比较：导入会把根地址补成 /tv，索引里存的是原地址。 -->
+          <span
+            v-if="sameRepoUrl(depotActive, e.url)"
+            class="shrink-0 rounded-full bg-accent/20 px-2 py-0.5 text-[10px] text-accent"
+          >
+            当前
+          </span>
+          <span
+            v-if="e.ok"
+            class="shrink-0 rounded-full px-2 py-0.5 text-[10px]"
+            :class="
+              e.jarKnown === false
+                ? 'bg-field text-ink-3'
+                : (e.inJar || 0) + (e.direct || 0) >= 5
+                  ? 'bg-ok/15 text-ok'
+                  : 'bg-warn/15 text-warn'
+            "
+            :title="
+              e.hintDetail ||
+              (e.jarKnown === false
+                ? `总 ${e.sites} 站，其中带类的 ${e.csp} 个；本机没有内置 jar，无法判断能加载几站`
+                : `总 ${e.sites} 站，其中带类的 ${e.csp} 个、本机当前 jar 里有 ${e.inJar} 个、直连 ${e.direct} 个`)
+            "
+          >
+            {{ sameRepoUrl(depotActive, e.url) ? '当前使用中（数字为上次探测口径）' : e.hint }}
+          </span>
+          <span
+            v-else-if="e.ok === false"
+            class="shrink-0 text-[10px]"
+            :class="e.timeout ? 'text-warn' : 'text-ink-3'"
+            :title="e.url"
+          >{{ e.timeout ? '探测超时（仓可能只是慢）' : e.error || '不可用' }}</span>
+          <!-- 缓存里"直接导入索引"生成的条目还没探测过：允许先切，数字等刷新探测 -->
+          <span v-else class="shrink-0 text-[10px] text-ink-3">未探测</span>
+          <button
+            v-if="e.ok !== false && !sameRepoUrl(depotActive, e.url)"
+            class="shrink-0 rounded-md bg-card-hover px-2.5 py-1 text-[11px] transition hover:bg-accent/20 hover:text-accent disabled:opacity-40"
+            :disabled="cfgBusy"
+            @click="importDepotEntry(e)"
+          >
+            切到这个仓
+          </button>
+        </div>
+        <p class="text-[11px] leading-relaxed text-ink-3">
+          探测数的是「按现在的源包能带起来多少站」，不代表今天一定能搜到片。
+          仓自带源包时数字会偏低——切仓会整包替换并换成
+          <span class="text-ink-2">它自己的</span>源包，换完以实际为准。
+          加密源包应用会自动解密。旧配置自动备份。
+        </p>
+      </div>
       <!--
         导入前的配置快照：有备份时给一句提示 + 跳进统一面板的「上一次配置」页。
         具体恢复/丢弃动作只在面板里做，避免又变成一个独立入口。

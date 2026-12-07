@@ -201,6 +201,15 @@ describe('源 jar 状态块：不叠词、不孤悬、成功解密不标黄', ()
     expect(settings).toContain('cfgJars.length && (cfgPreview || cfgSummary)')
   })
 
+  it('读取结果组紧挨预览卡、排在多仓候选列表之前（2026-12-07 第二轮：只在下方挂着仍算孤悬）', () => {
+    const preview = settings.indexOf('data-cfg-preview')
+    const result = settings.indexOf('导入后的出站体检结论')
+    const rows = settings.indexOf('多仓候选：按"能用几站"排序')
+    expect(preview).toBeGreaterThan(0)
+    expect(result).toBeGreaterThan(preview)
+    expect(rows).toBeGreaterThan(result)
+  })
+
   it('加密但已挂载走中性色，只有真失败才标黄', () => {
     expect(settings).toContain("j.ok && j.md5Ok ? 'text-ink-3' : 'text-warn'")
   })
