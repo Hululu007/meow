@@ -29,7 +29,11 @@ OUT="$BUILD/drpy"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-for f in server.js host.js worker.js package.json package-lock.json; do
+# ★ park-engine.js / park-host.js：Park 引擎（Hentai-Park 插件宿主）。
+# 漏了它们 .js 源照常跑，但 `park:` 前缀的源全部报 Cannot find module。
+# linkedom 依赖随 npm ci 进包；iOS 的 undici 桩不影响 linkedom（它只依赖
+# css-select/htmlparser2 等纯 JS 包）。
+for f in server.js host.js worker.js park-engine.js park-host.js package.json package-lock.json; do
   cp "$SRC/$f" "$OUT/$f"
 done
 [ -d "$SRC/lib" ] && cp -R "$SRC/lib" "$OUT/lib"

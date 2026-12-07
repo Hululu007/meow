@@ -308,7 +308,20 @@ function makeInstance(def, opts = {}) {
         status: r.status,
         body: text,
         url: r.url,
-        headers: Object.fromEntries(r.headers),
+        // 兼容 Headers 对象（fetch）与普通对象（sync-fetch 适配层）：
+        // Object.fromEntries 只吃可迭代的 entries，普通对象会抛
+        // "object is not iterable"（iOS/TV 的 sync-fetch 路径实测）。
+        headers: (function () {
+          const out = {}
+          try {
+            if (r.headers && typeof r.headers.forEach === 'function') {
+              r.headers.forEach((v, k) => { out[k] = v })
+            } else if (r.headers) {
+              Object.assign(out, r.headers)
+            }
+          } catch (_) { /* 头不可读时留空 */ }
+          return out
+        })(),
         json() {
           try {
             return JSON.parse(text)

@@ -19,6 +19,48 @@ const REQ_TIMEOUT_MS = Number(process.env.PARKRT_TIMEOUT_MS || 15000)
 /** key → { def, inst, at }；源实例带内存缓存（store），不要每请求重建 */
 const instances = new Map()
 
+/**
+ * fetch 实现：优先 globalThis.fetch；没有（或强制）时用 sync-fetch。
+ *
+ * iOS / TV 是 nodejs-mobile：V8 没编 WASM，undici 被桩掉（见
+ * client/apps/ios/scripts/prepare-drpy-payload.sh 的 undici stub），
+ * globalThis.fetch 直接不可用。sync-fetch 是 drpy 自带的同步 HTTP
+ * （SharedArrayBuffer + Atomics），包装成 Promise 即可复用 park-host。
+ * 用 PARKRT_FORCE_SYNC_FETCH=1 可在 PC 上模拟这条路径做回归。
+ */
+let _syncFetch = null
+function makeFetch() {
+  const force = process.env.PARKRT_FORCE_SYNC_FETCH === '1'
+  if (!force && typeof globalThis.fetch === 'function') return globalThis.fetch
+  if (!_syncFetch) _syncFetch = require('sync-fetch')
+  return (url, opts = {}) => {
+    const headers = opts.headers || {}
+    const body = opts.body
+    const r = _syncFetch(String(url), {
+      method: opts.method || (body !== undefined ? 'POST' : 'GET'),
+      headers,
+      body,
+    })
+    const text = r.text()
+    const hdrs = {}
+    try {
+      r.headers.forEach((v, k) => {
+        hdrs[k] = v
+      })
+    } catch (_) {
+      /* headers 不可枚举时留空 */
+    }
+    return Promise.resolve({
+      ok: r.ok,
+      status: r.status,
+      url: r.url,
+      headers: hdrs,
+      text: () => Promise.resolve(text),
+      json: () => Promise.resolve(JSON.parse(text)),
+    })
+  }
+}
+
 /** 源级配置（默认请求头等），sources.json 可选 */
 function loadSourceConfig() {
   let f = SOURCES_DIR ? path.join(SOURCES_DIR, 'sources.json') : ''
@@ -73,11 +115,21 @@ function fetchRemoteSource(key, dest) {
   try {
     const url = SOURCE_BASE + '/' + encodeURIComponent(key) + '.js'
     // 同步拉：getInstance 在请求线程里，首次成本可接受（脚本 ~10-30KB）
-    const res = require('child_process').execFileSync(
-      process.execPath,
-      ['-e', 'fetch(process.argv[1]).then(r=>r.text()).then(t=>console.log(t))', url],
-      { timeout: 15000, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }
-    )
+    // ★ 优先 sync-fetch：iOS/TV 是 nodejs-mobile，process.execPath 指向 libnode.so
+    //   不可执行，execFileSync 拉源必然失败；sync-fetch 是 drpy 自带同步 HTTP
+    //   （SharedArrayBuffer + Atomics），nodejs-mobile 可用。
+    let res = ''
+    try {
+      const sf = require('sync-fetch')
+      const r = sf(url)
+      res = r.ok ? r.text() : ''
+    } catch (_) {
+      res = require('child_process').execFileSync(
+        process.execPath,
+        ['-e', 'fetch(process.argv[1]).then(r=>r.text()).then(t=>console.log(t))', url],
+        { timeout: 15000, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }
+      )
+    }
     if (!res || res.length < 40 || !res.includes('Park.register')) return null
     fs.writeFileSync(dest, res, 'utf8')
     console.log('[parkrt] fetched source ' + key + ' ← ' + url + ' (' + res.length + 'B)')
@@ -112,7 +164,7 @@ function getInstance(key) {
   const { Park } = createPark()
   const def = loadSource(Park, file)
   const cfg = SOURCE_CONFIG[key] || {}
-  const inst = makeInstance(def, { headers: cfg.headers, config: cfg.config })
+  const inst = makeInstance(def, { headers: cfg.headers, config: cfg.config, fetch: makeFetch() })
   instances.set(key, { def, inst, at: Date.now() })
   return inst
 }
