@@ -14,6 +14,9 @@ RUN npm ci --omit=dev --no-audit --no-fund
 # 起线程池，缺这个文件时每个 worker 都报 CANNOT FIND MODULE → retire 再补位 →
 # 无限重启空转。实测缺它时 idle CPU 376.6%~381.8%（约 3.8 核），/health 却仍是 ok。
 COPY server/drpy/server.js server/drpy/host.js server/drpy/worker.js ./
+# Park 引擎（Hentai-Park 插件宿主）：`park:` 前缀的源在本进程内执行，
+# 源脚本运行时按 PARKRT_SOURCE_BASE 从源镜像拉取，镜像里不带源。
+COPY server/drpy/park-engine.js server/drpy/park-host.js ./
 # 可选的自托管资产（assets://js/lib/*）；没有就退到 npm 同名包
 COPY server/drpy/lib ./lib
 
@@ -23,6 +26,8 @@ ENV DRPY_PORT=9330
 ENV DRPY_BIND=0.0.0.0
 # 远程模块默认"剥离不执行"：drpy2.min.js 会纯副作用 import 第三方 CDN 脚本
 ENV DRPY_STRIP_REMOTE=1
+# Park 源脚本 base：默认指向 compose 里的源镜像服务名
+ENV PARKRT_SOURCE_BASE=http://meow-sources:8080/packs/18no/park-sources
 
 EXPOSE 9330
 

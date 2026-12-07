@@ -8,7 +8,8 @@
   "dependencies": {
     "cheerio": "^1.0.0",
     "crypto-js": "^4.1.1",
-    "sync-fetch": "^0.6.0-1"
+    "sync-fetch": "^0.6.0-1",
+    "linkedom": "^0.18.11"
   },
   "scripts": {
     "test": "node tests/smoke.mjs",

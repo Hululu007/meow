@@ -21,7 +21,10 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 # 它是 drpy 的 worker 线程执行体（server.js 用 `new Worker(join(__dirname,'worker.js'))`
 # 加载）。漏了它包能打出来、容器能起，但**每个源调用都会失败**：
 # `Cannot find module .../worker.js`，症状是所有 .js 源返回空结果。
-foreach ($f in @('server.js', 'worker.js', 'host.js', 'package.json', 'package-lock.json', 'README.md')) {
+# ★ park-engine.js / park-host.js 必须在清单里（Park 引擎并入 drpy）。
+# 漏了它们包能打出来、.js 源照常跑，但 `park:` 前缀的源全部报
+# `Cannot find module './park-engine'`。linkedom 依赖随 package.json 进包。
+foreach ($f in @('server.js', 'worker.js', 'host.js', 'park-engine.js', 'park-host.js', 'package.json', 'package-lock.json', 'README.md')) {
     if (-not (Test-Path (Join-Path $src $f))) {
         throw "缺少必需文件：$f（drpy 插件打不全会静默丢源）"
     }

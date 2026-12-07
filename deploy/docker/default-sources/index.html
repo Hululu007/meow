@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>猫窝源包服务</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --text: #1c1c1e;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --ok: #16a34a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --card: #171a21;
+      --text: #e8eaed;
+      --muted: #9aa0a6;
+      --line: #262b34;
+      --accent: #60a5fa;
+      --accent-soft: #14213a;
+      --ok: #4ade80;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    padding: 24px 16px 48px;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  header { margin: 8px 0 24px; }
+  h1 { font-size: 24px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 14px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 18px 16px;
+    margin: 14px 0;
+  }
+  .card h2 { font-size: 16px; margin: 0 0 4px; }
+  .card p { margin: 6px 0; color: var(--muted); font-size: 14px; }
+  .entry {
+    display: flex; align-items: center; gap: 12px;
+    background: var(--accent-soft);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin: 10px 0 4px;
+    text-decoration: none;
+    color: var(--text);
+  }
+  .entry:active { transform: scale(0.995); }
+  .entry .tag {
+    flex: none;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--accent);
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+  .entry .url {
+    flex: 1;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    color: var(--accent);
+    word-break: break-all;
+  }
+  .copy {
+    flex: none;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--muted);
+    border-radius: 8px;
+    font-size: 12px;
+    padding: 5px 10px;
+    cursor: pointer;
+  }
+  .copy.done { color: var(--ok); border-color: var(--ok); }
+  ol { margin: 8px 0 0; padding-left: 20px; }
+  ol li { margin: 6px 0; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 1px 6px;
+  }
+  .note {
+    border-left: 3px solid var(--accent);
+    padding: 8px 12px;
+    background: var(--accent-soft);
+    border-radius: 0 8px 8px 0;
+    color: var(--text);
+    font-size: 13.5px;
+    margin: 12px 0 2px;
+  }
+  .files { margin: 10px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); }
+  .files li { padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  .files li:last-child { border-bottom: 0; }
+  .files b { color: var(--text); font-weight: 600; }
+  .stats { display: flex; gap: 10px; margin: 0 0 18px; }
+  .stat {
+    flex: 1;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 8px;
+    text-align: center;
+  }
+  .stat b {
+    display: block;
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .stat span { font-size: 12px; color: var(--muted); }
+  .stat.clickable { cursor: pointer; transition: transform .12s ease; }
+  .stat.clickable:hover { transform: translateY(-2px); }
+  .stat.clickable:active { transform: scale(.98); }
+  .modal-mask {
+    position: fixed; inset: 0; background: rgba(0,0,0,.45);
+    display: none; align-items: center; justify-content: center;
+    padding: 20px; z-index: 50;
+  }
+  .modal-mask.open { display: flex; }
+  .modal {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; max-width: 640px; width: 100%;
+    max-height: 76vh; overflow: auto; padding: 18px;
+  }
+  .modal h3 { margin: 0 0 4px; font-size: 16px; }
+  .modal .meta { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+  .modal .close {
+    float: right; border: 1px solid var(--line); background: var(--card);
+    color: var(--muted); border-radius: 8px; padding: 4px 10px; cursor: pointer;
+  }
+  .grp { margin: 12px 0; }
+  .grp h4 { margin: 0 0 6px; font-size: 14px; color: var(--text); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font-size: 12px; border: 1px solid var(--line); border-radius: 999px;
+    padding: 3px 10px; color: var(--muted); background: var(--bg);
+  }
+  .loading { color: var(--muted); font-size: 14px; padding: 20px 0; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>猫窝源包服务</h1>
+    <div class="sub">点播 + 直播，一个地址全搞定。导入一次，换设备不用再配。</div>
+  </header>
+
+  <div class="stats">
+    <div class="stat clickable" id="card-live" title="点击看直播台清单"><b id="stat-live">—</b><span>直播台 · 实时</span></div>
+    <div class="stat clickable" id="card-vod" title="点击看点播站清单"><b id="stat-vod">—</b><span>点播站</span></div>
+    <div class="stat clickable" id="card-repos" title="点击看源仓详情"><b id="stat-repos">—</b><span>源仓</span></div>
+  </div>
+
+  <div class="card">
+    <h2>点播源</h2>
+    <p>多仓结构（肥猫 / 脚本源），猫窝导入后可在「源」里切换。</p>
+    <a class="entry" id="entry-vod" href="/vod">
+      <span class="tag">点播</span>
+      <span class="url" id="url-vod">/vod</span>
+      <button class="copy" data-copy="url-vod">复制</button>
+    </a>
+  </div>
+
+  <div class="card">
+    <h2>直播源</h2>
+    <p>精选公开直播间，按分组排列（Stripchat / CAM4 / XloveCam / SinParty）。</p>
+    <a class="entry" id="entry-live" href="/live">
+      <span class="tag">直播</span>
+      <span class="url" id="url-live">/live</span>
+      <button class="copy" data-copy="url-live">复制</button>
+    </a>
+  </div>
+
+  <div class="card">
+    <h2>怎么用</h2>
+    <ol>
+      <li>点上面的「复制」，把地址复制到剪贴板。</li>
+      <li>猫窝 → <code>设置</code> → <code>源</code> → <code>添加源</code>，粘贴点播地址。</li>
+      <li>猫窝 → <code>直播</code> → 源管理 → <code>添加</code>，粘贴直播地址。</li>
+      <li>返回首页下拉刷新，源就生效了。</li>
+    </ol>
+    <div class="note">
+      地址里的主机名要换成你这台机器的局域网 IP（例如 <code>http://192.168.1.10:8080/vod</code>），
+      手机 / TV 才能访问到。容器部署时把 <code>MEOW_SOURCES_BASE</code> 设成同一个地址。
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>镜像里有什么</h2>
+    <ul class="files">
+      <li><b>/vod</b> — 点播源清单（三仓索引：肥猫 / 脚本源 / 18no）</li>
+      <li><b>/live</b> — 直播源（m3u，按站分组）</li>
+      <li><b>/config.all.json</b> — 点播源原始清单（与 /vod 相同，保留兼容）</li>
+      <li><b>/packs/</b> — 各仓配置与 jar（<code>18no</code> 是成人内容独立仓）</li>
+      <li><b>/source-pack.json</b> — 源包元数据（版本 / 文件清单 / 哈希）</li>
+    </ul>
+  </div>
+
+  <footer>猫窝 · MeowTV 源包服务<span id="ver"></span></footer>
+</div>
+
+<div class="modal-mask" id="mask">
+  <div class="modal">
+    <button class="close" id="m-close">关闭</button>
+    <h3 id="m-title">清单</h3>
+    <div class="meta" id="m-meta"></div>
+    <div id="m-body"><div class="loading">加载中…</div></div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var base = location.origin
+    var vod = document.getElementById('url-vod')
+    var live = document.getElementById('url-live')
+    vod.textContent = base + '/vod'
+    live.textContent = base + '/live'
+    document.getElementById('entry-vod').href = '/vod'
+    document.getElementById('entry-live').href = '/live'
+
+    // 统计：三个仓的站点数 + 直播台数（运行时算，源包更新后数字自动跟上）
+    Promise.all([
+      fetch('/packs/fatcat/config.all.json').then(function (r) { return r.json() }).catch(function () { return null }),
+      fetch('/packs/scripts/config.all.json').then(function (r) { return r.json() }).catch(function () { return null }),
+      fetch('/packs/18no/config.all.json').then(function (r) { return r.json() }).catch(function () { return null }),
+      fetch('/live').then(function (r) { return r.text() }).catch(function () { return '' })
+    ]).then(function (res) {
+      var sites = 0, repos = 0
+      for (var i = 0; i < 3; i++) {
+        if (res[i] && res[i].sites) { sites += res[i].sites.length; repos++ }
+      }
+      var lives = (res[3].match(/^#EXTINF/gm) || []).length
+      document.getElementById('stat-vod').textContent = sites || '—'
+      document.getElementById('stat-live').textContent = lives || '—'
+      document.getElementById('stat-repos').textContent = repos || '—'
+    })
+    // ── 清单弹层：点统计卡看对应内容 ──────────────────────────────
+    var REPOS = [
+      { id: 'fatcat', name: '肥猫', file: '/packs/fatcat/config.all.json' },
+      { id: 'scripts', name: '脚本源', file: '/packs/scripts/config.all.json' },
+      { id: '18no', name: '18no（成人内容）', file: '/packs/18no/config.all.json' },
+    ]
+    var repoCache = {}
+
+    function openModal(title, meta, bodyHtml) {
+      document.getElementById('m-title').textContent = title
+      document.getElementById('m-meta').textContent = meta
+      document.getElementById('m-body').innerHTML = bodyHtml
+      document.getElementById('mask').classList.add('open')
+    }
+    function closeModal() {
+      document.getElementById('mask').classList.remove('open')
+    }
+    document.getElementById('m-close').addEventListener('click', closeModal)
+    document.getElementById('mask').addEventListener('click', function (e) {
+      if (e.target === this) closeModal()
+    })
+
+    function esc(s) {
+      return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    }
+
+    function fetchRepo(id) {
+      if (repoCache[id]) return Promise.resolve(repoCache[id])
+      var repo = REPOS.filter(function (r) { return r.id === id })[0]
+      return fetch(repo.file).then(function (r) { return r.json() }).then(function (d) {
+        repoCache[id] = d
+        return d
+      })
+    }
+
+    function renderVod() {
+      document.getElementById('m-body').innerHTML = '<div class="loading">加载中…</div>'
+      Promise.all(REPOS.map(function (r) { return fetchRepo(r.id).catch(function () { return null }) })).then(function (ds) {
+        var html = ''
+        ds.forEach(function (d, i) {
+          var sites = (d && d.sites) || []
+          var names = sites.map(function (s) { return s.name || s.key })
+          html += '<div class="grp"><h4>' + esc(REPOS[i].name) + ' · ' + names.length + ' 站</h4><div class="chips">'
+          html += names.map(function (n) { return '<span class="chip">' + esc(n) + '</span>' }).join('')
+          html += '</div></div>'
+        })
+        document.getElementById('m-body').innerHTML = html || '<div class="loading">清单拉取失败</div>'
+      })
+    }
+
+    function renderLive() {
+      document.getElementById('m-body').innerHTML = '<div class="loading">实时拉取直播台（约 10–30 秒，台多请稍候）…</div>'
+      // 动态优先：drpy 的 park 引擎实时生成；没起 drpy 的部署回落静态快照
+      fetch('/live-dynamic').catch(function () { return fetch('/live') }).then(function (r) { return r.text() }).then(function (t) {
+        var groups = {}
+        var cur = '未分组'
+        t.split('\n').forEach(function (line) {
+          if (line.indexOf('#EXTINF') === 0) {
+            var g = /group-title="([^"]*)"/.exec(line)
+            var name = line.slice(line.lastIndexOf(',') + 1).trim()
+            if (g) cur = g[1]
+            if (name) { (groups[cur] = groups[cur] || []).push(name) }
+          }
+        })
+        var html = ''
+        Object.keys(groups).forEach(function (g) {
+          html += '<div class="grp"><h4>' + esc(g) + ' · ' + groups[g].length + ' 台</h4><div class="chips">'
+          html += groups[g].map(function (n) { return '<span class="chip">' + esc(n) + '</span>' }).join('')
+          html += '</div></div>'
+        })
+        document.getElementById('m-body').innerHTML = html || '<div class="loading">直播清单拉取失败</div>'
+      })
+    }
+
+    function renderRepos() {
+      Promise.all(REPOS.map(function (r) { return fetchRepo(r.id).catch(function () { return null }) })).then(function (ds) {
+        var html = ''
+        ds.forEach(function (d, i) {
+          var n = d && d.sites ? d.sites.length : 0
+          html += '<div class="grp"><h4>' + esc(REPOS[i].name) + ' · ' + n + ' 站</h4><div class="chips">'
+          html += '<span class="chip">' + esc(REPOS[i].file) + '</span>'
+          html += '<span class="chip">导入地址 ' + esc(location.origin + '/vod') + '</span>'
+          html += '</div></div>'
+        })
+        document.getElementById('m-body').innerHTML = html
+      })
+    }
+
+    document.getElementById('card-live').addEventListener('click', function () {
+      openModal('直播台清单', '实时生成（drpy 在线时），台会随直播状态变化', '<div class="loading">加载中…</div>')
+      renderLive()
+    })
+    document.getElementById('card-vod').addEventListener('click', function () {
+      openModal('点播站清单', '三个仓的站点，导入 /vod 后可在「源」里切换', '<div class="loading">加载中…</div>')
+      renderVod()
+    })
+    document.getElementById('card-repos').addEventListener('click', function () {
+      openModal('源仓详情', '多仓索引结构（兼容猫窝 / Fongmi）', '<div class="loading">加载中…</div>')
+      renderRepos()
+    })
+
+    fetch('/source-pack.json').then(function (r) { return r.json() }).then(function (d) {
+      var t = d && d.generatedAt ? String(d.generatedAt).slice(0, 10) : ''
+      if (t) document.getElementById('ver').textContent = ' · 更新于 ' + t
+    }).catch(function () {})
+    Array.prototype.forEach.call(document.querySelectorAll('.copy'), function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.preventDefault()
+        e.stopPropagation()
+        var el = document.getElementById(btn.getAttribute('data-copy'))
+        var text = el ? el.textContent : ''
+        var done = function () {
+          btn.textContent = '已复制'
+          btn.classList.add('done')
+          setTimeout(function () { btn.textContent = '复制'; btn.classList.remove('done') }, 1600)
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done, fallback)
+        } else { fallback() }
+        function fallback() {
+          var ta = document.createElement('textarea')
+          ta.value = text
+          ta.style.position = 'fixed'
+          ta.style.opacity = '0'
+          document.body.appendChild(ta)
+          ta.select()
+          try { document.execCommand('copy'); done() } catch (_) {}
+          document.body.removeChild(ta)
+        }
+      })
+    })
+  })()
+</script>
+</body>
+</html>

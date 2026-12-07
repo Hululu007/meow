@@ -175,7 +175,11 @@ deploy/docker/Dockerfile.sources
 deploy/docker/nginx.sources.conf
 deploy/docker/.dockerignore
 deploy/docker/entrypoint.sh
-deploy/docker/default-sources/
+# 私有源包目录整体忽略，但两个功能性文件例外：
+# index.html 是说明页代码（无站点数据）；source-pack.json 是结构元数据。
+deploy/docker/default-sources/*
+!deploy/docker/default-sources/index.html
+!deploy/docker/default-sources/source-pack.json
 
 # ── 公开壳内容边界（2026-11-09）──────────────────────────────────────
 # 内部逆向、真实配置、待办/测试矩阵/归档与私密部署材料不进公开库；

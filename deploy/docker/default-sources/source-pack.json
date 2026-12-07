@@ -1,0 +1,101 @@
+{
+  "schema": "meow-source-pack/1",
+  "entry": "config.all.json",
+  "primaryRuntime": "dex",
+  "generatedAt": "2026-12-04T09:40:00Z",
+  "rulesVersion": 1,
+  "profiles": {
+    "all": {
+      "config": "config.all.json",
+      "runtimes": [
+        "fongmi",
+        "android",
+        "jvm"
+      ],
+      "primary": true
+    },
+    "jvm": {
+      "config": "config.jvm.json",
+      "runtimes": [
+        "jvm"
+      ],
+      "deprecated": true,
+      "optional": true
+    },
+    "tv": {
+      "config": "config.tv.json",
+      "runtimes": [
+        "android"
+      ],
+      "deprecated": true,
+      "optional": true
+    }
+  },
+  "artifacts": [
+    {
+      "name": "packs/fatcat/spider-dex.jar",
+      "role": "dex-spider",
+      "bytes": 1704212,
+      "md5": "13a3d15bdc38794e575853c4c9b9e24e",
+      "sha256": "da21a10a1c11d01b6c1e6da72c2f92c13e91113b05ee705f1f71824a6aa70c8b"
+    },
+    {
+      "name": "packs/fatcat/spider.jar",
+      "role": "class-spider-optional",
+      "bytes": 4657494,
+      "md5": "d3cb2a85970b3b445b74bd2a97b3cc90",
+      "sha256": "be37f3c0487366baacd51eac2e854cd324d2ec1575bd35ec9d80aff4d30d736e",
+      "optional": true
+    },
+    {
+      "name": "packs/fatcat/spider-ext-dex.jar",
+      "role": "dex-site-extension",
+      "bytes": 3505,
+      "md5": "2609239d7d70d11889cba4f633ba7a2f",
+      "sha256": "bd3f033e5e74cb430d416c1da01f22b228ece136165ed0ec36f652221f3fe4a8"
+    },
+    {
+      "name": "packs/fatcat/spider-ext.jar",
+      "role": "class-site-extension-optional",
+      "bytes": 3290,
+      "md5": "8e89d65bae6e10bfb81fc2e13974f404",
+      "sha256": "d94be3f8433e8125392fca8001c1545cd1fed75304b6021acdb320af4272c24e",
+      "optional": true
+    },
+    {
+      "name": "packs/18no/spider-ext-dex.jar",
+      "role": "dex-site-extension",
+      "bytes": 3505,
+      "md5": "2609239d7d70d11889cba4f633ba7a2f",
+      "sha256": "bd3f033e5e74cb430d416c1da01f22b228ece136165ed0ec36f652221f3fe4a8"
+    },
+    {
+      "name": "packs/18no/spider-ext.jar",
+      "role": "class-site-extension-optional",
+      "bytes": 3290,
+      "md5": "8e89d65bae6e10bfb81fc2e13974f404",
+      "sha256": "d94be3f8433e8125392fca8001c1545cd1fed75304b6021acdb320af4272c24e",
+      "optional": true
+    }
+  ],
+  "depot": {
+    "version": 1,
+    "repos": [
+      {
+        "id": "fatcat",
+        "name": "肥猫",
+        "config": "packs/fatcat/config.all.json"
+      },
+      {
+        "id": "scripts",
+        "name": "脚本源",
+        "config": "packs/scripts/config.all.json"
+      },
+      {
+        "id": "18no",
+        "name": "18no",
+        "config": "packs/18no/config.all.json"
+      }
+    ]
+  }
+}

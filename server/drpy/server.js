@@ -305,10 +305,30 @@ function authorized(req) {
   return TRUST_PRIVATE && isPrivatePeer(req)
 }
 
+// Park 引擎：源脚本跟源链走（PARKRT_SOURCE_BASE），引擎随本进程启动即具备
+const parkEngine = require('./park-engine')
+
 const server = http.createServer(async (req, res) => {
   const started = Date.now()
   const url = new URL(req.url, 'http://127.0.0.1')
   const parts = url.pathname.split('/').filter(Boolean)
+
+  // 直播 m3u 动态生成：park 引擎实时拉各直播源（带 10 分钟缓存 + 在途合并）。
+  // 必须在"仅 POST"判断之前 —— 猫窝直播页是 GET。
+  if (req.method === 'GET' && url.pathname === '/live.m3u') {
+    try {
+      const body = await parkEngine.liveM3u()
+      res.writeHead(200, {
+        'Content-Type': 'audio/x-mpegurl; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-cache',
+      })
+      return res.end(body)
+    } catch (e) {
+      return sendJson(res, 200, `{"code":-1,"msg":"live m3u: ${e.message}"}`)
+    }
+  }
 
   if (url.pathname === '/health' || url.pathname === '/') {
     return sendJson(res, 200, {
@@ -370,6 +390,22 @@ const server = http.createServer(async (req, res) => {
 
   let text
   try {
+    // park: 前缀 = Hentai-Park 插件（Park.register 格式），宿主契约跟 drpy 规则
+    // 完全不同（标准 DOM + Park 全局），不进 worker，走内置 Park 引擎模块。
+    // 源脚本从源镜像（PARKRT_SOURCE_BASE）按 key 拉取落缓存。
+    if (api.startsWith('park:')) {
+      const out = await parkEngine.handle(api.slice(5), action, body)
+      // park 引擎返回对象（CatVod JSON），drpy 的 runInWorker 返回字符串 ——
+      // send 只吃字符串，这里先序列化。实测直接传对象会在 send 的
+      // byteLength 上抛 "Received an instance of Object"。
+      text = typeof out === 'string' ? out : JSON.stringify(out)
+      stat.ok++
+      if (process.env.DRPY_DEBUG === '1') {
+        console.log(`[drpy] park ${site}/${action} -> ${String(text).length}B`)
+      }
+      send(res, 200, text || '{}')
+      return
+    }
     text = await runInWorker(api, ext, action, body)
   } catch (e) {
     /*
