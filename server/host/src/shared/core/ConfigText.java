@@ -22,7 +22,16 @@ public final class ConfigText {
     private ConfigText() {
     }
 
-    /** Unicode 域名 → punycode；Java 的 URL 不会自动做 IDN。 */
+    /**
+     * Unicode 域名 → punycode；同时把 path/query 里的非 ASCII 转成 %XX。
+     *
+     * <p>★ 2026-12-07 实测（肥猫多仓 `https://6296.kstore.vip/多仓`）：
+     * Java 的 HttpURLConnection 不会替我们编码路径，中文 path 直接进请求行
+     * 会被拒掉，后端报 `502 fetch failed: .../多仓`；而 Fongmi 的 OkHttp 会
+     * 自动 percent-encode，于是同一个地址「影视能用、猫窝连探测都失败」。
+     * 域名必须 IDN、路径必须 percent-encode，两件事都收在这里
+     * （所有抓取入口都走 idnUrl）。
+     */
     public static String idnUrl(String url) {
         if (url == null || url.isEmpty()) return url;
         /*
@@ -34,14 +43,7 @@ public final class ConfigText {
         int scheme = url.indexOf("://");
         if (scheme <= 0) return url;
         int authStart = scheme + 3;
-        int authEnd = url.length();
-        for (int i = authStart; i < url.length(); i++) {
-            char c = url.charAt(i);
-            if (c == '/' || c == '?' || c == '#') {
-                authEnd = i;
-                break;
-            }
-        }
+        int authEnd = authEnd(url, authStart);
         if (authEnd <= authStart) return url;
 
         String auth = url.substring(authStart, authEnd);
@@ -51,33 +53,83 @@ public final class ConfigText {
             userInfo = auth.substring(0, at + 1);
             auth = auth.substring(at + 1);
         }
-        if (auth.startsWith("[")) return url; // IPv6
-
-        String host = auth;
-        String port = "";
-        int colon = auth.lastIndexOf(':');
-        if (colon > 0) {
-            boolean digits = true;
-            for (int i = colon + 1; i < auth.length(); i++) {
-                if (!Character.isDigit(auth.charAt(i))) {
-                    digits = false;
-                    break;
+        String out = url;
+        if (!auth.startsWith("[")) { // IPv6 不做 IDN，但下面仍要编码 path
+            String host = auth;
+            String port = "";
+            int colon = auth.lastIndexOf(':');
+            if (colon > 0) {
+                boolean digits = true;
+                for (int i = colon + 1; i < auth.length(); i++) {
+                    if (!Character.isDigit(auth.charAt(i))) {
+                        digits = false;
+                        break;
+                    }
+                }
+                if (digits) {
+                    host = auth.substring(0, colon);
+                    port = auth.substring(colon);
                 }
             }
-            if (digits) {
-                host = auth.substring(0, colon);
-                port = auth.substring(colon);
+            if (!host.isEmpty()) {
+                try {
+                    String ascii = IDN.toASCII(host);
+                    if (!ascii.equalsIgnoreCase(host)) {
+                        out = url.substring(0, authStart) + userInfo + ascii + port
+                                + url.substring(authEnd);
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         }
-        if (host.isEmpty()) return url;
-        try {
-            String ascii = IDN.toASCII(host);
-            if (ascii.equalsIgnoreCase(host)) return url;
-            return url.substring(0, authStart) + userInfo + ascii + port + url.substring(authEnd);
-        } catch (Throwable t) {
-            return url;
-        }
+        int outAuthEnd = authEnd(out, authStart);
+        if (outAuthEnd <= authStart) return out;
+        return out.substring(0, outAuthEnd) + encodeTail(out.substring(outAuthEnd));
     }
+
+    private static int authEnd(String s, int from) {
+        for (int i = from; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '/' || c == '?' || c == '#') return i;
+        }
+        return s.length();
+    }
+
+    /**
+     * path/query/fragment 编码：非 ASCII 与空格等非法字符 → UTF-8 %XX。
+     * 已有的 %XX 原样保留（否则二次编码会把 %E5 变成 %25E5）。
+     */
+    private static String encodeTail(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); ) {
+            char c = s.charAt(i);
+            if (c == '%' && i + 2 < s.length() && isHex(s.charAt(i + 1)) && isHex(s.charAt(i + 2))) {
+                sb.append(s, i, i + 3);
+                i += 3;
+                continue;
+            }
+            boolean bad = c <= 0x20 || c >= 0x7F || "\"<>\\^`{|}".indexOf(c) >= 0;
+            if (!bad) {
+                sb.append(c);
+                i++;
+                continue;
+            }
+            int cp = s.codePointAt(i);
+            byte[] bytes = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
+            for (byte b : bytes) {
+                sb.append('%');
+                sb.append(Character.toUpperCase(Character.forDigit((b >> 4) & 0xF, 16)));
+                sb.append(Character.toUpperCase(Character.forDigit(b & 0xF, 16)));
+            }
+            i += Character.charCount(cp);
+        }
+        return sb.toString();
+    }
+
+    private static boolean isHex(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
 
     /** 解 2423 Hex+AES / 8 位前缀 + ** base64；不认识的原文返回。 */
     public static String decode(String raw) {

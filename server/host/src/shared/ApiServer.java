@@ -27,6 +27,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -16533,6 +16534,8 @@ public class ApiServer {
      */
     private static HttpURLConnection openAgainst(String url, String ip, String referer, String ua)
             throws IOException {
+        // 与 openStream 同口径：IDN + 中文 path percent-encode 后才能拼 IP 直连
+        url = idnUrl(url);
         URL u = new URL(url);
         String mapped = u.getProtocol() + "://" + ip
                 + (u.getPort() > 0 ? ":" + u.getPort() : "") + u.getFile();
@@ -18763,6 +18766,18 @@ public class ApiServer {
         try {
             o.put("name", name);
             o.put("url", url);
+            /*
+             * 本地包条目（2026-12-07 肥猫多仓）：file:///TVBox/... 与
+             * clan://localhost/... 是「影视仓/Fongmi 衍生版」的本地协议，
+             * 依赖设备上预先放好的本地包目录。它们不是网络仓，
+             * 报「连不上」会误导；这里明确说是本地包、当前构建不支持。
+             */
+            String lowerUrl = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
+            if (lowerUrl.startsWith("file://") || lowerUrl.startsWith("clan://")) {
+                o.put("ok", false).put("local", true)
+                        .put("error", "本地包条目（需设备上放好本地包；猫窝暂不支持这种协议）");
+                return o;
+            }
             JSONObject doc = preloaded;
             if (doc == null) {
                 String raw = fetchTextAccel(url, IMPORT_TIMEOUT_MS, proxies);
