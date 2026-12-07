@@ -130,6 +130,10 @@ docker run -d --name meow-sources -p 18080:8080 \
 - 健康检查同时要求 `source-pack.json` 和 `config.all.json` 可读；只有旧
   `config.all.json`、没有规范清单的目录会被判未规范化。
 - 找不到文件必须 404，不能回落 `index.html`（否则客户端把 HTML 当 JSON/jar）。
+  只有根路径 `/` 在源包带 `index.html` 时返回落地页；未知路径仍然 404。
+- 落地页固定入口：`/vod` = 根多仓索引（同 `/config.all.json`）、`/live` = `live.m3u`、
+  `/live-dynamic` = 静态回落；`.jar` 用 `application/java-archive`，`.m3u` 用
+  `application/vnd.apple.mpegurl`。
 - 改 nginx 规则要改公开库的 `nginx.sources.conf` 后重建镜像；改内置源要改
   `default-sources/`（私仓数据）后 `up -d --build`。
 - 换挂载目录里的源包文件后**必须重启容器**：entrypoint
