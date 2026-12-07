@@ -132,7 +132,7 @@ compose 分工：
 - `docker-compose.with-sources.yml`：主栈 + sources 一键启动；
 - `docker-compose.sources.yml`：只启动源服务。
 
-官方镜像 `chrplus/meow-sources:latest`（当前指向 **2.1.0**）内置主爬虫 + Jable 扩展 +
+官方镜像 `chrplus/meow-sources:latest`（当前指向 **2.1.1**）内置主爬虫 + Jable 扩展 +
 默认多仓（肥猫 / 脚本源 / 18no）；短路径入口 `/`、`/vod`、`/live`，
 `/live-dynamic` 有 drpy 时实时生成、否则回落静态。自定义完整源包通过
 `/mounted-sources` 只读挂载覆盖。
