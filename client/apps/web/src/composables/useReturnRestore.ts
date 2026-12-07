@@ -38,52 +38,8 @@ export function canRestoreTo(top: number, maxScroll: number): boolean {
   return maxScroll + 8 >= top
 }
 
-export interface ReturnRestoreOptions {
-  /**
-   * TV 专用：只有焦点落在这个选择器内，才记录"内容焦点快照"。
-   *
-   * <p>★ 2026-12-07 用户报「TV 回首页不保留位置」：TV 去「设置」必须把焦点
-   * 移到顶栏，而焦点移动本身会把页面滚到顶部 —— 离开时保存的 top 已经是 0，
-   * 焦点还是顶部分类胶囊；返回后滚动恢复被焦点恢复的 scrollIntoView 覆盖。
-   * 首页传 `.poster-card` 后，焦点在卡片上时持续记录"最后一张卡片 + 当时
-   * scrollTop"，离开时若焦点已在顶栏就用这份快照，而不是当前顶部位置。
-   */
-  contentSelector?: string
-  /** 内容快照时效（默认 5 分钟）：太久以前的位置不恢复，避免"故意回顶"被拽走 */
-  contentTtlMs?: number
-}
-
-export function useReturnRestore(key: string, opts: ReturnRestoreOptions = {}): void {
+export function useReturnRestore(key: string): void {
   const storageKey = `meow.restore.${key}`
-  const CONTENT_TTL = opts.contentTtlMs ?? 5 * 60_000
-  /** 最后一次"焦点在内容区"时的滚动位置 + 焦点路径（TV 用） */
-  let lastContent: { top: number; focus: string; at: number } | null = null
-
-  function currentTop(): number {
-    return (
-      window.scrollY ||
-      (document.scrollingElement ? document.scrollingElement.scrollTop : 0) ||
-      document.documentElement.scrollTop ||
-      0
-    )
-  }
-
-  function onTvFocusEvent(): void {
-    if (!opts.contentSelector) return
-    const el = document.querySelector('.meow-tv-focus')
-    if (!(el instanceof HTMLElement)) return
-    if (!el.closest(opts.contentSelector)) return
-    const top = currentTop()
-    /*
-     * ★ 只往"更深"更新（2026-12-07 真机流程修正）：
-     *   用户去设置要一路按上键，焦点会依次经过上面每一行卡片；
-     *   若按"最后一次内容焦点"记，快照会被最后经过的第一行覆盖，
-     *   返回时又回到顶部。这里保留本次浏览到达过的最深位置；
-     *   往上翻的中间态（top 明显变小）不覆盖快照。
-     */
-    if (lastContent && top + 8 < lastContent.top) return
-    lastContent = { top, focus: focusPath(el), at: Date.now() }
-  }
 
   /** 找当前滚动量最大的可见容器（含 window）。 */
   function activeScroller(): { el: HTMLElement | null; top: number } {
@@ -114,8 +70,8 @@ export function useReturnRestore(key: string, opts: ReturnRestoreOptions = {}): 
    * <p>优先用能唯一识别它的属性（data-* / id / href），实在没有就用
    * "父元素 nth-child 链"——后者在列表重排后会失效，所以只是兜底。
    */
-  function focusPath(target?: Element | null): string {
-    const el = target || document.querySelector('.meow-tv-focus')
+  function focusPath(): string {
+    const el = document.querySelector('.meow-tv-focus')
     if (!el || !(el instanceof HTMLElement)) return ''
     const ds = el.dataset || {}
     for (const k of Object.keys(ds)) {
@@ -141,28 +97,11 @@ export function useReturnRestore(key: string, opts: ReturnRestoreOptions = {}): 
   function save(): void {
     try {
       const s = activeScroller()
-      let top = s.top
-      let cls = s.el ? s.el.className : ''
-      let focus = focusPath()
-      /*
-       * TV：离开时焦点已经不在内容区（典型是移到顶栏去点设置），
-       * 当前 top 通常已被焦点滚动带成 0。此时改用最近一次"焦点在卡片上"
-       * 的快照；PC 没有 meow:tv-focus，lastContent 恒为 null，行为不变。
-       */
-      if (opts.contentSelector && lastContent && Date.now() - lastContent.at <= CONTENT_TTL) {
-        const cur = document.querySelector('.meow-tv-focus')
-        const inContent = cur instanceof HTMLElement && !!cur.closest(opts.contentSelector)
-        if (!inContent && lastContent.top > 0) {
-          top = lastContent.top
-          cls = ''
-          focus = lastContent.focus
-        }
-      }
       const payload = {
-        top,
+        top: s.top,
         // 记录是哪个容器：用它的 class 前缀做标记，恢复时重新找
-        cls,
-        focus,
+        cls: s.el ? s.el.className : '',
+        focus: focusPath(),
       }
       sessionStorage.setItem(storageKey, JSON.stringify(payload))
     } catch {
@@ -283,12 +222,7 @@ export function useReturnRestore(key: string, opts: ReturnRestoreOptions = {}): 
       let focusDone = !payload!.focus
       if (payload!.focus) {
         const target = document.querySelector(payload!.focus)
-        // 内容快照只允许落回内容区：列表刷新后 nth-child 可能指向顶栏，
-        // 那样又会把视口拽回顶部（这次修复要解决的正是它）。
-        const inContent =
-          !opts.contentSelector ||
-          (target instanceof HTMLElement && !!target.closest(opts.contentSelector))
-        if (target && inContent && (target as HTMLElement).getBoundingClientRect().width > 2) {
+        if (target && (target as HTMLElement).getBoundingClientRect().width > 2) {
           /*
            * 走 `__meowTvFocus` 而不是手动加 class。
            *
@@ -325,8 +259,6 @@ export function useReturnRestore(key: string, opts: ReturnRestoreOptions = {}): 
   onMounted(() => {
     restore()
     window.addEventListener('pagehide', save)
-    // TV 焦点快照：tv-nav 每次移焦都会广播（只加 class 不调 focus()）
-    if (opts.contentSelector) window.addEventListener('meow:tv-focus', onTvFocusEvent)
   })
   /*
    * ★ 关键：必须在**离开路由之前**保存。
@@ -342,7 +274,6 @@ export function useReturnRestore(key: string, opts: ReturnRestoreOptions = {}): 
   onUnmounted(() => {
     // 兜底：非路由原因卸载（切站、注销）也记一下
     stopRestore()
-    window.removeEventListener('meow:tv-focus', onTvFocusEvent)
     window.removeEventListener('pagehide', save)
   })
   // keep-alive 场景（目前没用，留着以防将来给列表页加）

@@ -118,6 +118,6 @@ describe('返回位置恢复：只试一次，高度不够不追', () => {
   })
 
   it('首页仍然注册返回恢复（正常路径行为不变）', () => {
-    expect(home).toContain("useReturnRestore('home', { contentSelector: '.poster-card' })")
+    expect(home).toContain("useReturnRestore('home')")
   })
 })

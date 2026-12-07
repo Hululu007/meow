@@ -15,10 +15,8 @@ import { useReturnRestore } from '@/composables/useReturnRestore'
 import { cleanIntro } from '@/utils/introText'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 
-// 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）。
-// contentSelector：TV 去「设置」要先把焦点移到顶栏（页面已被带回顶部），
-// 用"最后一张卡片 + 当时滚动位置"的快照兜底，返回时才能回到原来浏览处。
-useReturnRestore('home', { contentSelector: '.poster-card' })
+// 返回上一页时恢复滚动位置与焦点（TV 上从详情返回不该跳回顶部）
+useReturnRestore('home')
 
 const store = useAppStore()
 
