@@ -7,9 +7,8 @@
 #   cd deploy/docker
 #   docker compose -f docker-compose.sources.yml up -d
 #
-# 使用完整源包：
+# 使用完整源包（默认按客户端请求 Host 生成 jar 地址，不用填 IP）：
 #   MEOW_SOURCES_DIR=/vol2/1000/meow-sources \
-#   MEOW_SOURCES_BASE=http://192.168.1.20:18080 \
 #     docker compose -f docker-compose.sources.yml up -d
 #
 # 全部服务（主栈 + 源服务）用 docker-compose.with-sources.yml。
@@ -34,8 +33,9 @@ services:
       # TV / Fongmi 在局域网访问，必须绑 0.0.0.0。
       - "${MEOW_SOURCES_BIND:-0.0.0.0}:${MEOW_SOURCES_PORT:-18080}:8080"
     environment:
-      # 内置源生成绝对 jar 地址用；给 TV/Fongmi 时改成局域网/公网地址。
-      MEOW_SOURCES_BASE: "${MEOW_SOURCES_BASE:-http://127.0.0.1:18080}"
+      # 默认留空 = 按客户端请求 Host 自动生成 jar 地址（部署不用填 IP）。
+      # 反向代理改写了 Host、或要固定公网域名/HTTPS 时才显式设置。
+      MEOW_SOURCES_BASE: "${MEOW_SOURCES_BASE:-}"
     volumes:
       # 可选完整源包；没有 config.all.json 时用镜像内置源。
       - "${MEOW_SOURCES_DIR:-./sources}:/mounted-sources:ro"

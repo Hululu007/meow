@@ -89,8 +89,9 @@ docker compose -f docker-compose.sources.yml up -d --build
 ```bash
 # 可选：挂载自己的完整源包；不挂载就用镜像内置的 54 站（含 Jable）
 MEOW_SOURCES_DIR=/vol2/1000/meow-sources
-# 内置源生成 jar 绝对地址用；TV/Fongmi 必须填局域网地址
-MEOW_SOURCES_BASE=http://192.168.1.20:18080
+# 可选：默认留空 = 按客户端请求 Host 生成 jar 地址，部署不用填 IP。
+# 反向代理改写 Host、或要固定公网域名/HTTPS 时才显式设置。
+MEOW_SOURCES_BASE=
 MEOW_SOURCES_PORT=18080
 ```
 
@@ -102,25 +103,22 @@ MEOW_SOURCES_PORT=18080
 | `docker-compose.build.yml` | ✅ 构建主栈，不含 sources | ✅ 构建主栈，不含 sources |
 | `docker-compose.with-sources.yml` | ✅ 主栈 + sources，一键启动 | ✅ 主栈 + sources |
 | `docker-compose.sources.yml` | ✅ 只启动 sources（Docker Hub 镜像） | ✅ 只启动 sources（可 build） |
-| `Dockerfile.sources` / `nginx.sources.conf` / `entrypoint.sh` / `default-sources` | ❌ gitignore | ✅ 构建资源 |
-| `.dockerignore` | ❌ gitignore | ✅ 构建资源 |
+| `Dockerfile.sources` / `nginx.sources.conf` / `entrypoint.sh` | ✅ 已开源，可直接复用 | ✅ 构建资源 |
+| `default-sources/`（真实默认源） | ❌ gitignore | ✅ 构建资源 |
+| `.dockerignore` | ✅ | ✅ 构建资源 |
 
 官方镜像（多架构 amd64/arm64，内置主爬虫 + Jable + 54 站默认源）：
 
 ```bash
 docker pull chrplus/meow-sources:latest
-docker run -d --name meow-sources \
-  -p 18080:8080 \
-  -e MEOW_SOURCES_BASE=http://192.168.1.20:18080 \
+docker run -d --name meow-sources -p 18080:8080 \
   chrplus/meow-sources:latest
 ```
 
-要使用自己的完整源包：
+默认按客户端请求 Host 生成 jar 地址，不用传部署机 IP。要使用自己的完整源包：
 
 ```bash
-docker run -d --name meow-sources \
-  -p 18080:8080 \
-  -e MEOW_SOURCES_BASE=http://192.168.1.20:18080 \
+docker run -d --name meow-sources -p 18080:8080 \
   -v /vol2/1000/meow-sources:/mounted-sources:ro \
   chrplus/meow-sources:latest
 ```
@@ -132,8 +130,8 @@ docker run -d --name meow-sources \
 - 健康检查同时要求 `source-pack.json` 和 `config.all.json` 可读；只有旧
   `config.all.json`、没有规范清单的目录会被判未规范化。
 - 找不到文件必须 404，不能回落 `index.html`（否则客户端把 HTML 当 JSON/jar）。
-- 开源版改 nginx 规则要改私仓构建资源后重新推镜像；私仓版改
-  `nginx.sources.conf` 后 `up -d --build`。
+- 改 nginx 规则要改公开库的 `nginx.sources.conf` 后重建镜像；改内置源要改
+  `default-sources/`（私仓数据）后 `up -d --build`。
 - 换挂载目录里的源包文件后**必须重启容器**：entrypoint
   （`/docker-entrypoint.d/40-meow-sources.sh`）只在启动时把 `/mounted-sources/*`
   复制进 `/usr/share/nginx/html`，不重启就一直供旧文件（实测 2026-11-23：改完

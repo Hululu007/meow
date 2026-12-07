@@ -16,8 +16,9 @@ FROM nginx:1.27-alpine
 # 覆盖默认站点配置：监听 8080、禁止 SPA fallback、jar 用 java-archive。
 COPY nginx.sources.conf /etc/nginx/conf.d/default.conf
 
-# 默认源与启动注入：默认源含主爬虫 + Jable + 54 站配置；MEOW_SOURCES_BASE
-# 用于生成 config.all.json 里的绝对 jar 地址（默认 http://127.0.0.1:18080）。
+# 默认源与启动注入：默认源含主爬虫 + Jable + 54 站配置。
+# jar 绝对地址默认按客户端请求 Host 重写（nginx.sources.conf 的 sub_filter），
+# 不需要预先知道机器 IP；显式设置 MEOW_SOURCES_BASE 时由 entrypoint 固定替换。
 COPY default-sources/ /opt/meow-sources/default/
 COPY entrypoint.sh /docker-entrypoint.d/40-meow-sources.sh
 RUN chmod +x /docker-entrypoint.d/40-meow-sources.sh

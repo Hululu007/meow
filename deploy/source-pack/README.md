@@ -133,13 +133,18 @@ compose 分工：
 - `docker-compose.sources.yml`：只启动源服务。
 
 官方镜像 `chrplus/meow-sources:latest`（当前指向 2.0.1）内置主爬虫 + Jable 扩展 + 54 站默认源；
-自定义完整源包通过 `/mounted-sources` 只读挂载覆盖。`Dockerfile.sources` /
-`nginx.sources.conf` / `entrypoint.sh` / `default-sources` 是私仓构建资源，
-已在公开库 gitignore。
+自定义完整源包通过 `/mounted-sources` 只读挂载覆盖。
+
+**镜像骨架已开源**：`Dockerfile.sources` / `nginx.sources.conf` / `entrypoint.sh`
+在公开库可直接复用；只有 `default-sources/`（真实默认源：肥猫 / 18no / Jable）
+留在私仓，公开库 gitignore。自己做镜像的步骤见
+[源包与配置格式 · 自己做源服务镜像](/ecosystem/source-format#自己做源服务镜像)。
 
 规则一致：
 
 - 默认源与用户挂载源分离，挂载源不 COPY 进镜像；
+- 默认按请求 `Host` 重写 `__SOURCE_BASE__`（部署不用填 IP）；显式 `MEOW_SOURCES_BASE`
+  时由 entrypoint 在启动期固定替换；
 - 禁止 SPA fallback（找不到必须 404，不能返回 index.html）；
 - `.jar` 显式 `application/java-archive`；
 - 关闭目录列表，开启 `Cache-Control: no-cache` 和 CORS；
@@ -181,8 +186,10 @@ curl -fsS http://<HOST>:18080/source-pack.json
 curl -fsS http://<HOST>:18080/config.all.json
 ```
 
-只换文件不需要重启 nginx；开源版改 nginx 规则要改 compose 的内联
-`configs.content`，私仓版改 `nginx.sources.conf` 后重建镜像。
+换挂载目录里的源包文件后**要重启容器**——entrypoint 只在启动时把
+`/mounted-sources` 复制到 nginx root，不重启会一直供旧文件（实测 2026-11-23）。
+只有源目录直接作为 nginx root 挂载（没有 entrypoint 复制）时，换文件才不用重启。
+改 nginx 规则要改公开库的 `nginx.sources.conf` 后重建镜像。
 **不要**把源包放进 `meow-web` 的 web 根目录。
 
 ### 同步 latest（发新版本必做）
