@@ -228,13 +228,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
                 </button>
                 <button
                   type="button"
-                  class="shrink-0 self-stretch rounded-md bg-card px-2.5 py-1.5 text-[11px] text-ink-3 transition hover:bg-warn/20 hover:text-warn disabled:opacity-40"
+                  class="grid h-7 w-7 shrink-0 place-items-center self-center rounded-md text-ink-3 transition hover:bg-warn/15 hover:text-warn disabled:opacity-40"
                   :disabled="historyRemoving === e.url"
                   title="删除这条历史记录（不影响当前配置）"
                   aria-label="删除这条历史记录"
                   @click.stop="emit('remove-history', e.url)"
                 >
-                  {{ historyRemoving === e.url ? '删除中…' : '删除' }}
+                  <svg
+                    v-if="historyRemoving !== e.url"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    class="h-3.5 w-3.5"
+                  >
+                    <path d="M4 7h16M10 11v6M14 11v6" />
+                    <path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" />
+                    <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
+                  </svg>
+                  <span v-else class="text-[10px] leading-none">…</span>
                 </button>
               </div>
             </div>
