@@ -53,7 +53,7 @@ docker compose up -d
 | 变量 | 作用 | 默认 |
 |---|---|---|
 | `MEOW_CORS` | `*` 任意来源 / `none` 只放本机与壳 / 逗号分隔的完整 Origin | `*` |
-| `MEOW_SOURCES_IMAGE` / `MEOW_SOURCES_BASE` / `MEOW_SOURCES_PORT` | 独立源服务镜像与对外地址（用 `docker-compose.sources.yml` 时） | 见 `.env.example` |
+| `MEOW_SOURCES_IMAGE` / `MEOW_SOURCES_BASE` / `MEOW_SOURCES_PORT` | 独立源服务镜像与可选对外地址；`MEOW_SOURCES_BASE` 默认留空 = 按请求 Host 自动生成，不用填 IP | 见 `.env.example` |
 
 `MEOW_DATA` 在容器内固定 `/data`，不通过 `.env` 改；宿主目录由编排的 bind mount 决定，换位置要编辑编排文件。
 
@@ -134,20 +134,7 @@ Safari 是唯一原生支持 HLS（`.m3u8`）的浏览器，播放兼容性通�
 局域网 `http://` 直连没问题——ATS 限制只作用于 App 内 WKWebView。
 全屏、后台播放与弹幕的平台限制见 [已知限制](/reference/limits#在-iphone-和-ipad-上)。
 
-## 出问题
-
-| 症状 | 先查什么 |
-|---|---|
-| 页面白屏、静态资源 404 | 镜像的 `base` 必须与访问路径一致（子路径部署尤其常见） |
-| 页面能开但接口 503 | `web` 的 `MEOW_APISERVER` 指向的容器名/端口；重建容器时**必须带 `--network-alias apiserver`**，否则 nginx 解析不到 |
-| 接口 403 / 跨域 | `MEOW_CORS` 与 `MEOW_AUTH_TOKEN`；写门禁与下发白名单必须一致 |
-| 后端起来了但站点全红 | 容器内能否访问源包地址；`127.0.0.1` 在容器里指容器自己 |
-| drpy 站全部不可用 | `drpy` 容器是否在跑；drpy tag 是否独立正确（`DRPY_VERSION` 不能跟 `MEOW_VERSION` 走） |
-| 弹幕一直转圈 | `danmu_api` 是否健康；不想要就显式置空 `MEOW_DANMAKU_API=` |
-| 播放卡顿 / 转码失败 | `apiserver` 里有没有 ffmpeg；播放页错误文字里的 `playError`（源站/播放器）与 `hopError`（转码/代理这一跳）是前端状态，不在后端日志里 |
-| 中文路径文件播不了 | `APISERVER_JAVA_OPTS` 是否含 `-Dsun.jnu.encoding=UTF-8` |
-
-看日志：`docker compose logs -f apiserver` / `docker compose logs -f web`。
+装不上 / 起不来：见 [常见问题 · Docker 专项](/guide/faq#docker-专项)。
 
 ## 相关文档
 

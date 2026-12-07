@@ -23,6 +23,11 @@
 
 <DownloadTable platform="fnos" />
 
+<img src="/screenshots/fnos-release-assets.png" alt="Releases 页的飞牛资产：MeowTV_01_fnos_x86 与 MeowTV_01_fnos_arm 两个 fpk，按 NAS 架构选一个" width="3078" height="350" loading="lazy" decoding="async">
+
+不确定架构时在 NAS 终端执行 `uname -m`：`x86_64` 下 x86 包，`aarch64` 下 arm 包；
+应用中心也会在安装阶段直接拒绝错架构的包。
+
 打开应用中心 → 左下角「手动安装」→ 选择存储空间 → 「从电脑上传」（文件已在 NAS 上就选「从 NAS 添加」）。
 
 <img src="/screenshots/fnos-manual-install.png" alt="飞牛应用中心「手动安装」：选存储空间，从电脑上传 fpk" width="2316" height="1364" loading="lazy" decoding="async">
@@ -76,15 +81,7 @@ GitHub Release 上（1.2.27 之后的镜像不再带包），NAS 连不上 GitHu
 
 > 旧版本的直连 30010 会**黑屏**（页面资源带 `/app/meowtv/` 前缀、直连路由却不认前缀，JS 全部 404），升级到最新版即可修复；暂时没升级就用应用中心网关入口。
 
-## 出问题
-
-| 症状 | 先查什么 |
-|---|---|
-| 页面白屏 | 旧版直连 30010 会黑屏，升级或走应用中心网关；新版直连会自动跳 `/app/meowtv/` |
-| 接口全挂但外壳能开 | 后端进程没起来；应用中心里重启一次 |
-| 弹幕不可用 | 应用中心里确认 Node 22 运行时已安装 |
-| 端口冲突 | 安装向导里改端口；范围 1024–65535 |
-| 升级后版本没变 | 应用内更新与商店可能短暂不同步，回应用中心检查 |
+装不上 / 起不来：见 [常见问题 · fnOS 专项](/guide/faq#fnos-专项)。
 
 ## 相关文档
 

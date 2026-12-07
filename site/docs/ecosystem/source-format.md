@@ -129,7 +129,7 @@ TV/Fongmi 在站点没有 `jar` 时会回退到顶层 `spider`；JVM 则优先 `
 
 - `type: 0`：纯 M3U / TXT
 - `type: 3`：走 spider（jar 里要有 `Live` 类）
-- `epg` 可选；当前客户端只用它做节目单展示
+- `epg` 可选；客户端当前不解析节目单，写不写都不影响播放（见 [点播与直播](/guide/vod-live#节目单-epg)）
 
 ## `rules`：HLS 分片广告过滤
 
@@ -309,22 +309,33 @@ sources/
 ```bash
 docker pull chrplus/meow-sources:latest
 
-docker run -d --name meow-sources \
-  -p 18080:8080 \
-  -e MEOW_SOURCES_BASE=http://<HOST>:18080 \
+docker run -d --name meow-sources -p 18080:8080 \
   chrplus/meow-sources:latest
 ```
 
-- `MEOW_SOURCES_BASE` 用来把镜像里 `config.all.json` 的 `__SOURCE_BASE__`
-  替换成客户端能访问的地址；TV/Fongmi 不能填 `127.0.0.1`。
-- 镜像默认源已包含 54 站和 Jable；不挂载即可导入。
-- 用自己的完整源包时，把目录挂到 `/mounted-sources`（含 `config.all.json` 时
-  整目录覆盖默认源）：
+**默认不用填部署机器的 IP**：nginx 在响应时把 `config.all.json`（含多仓
+`packs/<id>/config.all.json`）里的 `__SOURCE_BASE__` 替换成客户端请求的 `Host`。
+电视 / 手机用哪个 IP 访问，jar 就跟随哪个；带 `X-Forwarded-Proto: https` 时自动用 https。
+容器只知道自己内网 IP，推断不出宿主机的局域网地址，所以「请求 Host」是唯一可靠的桥。
+
+> 兼容旧镜像：2026-12 之前构建的 `chrplus/meow-sources` 还没有这个重写逻辑，仍必须传
+> `MEOW_SOURCES_BASE`。判断方法：不传时看容器日志有没有「由 nginx 按请求 Host 重写」这句；
+> 没有就是旧镜像，按下一段补 `-e`。
+
+只有反向代理改写了 `Host`、或要固定公网域名 / HTTPS 时才显式设置
+`MEOW_SOURCES_BASE`：entrypoint 会在启动时做字面量替换，之后不再跟随请求 Host。
 
 ```bash
-docker run -d --name meow-sources \
-  -p 18080:8080 \
-  -e MEOW_SOURCES_BASE=http://<HOST>:18080 \
+docker run -d --name meow-sources -p 18080:8080 \
+  -e MEOW_SOURCES_BASE=https://sources.example.com \
+  chrplus/meow-sources:latest
+```
+
+镜像默认源已包含 54 站和 Jable，不挂载即可导入。用自己的完整源包时，把目录挂到
+`/mounted-sources`（含 `config.all.json` 时整目录覆盖默认源）：
+
+```bash
+docker run -d --name meow-sources -p 18080:8080 \
   -v /path/to/sources:/mounted-sources:ro \
   chrplus/meow-sources:latest
 ```
@@ -345,13 +356,59 @@ docker compose -f docker-compose.with-sources.yml up -d
 docker compose -f docker-compose.sources.yml up -d
 ```
 
-私仓版保留 `Dockerfile.sources` / `nginx.sources.conf` / `entrypoint.sh` /
-`default-sources`，用于构建并推送这个镜像：
+### 自己做源服务镜像
+
+公开库已经带了镜像骨架，**内部默认源（肥猫 / 18no / Jable）在私仓，不随公开库发布**。
+你可以用同一套骨架装自己的源包：
+
+1. 准备源包目录（`config.all.json` + `source-pack.json` + dex jar），结构见上一节。
+2. 从仓库取三个骨架文件：
+   - `deploy/docker/Dockerfile.sources`
+   - `deploy/docker/nginx.sources.conf`
+   - `deploy/docker/entrypoint.sh`
+3. 把源包放进 `default-sources/`（目录不存在就新建），保证里面有 `config.all.json`。
+4. 构建（在 `deploy/docker/` 下执行）：
+   ```bash
+   docker build -f Dockerfile.sources -t my-meow-sources:latest .
+   ```
+5. 起容器（默认按请求 Host 生成地址，不用传 IP；要固定公网地址再加 `-e MEOW_SOURCES_BASE=...`）：
+   ```bash
+   docker run -d --name my-meow-sources -p 18080:8080 \
+     my-meow-sources:latest
+   ```
+6. 导入前跑一遍校验：
+   ```bash
+   python3 deploy/source-pack/validate.py --dir default-sources \
+     --base-url http://<HOST>:18080
+   ```
+
+骨架里已经解决的问题，照抄即可，**不要改回去**：
+
+| 设计 | 原因 |
+|---|---|
+| 禁止 SPA fallback（找不到必须 404） | 回落 `index.html` 会让客户端把 HTML 当 JSON/jar，比 404 更难查 |
+| `.jar` 显式 `application/java-archive` | 部分客户端按 MIME 判断类型 |
+| `Cache-Control: no-cache` | 源包更新后客户端能立刻回源 |
+| **按请求 Host 重写 `__SOURCE_BASE__`** | 部署不用预先知道机器 IP；多仓的每个 config 也自动跟随 |
+| `Vary: Host, X-Forwarded-Proto` | 响应随访问地址变化，避免中间缓存串地址 |
+| `__SOURCE_BASE__` **递归**替换 | 多仓索引下每个仓的 config 在 `packs/<id>/`，只改根配置会漏 |
+| 挂载源优先 | `/mounted-sources` 含 `config.all.json` 时整目录覆盖内置源 |
+| 健康检查同时要 `source-pack.json` + `config.all.json` | 只有旧 config 的目录视为未规范化 |
+
+**不要把真实源包提交到公开库**：`default-sources/` 在 `.gitignore` 里，公开仓库里也没有这个目录；
+新克隆的仓库直接 `docker build` 会因 `COPY default-sources/` 失败，先建目录放自己的源包。
+
+镜像更新：换 `/mounted-sources` 里的源包文件后**要重启容器**——entrypoint 只在启动时
+把挂载目录复制到 nginx root，不重启就一直供旧文件（实测 2026-11-23）。如果源目录是
+直接作为 nginx root 挂载（没有 entrypoint 复制），换文件才不用重启。
+改内置源或 nginx 规则要重新 `docker build`。
+多架构发布不能 `docker tag` 后 `push`（会把 manifest 覆盖成单架构），
+要用 `docker buildx imagetools create` 保留所有平台：
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
   -f Dockerfile.sources \
-  -t chrplus/meow-sources:2.0.1 -t chrplus/meow-sources:latest --push .
+  -t my-meow-sources:1.0.0 -t my-meow-sources:latest --push .
 ```
 
 ### 校验与更新
@@ -368,8 +425,8 @@ python3 deploy/source-pack/validate.py --dir /path/to/sources \
 3. 更新 `source-pack.json` / `SHA256SUMS.txt`；
 4. 跑校验脚本和 `curl` 回验。
 
-只换挂载源包文件不需要重启 nginx；改镜像自带源 / nginx 规则要改私仓
-`default-sources` / `nginx.sources.conf` 后重新构建推送镜像。
+换挂载源包文件后要重启容器（原因见上一节）；改镜像自带源或 nginx 规则要改 `default-sources/` /
+`nginx.sources.conf` 后重新 `docker build`（骨架在公开库，默认源数据在私仓）。
 
 ### Fongmi 兼容提示
 

@@ -52,6 +52,11 @@ docker compose up -d
 ## 二、飞牛 fnOS
 
 1. 从 Releases 下载 `MeowTV_01_fnos_x86_<版本>.fpk` / `MeowTV_01_fnos_arm_<版本>.fpk`，应用中心 → 手动安装上传；或通过 FnDepot 第三方商店安装（两条路见 [飞牛 fnOS](/guide/fnos)）。
+
+   <img src="/screenshots/fnos-release-assets.png" alt="Releases 页的飞牛资产：MeowTV_01_fnos_x86 与 MeowTV_01_fnos_arm 两个 fpk，按 NAS 架构选一个" width="3078" height="350" loading="lazy" decoding="async">
+
+   不确定 NAS 架构时，在 NAS 终端执行 `uname -m`：`x86_64` 下 x86 包，`aarch64` 下 arm 包。
+
 2. 装完从应用中心入口打开。
 3. 在设置页导入源包：设置 →「搜索与源」→「配置源」填地址 → 点「读取」→「确认导入」，详见 [导入源包](/guide/source-pack)。
 
@@ -61,6 +66,11 @@ docker compose up -d
 
 1. 从 [Releases](https://github.com/upchr/meow/releases) 下载 `MeowTV_04_win_setup_<版本>.exe`（安装版）
    或 `MeowTV_04_win_portable_<版本>.zip`（免安装便携版，解压后双击 meow-player.exe）。
+
+   <img src="/screenshots/win-release-assets.png" alt="Releases 页的 Windows 资产：MeowTV_04_win_setup 是安装版，MeowTV_04_win_portable 是免安装版；其余 MeowTV_04_win_* 都是插件，装完在应用内下载" width="3069" height="585" loading="lazy" decoding="async">
+
+   同一页其余 `MeowTV_04_win_*` 都是**插件**，不用现在下：应用内「本机插件」会在线安装，只有网络不通时才手动下载 zip 再「导入本地包」。
+
 2. 首次打开会显示「后端未连接」。**这是设计如此**，不是安装失败：
    安装包不含后端插件。
 3. 进入 设置 →「本机插件」，插件源**留空**（内置官方源）。正常情况列表里直接有「影视后端」，点「下载」即可。清单拉取失败、列表为空时，用离线安装（见 [PC 桌面端](/guide/pc)）。
@@ -75,6 +85,11 @@ docker compose up -d
 
 1. 从 [Releases](https://github.com/upchr/meow/releases) 按芯片选：
    Apple 芯片（M1/M2/M3/M4）下 `MeowTV_05_macos_arm64_<版本>.dmg`，Intel 下 `MeowTV_05_macos_x64_<版本>.dmg`。
+
+   <img src="/screenshots/macos-release-assets.png" alt="Releases 页的 macOS 资产：MeowTV_05_macos_arm64 与 MeowTV_05_macos_x64 两个 dmg；同页其余 MeowTV_05_* 是按架构分的插件，应用内在线安装" width="3105" height="984" loading="lazy" decoding="async">
+
+   不确定芯片时执行 `uname -m`：`arm64` 是 Apple 芯片，`x86_64` 是 Intel。同页其余 `MeowTV_05_*` 是**插件**，装完在应用内按当前架构下载；只有网络不通时才手动下对应架构的 zip 导入。
+
 2. 打开 dmg，把「猫窝」拖进 Applications。**未签名**，首次请右键 →「打开」；
    若提示「已损坏」，执行 `xattr -dr com.apple.quarantine /Applications/猫窝.app` 后再开。
 3. 首次打开显示「后端未连接」是设计（纯壳）。进入 设置 →「本机插件」→ 插件源留空，
@@ -86,11 +101,29 @@ docker compose up -d
 ## 五、TV 客户端
 
 1. 下载 `MeowTV_02_tv_<版本>.apk`，用 U 盘或 `adb install` 装到电视 / 盒子 / 安卓手机（同一个 APK，手机触屏可用）。
+
+   <img src="/screenshots/tv-release-assets.png" alt="Releases 页的安卓 / TV 资产：MeowTV_02_tv 是应用本体；下面是按 ABI 分的 Node / Python 运行时模块 APK，应用内会按设备架构自动匹配" width="3069" height="528" loading="lazy" decoding="async">
+
+   同页 `MeowTV_02_tv_node_*` / `MeowTV_02_tv_python_*` 是**运行时模块**，不是壳：应用内「运行时模块」会按设备 ABI 自动下载，正常不用手动下。手动下载时先看架构：`adb shell getprop ro.product.cpu.abi`（`arm64-v8a` / `armeabi-v7a` / `x86_64`）。
+
 2. 打开应用，进入 设置 →「本机执行」→「配置地址」。
 3. 填入源包里的 `config.all.json` 地址（源包里的站点清单文件），**点地址框右边的「导入到本机」**——只填不点不会导入。
 4. 返回首页，等待站点加载。注意 TV 首启会自动装几个内置兜底站，**看到站点不等于导入成功**，到设置里核对站点数。
 
 遥控器操作（电视）、触屏操作（手机）、扫码把后端地址推给电视见 [TV / 投影仪 / 手机](/guide/tv)。
+
+## 六、iPhone / iPad
+
+1. 从 [Releases](https://github.com/upchr/meow/releases) 下 `Meow-unsigned.ipa`（固定名，始终最新）；
+   或把侧载源 `https://github.com/upchr/meow/releases/latest/download/altstore-source.json`
+   加进 SideStore / LiveContainer，在「源」里直接装。
+
+   <img src="/screenshots/ios-release-assets.png" alt="Releases 页的 iOS 资产：altstore-source.json 给侧载商店导入源；Meow-unsigned.ipa 是固定名、始终指向最新的未签名 IPA" width="3093" height="392" loading="lazy" decoding="async">
+
+2. 用 SideStore / LiveContainer / Sideloadly 自签安装（免费 Apple ID 即可，签名 7 天有效）。
+3. 打开 App → 设置 →「配置源」导入源包（与 PC 一样）；IPA 自带端内后端，不用另起 Docker。
+
+签名、侧载商店导入与装完后的边界见 [iPhone / iPad](/guide/ios)。
 
 ## 下一步：导入源包
 
@@ -128,5 +161,5 @@ Web / PC 走 设置 →「搜索与源」，TV 走 设置 →「本机执行」�
 ## 起不来时
 
 1. 先看 [常见问题](/guide/faq)，覆盖了「后端未连接」「源全红」「能搜不能播」这几类。
-2. Web 版按容器逐个排查，见 [Web / Docker · 出问题](/guide/web-docker#出问题)。
+2. Web 版按容器逐个排查，见 [常见问题 · Docker 专项](/guide/faq#docker-专项)。
 3. 仍无头绪时提 Issue，附上版本号、端类型与日志片段。

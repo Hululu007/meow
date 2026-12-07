@@ -16,6 +16,15 @@ iOS 有独立客户端（未签名 IPA，自签安装），见 [iPhone / iPad](/
 
 <DownloadTable platform="tv" />
 
+<img src="/screenshots/tv-release-assets.png" alt="Releases 页的安卓 / TV 资产：MeowTV_02_tv 是应用本体；下面是按 ABI 分的 Node / Python 运行时模块 APK，应用内会按设备架构自动匹配" width="3069" height="528" loading="lazy" decoding="async">
+
+`MeowTV_02_tv_*_node_*` / `*_python_*` 是**运行时模块**，不是壳：正常在应用内按设备 ABI
+自动下载。要手动下时先确认架构：
+
+```bash
+adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
+```
+
 装法任选一种：
 
 | 方式 | 步骤 |
@@ -34,6 +43,11 @@ iOS 有独立客户端（未签名 IPA，自签安装），见 [iPhone / iPad](/
 两种方式任选：本机执行（电视自己读源包）或连后端（电视只当播放器）。
 :::
 
+<img src="/screenshots/tv-settings-connect.png" alt="TV 设置页「连接」：2.1 扫描局域网，连接 Docker / NAS 上已部署的后端；2.2 启用本机执行，让电视自己启动本机网关；下面是运行时模块状态" width="1533" height="863" loading="lazy" decoding="async">
+
+两条路都在设置 →「连接」里：**2.1 扫描局域网**连外部后端（适合 Docker / NAS 部署）；
+**2.2 启用本机执行**让电视自己起本机网关（高配设备更稳，不依赖别的机器）。
+
 ### 方式一：本机执行（推荐，零依赖）
 
 设置 →「本机执行」→「配置地址」→ 填入源包 `config.all.json` 的 URL，
@@ -43,12 +57,6 @@ iOS 有独立客户端（未签名 IPA，自签安装），见 [iPhone / iPad](/
 - 源包要是**电视版**：导入后站点全红，多半拿到的是电脑版格式，换电视版，或在电脑上起后端后改用「方式二：连后端」
 - 本机执行只收电视能直接跑的源；JS 源（`.js`）与 CMS 直连站要走「连后端」
 - 首启会自动装内置兜底站——**看到站点不等于你的源包导入成功**，核对站点数
-
-::: details 技术细节（排查用）
-- 顶层 `spider` 必须是 dex 形态（ZIP 内含 `classes.dex`）；class 形态 Android 读不了
-- 站点级 `jar` 可省略（回退顶层 `spider`），写了也必须是 dex
-- `csp_` 开头的站点属于「电视能直接跑」这一类
-:::
 
 源包本身怎么准备见 [导入源包](/guide/source-pack)。
 
@@ -95,32 +103,15 @@ TV 的弹幕与脚本源走运行时模块（独立 APK：Node 跑在单独的 `
 有 `.py` 源还要装 Python 运行时。
 组件说明、版本线与清单校验见 [TV 运行时模块](/ecosystem/runtime-module)。
 
+<img src="/screenshots/tv-runtime-modules.png" alt="TV 设置页「运行时」：Node 运行时（约 60MB，按 CPU 架构单独安装）、Python 运行时（约 20MB）与弹幕组件（约 10MB）三项，各自有检查更新 / 重启 / 卸载" width="1533" height="863" loading="lazy" decoding="async">
+
+三个模块相互独立：Node 运行时给弹幕与 `.js` 源；Python 运行时给 `.py` 源；弹幕组件是业务载荷，
+换载荷不用重装模块。下载时应用会按设备 ABI 自动匹配，装错架构会在安装阶段被拒。
+
 :::
 
-## 播不动 / 没声音
-
-电视的 WebView 只带基础解码器。遇到 MKV、AC3 / EAC3 / DTS 这类无声音轨，或提示「编码不支持」：
-
-1. 点错误页或控制栏的「用原生播放器打开」——页内原生播放器走系统解码，支持更多容器与音轨；
-2. 或者改用转码：要求后端带 ffmpeg（Docker 镜像与 PC 插件自带）。
-
-两种方式都失败时，多半是源站这一集本身有问题，换线路再试。
-
-## 出问题
-
-| 症状 | 先查什么 |
-|---|---|
-| 装了打不开 / 闪退 | 架构是否匹配（投影仪常见 armeabi-v7a）；Android 版本是否 ≥ 8.0 |
-| 配置导入成功但站点全红 | 源包是不是电视版（见上方说明）；地址电视能不能打开 |
-| 一直「正在加载」 | 配置地址电视能不能访问；换手机热点验证一次 |
-| 能搜不能播 | 源站地址绑客户端 IP 或已过期，换线路试试 |
-| 遥控器进不了地址输入框 | 改用扫码推送，或先用后端模式在手机/电脑上配置 |
-| 播放卡顿 | 电视解码能力有限，降低画质或换线路；见 [播放与弹幕](/guide/playback) |
-
-::: warning 投影仪（armeabi-v7a）的已知问题
-低端 32 位设备上，聚合搜索并发过高可能把进程打崩。
-这不是配置问题，属于端上资源限制，详见 [已知限制](/reference/limits)。
-:::
+装不上 / 起不来、播不动 / 没声音：见 [常见问题 · TV 专项](/guide/faq#tv-专项)；
+投影仪 32 位设备的资源限制见 [已知限制](/reference/limits)。
 
 ## 相关文档
 

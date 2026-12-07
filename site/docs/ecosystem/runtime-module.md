@@ -51,6 +51,14 @@ ABI 对应关系：
 Python 运行时资产同名规则：`MeowTV_02_tv_python_<abi下划线>_<版本>.apk`（`arm64_v8a` /
 `armeabi_v7a` / `x86_64`，三个 ABI 与 Node 模块同构）。
 
+查当前设备 ABI：
+
+```bash
+adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
+```
+
+应用内「运行时模块」会按这个值自动匹配并下载；只有手动下 APK 时才需要自己选。
+
 装错架构的模块会装不上，或装上后加载失败。
 
 ## 清单字段
