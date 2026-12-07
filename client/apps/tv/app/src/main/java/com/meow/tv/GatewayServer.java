@@ -669,6 +669,8 @@ public final class GatewayServer {
         // 内置 JS 运行时要在 ApiServer 起来之前把 jsRuntime 写进 policy：
         // 后端是启动时读一次 policy 还是每次调用读一次不保证，早写早生效。
         ensureLocalJsRuntime(appCtx);
+        // Park 运行时地址（node 载荷里的 park-server，19332）；失败只影响 park 源
+        ensureParkRuntime(appCtx);
         // Python 运行时（若装了模块）：它起来后会把 jsRuntime 覆盖成自己的端口，
         // 因为一个 pyrt 就能同时服务 .py（本地）与 .js（转发给上面那个 QuickJS）。
         startPythonRuntime(appCtx);
@@ -1104,6 +1106,35 @@ public final class GatewayServer {
             android.util.Log.i(TAG, "jsRuntime -> " + local + " written=" + ok);
         } catch (Throwable t) {
             android.util.Log.w(TAG, "ensureLocalJsRuntime failed", t);
+        }
+    }
+
+    /**
+     * Park 运行时：node 载荷里的 park-server 监听 19332，把 parkRuntimeAddr
+     * 写进 policy（后端 callScriptRuntime 的 park: 分支用它）。
+     *
+     * <p>与 ensureLocalJsRuntime 的差别：park 用固定端口（19332，冲突概率低），
+     * 不需要端口协商——park-server 在 :node 进程里由 wrapper 启动（见
+     * assets/meow-entry.cjs），失败只影响 park 源，.js 源仍走 QuickJS。
+     */
+    static void ensureParkRuntime(Context ctx) {
+        try {
+            String local = "http://127.0.0.1:19332";
+            String cur = core.DataPaths.read("policy.json");
+            org.json.JSONObject obj = cur == null || cur.trim().isEmpty()
+                    ? new org.json.JSONObject() : new org.json.JSONObject(cur);
+            String old = obj.optString("parkRuntimeAddr", "").trim();
+            // 用户手配的局域网地址保留；空或本机地址才覆盖
+            if (!old.isEmpty() && !old.startsWith("http://127.0.0.1:")) {
+                android.util.Log.i(TAG, "parkRuntimeAddr: 保留已配置的 " + old);
+                return;
+            }
+            if (local.equals(old)) return;
+            obj.put("parkRuntimeAddr", local);
+            boolean ok = core.DataPaths.write("policy.json", obj.toString());
+            android.util.Log.i(TAG, "parkRuntimeAddr -> " + local + " written=" + ok);
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "ensureParkRuntime failed", t);
         }
     }
 

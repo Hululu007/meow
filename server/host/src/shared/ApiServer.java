@@ -18883,6 +18883,39 @@ public class ApiServer {
         }
     }
 
+    /**
+     * 同步 Park 源脚本：{base}/index.json 列文件名，逐个拉到 {appData}/park-sources。
+     *
+     * <p>与 jar 下载同一套语义（源服务提供、客户端落盘、重导即更新），
+     * 不引入第二套分发机制。单个文件失败跳过，不阻断导入。
+     */
+    private static int syncParkSources(String base) {
+        int ok = 0;
+        try {
+            String b = base.trim().replaceAll("/$", "");
+            String idx = fetchTextAccel(b + "/index.json", 15000, null);
+            if (idx == null || idx.trim().isEmpty()) return 0;
+            JSONArray files = new JSONArray(idx);
+            java.io.File dir = core.DataPaths.file("park-sources");
+            if (!dir.isDirectory() && !dir.mkdirs()) return 0;
+            for (int i = 0; i < files.length(); i++) {
+                String name = files.optString(i, "").trim();
+                // 只接受 <key>.js 与 sources.json：文件名白名单，防路径穿越
+                boolean isJs = name.matches("[a-z0-9_-]+\\.js");
+                if (!isJs && !"sources.json".equals(name)) continue;
+                String txt = fetchTextAccel(b + "/" + name, 20000, null);
+                if (txt == null || txt.trim().isEmpty()) continue;
+                if (isJs && !txt.contains("Park.register")) continue;
+                java.nio.file.Files.write(new java.io.File(dir, name).toPath(),
+                        txt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                ok++;
+            }
+        } catch (Throwable t) {
+            core.LogBuffer.warn("import", "park-sources 同步失败：" + t);
+        }
+        return ok;
+    }
+
     /** 原子写缓存：先写 .tmp 再改名，避免半份 JSON 把列表读坏。 */
     private static void depotCacheWrite(JSONObject o) {
         try {
@@ -20225,6 +20258,21 @@ public class ApiServer {
             }
             // key 还在但 api 换了的站：清掉旧的停用/健康记录，别压住新站
             pruneHealthForChangedApi(existingSites, plan.optJSONArray("sites"));
+
+            /*
+             * Park 源脚本：config 顶层声明了 parkSources 时，从**同一个源服务**
+             * 拉全部脚本落 {appData}/park-sources —— drpy/park 引擎的
+             * PARKRT_SOURCES 默认就指向这里（PC 插件 manifest 已配）。
+             *
+             * 为什么在导入里做：源脚本跟源链走（与 py-scripts 同语义），
+             * 用户导入 18no 仓后 park 站直接可用，不需要第二套分发机制。
+             * 失败只记日志 —— 站点配置已经写成功了，不能因脚本下载把导入判死。
+             */
+            String parkSrc = doc.optString("parkSources", "").trim();
+            if (!parkSrc.isEmpty()) {
+                int nPark = syncParkSources(parkSrc);
+                core.LogBuffer.info("import", "park-sources 同步 " + nPark + " 个脚本 ← " + parkSrc);
+            }
 
             // 重建站点表。loadMultiInstances 只在 main() 里跑一次，导入后必须再跑，
             // 否则 /api/sites 还是旧表——文件写了但运行时不认，用户会以为导入没生效。

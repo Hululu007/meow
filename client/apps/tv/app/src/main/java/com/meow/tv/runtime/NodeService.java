@@ -112,7 +112,20 @@ public class NodeService extends Service {
                 // 真载荷：danmu_api（Node 服务，自带 /api/v2/fongmi/danmaku）
                 writeEnv(payload, port);
                 copyLauncher(payload);
-                script = new File(payload, "launch.js");
+                /*
+                 * Park 载荷 + wrapper（2026-12-07）。
+                 *
+                 * nodejs-mobile 一进程只能 node_start 一次（iOS NodeBridge 同款限制），
+                 * 所以弹幕与 Park 服务在同一个 node 进程里串起来 —— 见 assets/meow-entry.cjs。
+                 * park 载荷解到 payload/node-park，wrapper 用相对路径 require。
+                 * 失败只影响 park（.js 源仍走 QuickJS），不带走弹幕。
+                 */
+                File parkDir = new File(payload, "node-park");
+                if (!new File(parkDir, "park-server.js").isFile()) {
+                    unpackZipTo("node-payload-park.zip", parkDir);
+                }
+                copyAsset("meow-entry.cjs", new File(payload, "meow-entry.cjs"));
+                script = new File(payload, "meow-entry.cjs");
             } else {
                 payload = unpackPayload();
                 if (payload == null) {
@@ -206,6 +219,57 @@ public class NodeService extends Service {
             while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
         } catch (Throwable t) {
             android.util.Log.w("MeowNode", "copy launcher failed", t);
+        }
+    }
+
+    /** 从 assets 拷单个文件到指定位置（copyLauncher 的通用版）。 */
+    private void copyAsset(String assetName, File out) {
+        try (InputStream in = getAssets().open(assetName);
+             FileOutputStream fos = new FileOutputStream(out)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+        } catch (Throwable t) {
+            android.util.Log.w("MeowNode", "copy asset " + assetName + " failed", t);
+        }
+    }
+
+    /**
+     * 解 zip 到**指定目录**（unpackZip 的指定目标版，park 载荷用）。
+     *
+     * <p>与 unpackZip 的差别：目标不是 filesDir/&lt;name&gt;，而是 payload/node-park ——
+     * wrapper 在 payload 根，用相对路径 require 即可，不需要跨进程传环境变量
+     * （nodejs-mobile 的 node_start 没有 env 参数）。
+     */
+    private File unpackZipTo(String assetName, File dir) {
+        try {
+            if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) return null;
+            try (java.util.zip.ZipInputStream zin =
+                         new java.util.zip.ZipInputStream(getAssets().open(assetName))) {
+                java.util.zip.ZipEntry e;
+                byte[] buf = new byte[16384];
+                while ((e = zin.getNextEntry()) != null) {
+                    // ★ Windows 的 Compress-Archive 用 \ 分隔，Android 上会解成
+                    //   带反斜杠的怪文件名（实测 park 载荷整包路径错乱）→ 归一成 /
+                    String name = e.getName().replace('\\', '/');
+                    if (name.contains("..")) continue;
+                    File out = new File(dir, name);
+                    if (e.isDirectory()) {
+                        out.mkdirs();
+                        continue;
+                    }
+                    File parent = out.getParentFile();
+                    if (parent != null && !parent.isDirectory()) parent.mkdirs();
+                    try (FileOutputStream fos = new FileOutputStream(out)) {
+                        int n;
+                        while ((n = zin.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                }
+            }
+            return dir;
+        } catch (Throwable t) {
+            android.util.Log.w("MeowNode", "unpack " + assetName + " failed", t);
+            return null;
         }
     }
 
