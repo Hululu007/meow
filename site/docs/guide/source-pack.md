@@ -12,32 +12,18 @@
 
 ### 现成的源服务镜像
 
-镜像里已带主爬虫、Jable 扩展和 54 站默认源，**不挂载任何文件就能导入**：
+镜像里已带主爬虫、Jable 扩展和默认多仓，**不挂载任何文件就能导入**：
 
 ```bash
 docker run -d --name meow-sources -p 18080:8080 \
   chrplus/meow-sources:latest
 ```
 
-**不用传部署机器的 IP**：镜像按客户端请求的 `Host` 生成 jar 绝对地址——电视 / 手机
-用哪个 IP 访问源服务，配置里的 jar 就跟着那个地址。导入时填
-`http://<局域网IP>:18080/config.all.json` 即可。
+导入填 `http://<局域网IP>:18080/vod`（短路径，等价于 `/config.all.json`）；
+直播填 `http://<局域网IP>:18080/live`。新镜像不用传 IP；旧镜像（2026-12 之前）
+还需要 `-e MEOW_SOURCES_BASE=http://<局域网IP>:18080`，并用 `/config.all.json` 导入。
 
-> 兼容旧镜像：2026-12 之前构建的 `chrplus/meow-sources` 还没有这个重写逻辑，仍必须传
-> `MEOW_SOURCES_BASE`。判断方法：不传时看容器日志有没有「由 nginx 按请求 Host 重写」这句；
-> 没有就是旧镜像，按下一段的 `-e` 写法补上。
-
-只有两种情况才需要显式设 `MEOW_SOURCES_BASE`：反向代理改写了 `Host`，或要固定一个
-对外域名 / HTTPS 地址。设了之后所有客户端都用这个地址，不再跟随请求：
-
-```bash
-docker run -d --name meow-sources -p 18080:8080 \
-  -e MEOW_SOURCES_BASE=https://sources.example.com \
-  chrplus/meow-sources:latest
-```
-
-起容器不会自动导入；想用自己的源包，把目录挂到 `/mounted-sources`。目录结构与校验见
-[源包与配置格式 · 源服务](/ecosystem/source-format#源服务-一个静态-nginx-目录)。
+想用自己的源包 / 自己做镜像见 [源服务镜像（使用 / 自制）](/ecosystem/source-service)。
 
 ### 用自己的源包
 
@@ -46,7 +32,7 @@ docker run -d --name meow-sources -p 18080:8080 \
 电视、手机别填 `127.0.0.1`，Docker 后端也别填宿主机的回环地址。
 
 想做成同款镜像自己发（公开骨架 + 自己的源包，不依赖官方镜像）：
-[源包与配置格式 · 自己做源服务镜像](/ecosystem/source-format#自己做源服务镜像)。
+[源服务镜像 · 用法三：自己做镜像](/ecosystem/source-service#用法三-自己做镜像)。
 
 ## 导入步骤（所有端同一套）
 

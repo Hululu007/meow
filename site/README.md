@@ -24,6 +24,7 @@
 | 改了什么 | 要同步的页面 |
 |---|---|
 | Docker 容器 / 端口 / `.env` 键 | `guide/web-docker.md`、`guide/quick-start.md`、`reference/downloads.md`、`dev/docker.md` |
+| 源服务镜像 / `default-sources` / 落地页路由（`/vod` `/live`） | `ecosystem/source-service.md`、`ecosystem/source-format.md`、`guide/source-pack.md`、`deploy/SOURCE_PACK.md` |
 | PC 插件流程、端口回退、安装包形态 | `guide/pc.md`、`ecosystem/plugins.md` |
 | TV 安装、遥控、网关、运行时模块 | `guide/tv.md`、`ecosystem/runtime-module.md`、`dev/tv-integration.md` |
 | iOS 壳 / IPA 发版（签名、资产名、端支持、构建机） | `guide/ios.md`、`dev/ios-integration.md`、`dev/macos-build-vm.md`、`reference/downloads.md`、`reference/compatibility.md`、`guide/faq.md`、`reference/roadmap.md` |

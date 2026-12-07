@@ -7,6 +7,10 @@
 #   - 源包更新频率和主应用不同，独立镜像/容器可以只换挂载目录，不重启主栈；
 #   - 默认源随镜像发布，自定义源包仍由私有目录/挂载提供，不混进主应用镜像。
 #
+# 入口（短路径，用户手输不用敲 config.all.json 全名）：
+#   /      说明页；/vod 点播源（= /config.all.json）；/live 直播源；
+#   /live-dynamic 有 drpy 时实时生成，没起 drpy 回落 /live 的静态快照。
+#
 # 当前用法（OECT / 公开）：
 #   docker compose -f docker-compose.sources.yml up -d --build
 # 源包目录通过 MEOW_SOURCES_DIR 挂到 /mounted-sources（只读）。
@@ -25,8 +29,9 @@ RUN chmod +x /docker-entrypoint.d/40-meow-sources.sh
 
 EXPOSE 8080
 
-# 健康检查同时校验规范清单与唯一入口：只有 config.all.json 但没有
-# source-pack.json 的旧目录视为未规范化，避免"能访问但规则已经分叉"。
+# 健康检查校验规范清单与短路径 /vod：只有 config.all.json 但没有
+# source-pack.json 的旧目录视为未规范化，避免"能访问但规则已经分叉"；
+# /live 是可选的（自定义源包可能不带直播），不放进健康检查。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8080/source-pack.json >/dev/null \
-   && wget -qO- http://127.0.0.1:8080/config.all.json >/dev/null || exit 1
+   && wget -qO- http://127.0.0.1:8080/vod >/dev/null || exit 1

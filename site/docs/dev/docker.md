@@ -2,7 +2,7 @@
 
 > **面向**：自己部署 Meow 后端、换机器重建、排障的人。**代码位置**：`deploy/docker/`
 > 下的三个 Dockerfile、五个 compose 文件、`nginx.conf.template` 和 `.env.example`。
-> 弹幕用官方镜像，没有自己的 Dockerfile；源服务镜像只在私仓构建。
+> 弹幕用官方镜像，没有自己的 Dockerfile；源服务镜像的骨架在公开库，真实默认源在私仓。
 > **公开壳不带 spider.jar**：镜像播种 `config.sites.example.json`（`sites` / `lives` /
 > `parses` 都是空数组），jar 站由用户导入源包恢复。统一入口 `config.all.json`，dex
 > 为主；Fongmi/TV 直接加载，JVM 由 `Dex2Jvm` 转换（导入期 `rewrite` + 挂载前
@@ -11,7 +11,9 @@
 > 部署见 [`SOURCE_PACK.md`](https://github.com/upchr/meow/blob/main/deploy/SOURCE_PACK.md)。
 > **源服务**不在主 compose：`.yml` / `.build.yml` 不含 sources，`.with-sources.yml`
 > 是主栈 + sources，`.sources.yml` 只起源服务。镜像 `chrplus/meow-sources:latest` 自带
-> 主爬虫 + Jable + 54 站默认源，`Dockerfile.sources` 等只在私仓维护。
+> 主爬虫 + Jable + 54 站默认源。`Dockerfile.sources` / `nginx.sources.conf` /
+> `entrypoint.sh` 已在公开库，`default-sources/`（真实默认源）在私仓。使用与自制见
+> [源服务镜像](/ecosystem/source-service)。
 
 > **★ 所有 `docker compose` 命令都要先在 `deploy/docker/` 下执行**：`context: ../..`
 > 与 `volumes: ../../data` 都相对该目录，在仓库根跑会报
