@@ -2003,6 +2003,40 @@ public class ApiServer {
                 return;
             }
             /*
+             * 后端主机自己看到的局域网网段（2026-12-07 用户报障）。
+             *
+             * <p>PC 的「扫描局域网」只靠页面推断网段：Tauri 的页面 origin 是
+             * `tauri.localhost`，localStorage 里通常是回环地址，于是永远只能兜底
+             * 扫 192.168.1 / 192.168.0。家里是 192.168.31.x / 10.x 的用户扫描
+             * 永远为零结果，只能靠手填地址。
+             *
+             * <p>后端跑在哪一侧，它的网卡就是那一侧的真实网段：PC 插件模式是 PC
+             * 自己，外部后端模式是那台 NAS/盒子 —— 两种都是"要找的设备所在的网"。
+             * 这里只报私有网段、且前缀 ≥24（Docker/VPN 的 /16 会被跳过），只读。
+             */
+            if ("/api/net/lan".equals(path)) {
+                sendJson(ex, 200, lanSubnetsJson().toString());
+                return;
+            }
+
+            /*
+             * 服务端代扫局域网（2026-12-07 用户报"偶尔漏扫"）。
+             *
+             * <p>浏览器里 80 并发 fetch 会把 WebView 的网络栈打满：同一次扫描
+             * 4 个后端随机只出 1~3 个（实测 6 次：1/2/3 个不等），过几十秒才恢复。
+             * 后端用 **socket connect** 扫（每目标 600ms、64 并发），没有 CORS /
+             * 连接池限制，508 个目标几秒内稳定出全。命中后由后端补一次
+             * /api/health 拿版本与站点数，前端只管展示。
+             *
+             * <p>谁扫谁的网：后端跑在哪一侧，扫的就是那一侧的局域网 ——
+             * PC 插件模式扫 PC 所在网，外部后端模式扫 NAS 所在网，都正确。
+             * 老后端没有这个端点 → 前端 404 后退回浏览器扫描。
+             */
+            if ("/api/net/scan".equals(path)) {
+                sendJson(ex, 200, netScanJson().toString());
+                return;
+            }
+            /*
              * 导入历史（最近成功导入过的配置地址）。
              *
              * <p>为什么落盘：输入框里只有"最后粘贴的那一条"，多仓切仓/换源之后
@@ -3686,7 +3720,10 @@ public class ApiServer {
              */
             // 加密 Guard 源：交给独立 companion 进程（宿主内直接跑会被自身 HTTP 栈打断）。
             // 放在原生源之后，保证 Douban 这类 NativeSource 优先。
-            String guardOut = core.Jars.forwardGuard(site, action, body);
+            // ext 必须一起带过去：Guard 的 init(Context, String) 很多要拿它当配置
+            // （WoGG 传空串会在 init 里 new JSONObject("") 抛异常，站点恒空）。
+            String guardOut = core.Jars.forwardGuard(site, action, body,
+                    EXT.getOrDefault(site, ""));
             if (guardOut != null) return guardOut;
 
             String directApi = API.get(site);
@@ -18332,6 +18369,203 @@ public class ApiServer {
                 .put("entries", sorted).toString());
     }
 
+    /**
+     * 本机的私有 IPv4 网段（/24 或更窄），给前端「扫描局域网」当候选网段。
+     *
+     * <p>过滤规则都是有踩坑依据的：
+     * <ul>
+     *   <li>回环 / 链路本地 / CGNAT（100.64/10）不报 —— 扫了没有意义；</li>
+     *   <li>前缀 &lt;24 的跳过：Docker 默认 bridge（172.17/16、compose 的 172.18/16）
+     *       和 VPN 都是大网段，扫 65534 个地址只会拖慢；家庭网通常是 /24；</li>
+     *   <li>虚拟网卡按名字跳（docker/br-/veth/tun/tap/utun/virbr），
+     *       这些网段上不会有别的猫窝后端。</li>
+     * </ul>
+     *
+     * <p>只读，不需要任何权限；Android 上枚举网卡同样可用。
+     */
+    private static JSONObject lanSubnetsJson() throws Exception {
+        java.util.List<String[]> found = localNicPairs();
+        JSONArray addrs = new JSONArray();
+        JSONArray subnets = new JSONArray();
+        for (String[] e : found) {
+            addrs.put(e[0]);
+            subnets.put(e[1]);
+        }
+        return new JSONObject().put("ok", true).put("addrs", addrs).put("subnets", subnets);
+    }
+
+    /**
+     * 本机的私有 /24 网段（已排序）。
+     *
+     * <p>先收集 (ip, subnet) 对再排序：虚拟机网卡（VMnet / VirtualBox host-only）
+     * 通常把宿主机放在 .1，真实网卡是 DHCP 拿到的 .2~.254。
+     * 前端最多只扫前两个网段，把 .1 的网段排后面，真实网段才不会被
+     * VM 网段挤出候选（实测本机：192.168.192.1 / 192.168.2.1 是 VMnet，
+     * 192.168.1.2 才是真网卡）。
+     */
+    private static java.util.List<String[]> localNicPairs() {
+        java.util.List<String[]> found = new java.util.ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> en =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (en != null && en.hasMoreElements()) {
+                java.net.NetworkInterface ni = en.nextElement();
+                try {
+                    if (!ni.isUp() || ni.isLoopback()) continue;
+                    /*
+                     * ★ Windows 上 getName() 是 eth0/eth3 这种序号，虚拟网卡只体现在
+                     *   getDisplayName()（"VMware Virtual Ethernet Adapter for VMnet1"）。
+                     *   只看 name 会漏掉 VMnet/VirtualBox/Hyper-V 的 /24，前端就会把
+                     *   VMnet 当成候选网段整段扫一遍 —— 2026-12-07 实测扫描慢一倍
+                     *   （192.168.192.x 是 VMnet1，全程无命中）。
+                     */
+                    String n = (ni.getName() == null ? "" : ni.getName()).toLowerCase(java.util.Locale.ROOT);
+                    String d = (ni.getDisplayName() == null ? "" : ni.getDisplayName())
+                            .toLowerCase(java.util.Locale.ROOT);
+                    if (n.startsWith("lo") || n.startsWith("docker") || n.startsWith("br-")
+                            || n.startsWith("veth") || n.startsWith("tun") || n.startsWith("tap")
+                            || n.startsWith("utun") || n.startsWith("virbr") || n.startsWith("vboxnet")
+                            || virtualNicName(d)) {
+                        continue;
+                    }
+                    for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                        java.net.InetAddress a = ia.getAddress();
+                        if (!(a instanceof java.net.Inet4Address)) continue;
+                        if (a.isLoopbackAddress() || a.isLinkLocalAddress()) continue;
+                        if (ia.getNetworkPrefixLength() < 24) continue;
+                        String ip = a.getHostAddress();
+                        String[] p = ip == null ? null : ip.split("\\.");
+                        if (p == null || p.length != 4) continue;
+                        String sub = p[0] + "." + p[1] + "." + p[2];
+                        if (!privateSubnet(sub)) continue;
+                        if (seen.add(sub)) found.add(new String[]{ip, sub});
+                    }
+                } catch (Throwable ignored) {
+                    /* 单块网卡读失败不影响其它网卡 */
+                }
+            }
+        } catch (Throwable ignored) {
+            /* 枚举不可用（受限运行时）：returns 空表，前端退回兜底网段 */
+        }
+        found.sort((x, y) -> Integer.compare(rankSubnet(x[0]), rankSubnet(y[0])));
+        return found;
+    }
+
+    /** 扫描优先级：宿主 .1（多半是虚拟网卡）排后，其余按原顺序。 */
+    private static int rankSubnet(String ip) {
+        return ip != null && ip.endsWith(".1") ? 1 : 0;
+    }
+
+    /** 服务端代扫的端口：常规入口。30011 只在常规端口零命中时补扫。 */
+    private static final int[] SCAN_PORTS = {30010, 9979};
+
+    /**
+     * 服务端代扫结果：socket 连通 + /api/health 复核。
+     *
+     * <p>只扫前两个网段（与前端口径一致）；命中后逐个拉 health（2s 超时）。
+     * 有服务但 health 没应答的条目照样返回，让前端能标注。
+     */
+    private static JSONObject netScanJson() throws Exception {
+        java.util.List<String[]> pairs = localNicPairs();
+        JSONArray subnets = new JSONArray();
+        java.util.List<String> targets = new java.util.ArrayList<>();
+        int cap = Math.min(pairs.size(), 2);
+        for (int i = 0; i < cap; i++) {
+            String sub = pairs.get(i)[1];
+            subnets.put(sub);
+            for (int ip = 1; ip <= 254; ip++) {
+                String host = sub + "." + ip;
+                if (host.equals(pairs.get(i)[0])) continue;
+                for (int port : SCAN_PORTS) targets.add("http://" + host + ":" + port);
+            }
+        }
+        java.util.Set<String> alive =
+                java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(64);
+        try {
+            java.util.List<java.util.concurrent.Future<?>> fs = new java.util.ArrayList<>();
+            for (String t : targets) fs.add(pool.submit(() -> tryConnect(t, alive)));
+            for (java.util.concurrent.Future<?> f : fs) f.get();
+            // 常规端口零命中：补扫 30011（APISERVER_BIND=0.0.0.0 的 Docker）
+            if (alive.isEmpty() && cap > 0) {
+                String sub = pairs.get(0)[1];
+                for (int ip = 1; ip <= 254; ip++) {
+                    String host = sub + "." + ip;
+                    if (host.equals(pairs.get(0)[0])) continue;
+                    String t = "http://" + host + ":30011";
+                    fs.add(pool.submit(() -> tryConnect(t, alive)));
+                }
+                for (java.util.concurrent.Future<?> f : fs) f.get();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        JSONArray out = new JSONArray();
+        for (String t : alive) {
+            JSONObject o = new JSONObject().put("url", t);
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection)
+                        new java.net.URL(t + "/api/health").openConnection();
+                c.setConnectTimeout(2000);
+                c.setReadTimeout(2000);
+                try (java.io.InputStream in = c.getInputStream()) {
+                    JSONObject j = new JSONObject(new String(
+                            in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                    if (j.optBoolean("ok")) {
+                        o.put("version", j.optString("version", ""))
+                                .put("sites", j.optInt("sites", 0));
+                    }
+                }
+            } catch (Throwable ignored) {
+                /* health 没应答也列出 */
+            }
+            out.put(o);
+        }
+        return new JSONObject().put("ok", true).put("hits", out)
+                .put("subnets", subnets).put("probed", targets.size());
+    }
+
+    private static void tryConnect(String target, java.util.Set<String> alive) {
+        String host = target.replace("http://", "");
+        int colon = host.indexOf(':');
+        try (java.net.Socket s = new java.net.Socket()) {
+            s.connect(new java.net.InetSocketAddress(
+                    host.substring(0, colon), Integer.parseInt(host.substring(colon + 1))), 600);
+            alive.add(target);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 按显示名识别虚拟网卡（Windows 上 getName 不体现）。
+     *
+     * <p>这些网段（VMnet / VirtualBox host-only / Hyper-V / Tailscale / VPN）
+     * 上不会有猫窝后端，扫整段只是白等一轮。
+     */
+    private static boolean virtualNicName(String d) {
+        if (d.isEmpty()) return false;
+        return d.contains("vmware") || d.contains("vmnet")
+                || d.contains("virtualbox") || d.contains("host-only")
+                || d.contains("hyper-v") || d.contains("vethernet")
+                || d.contains("tailscale") || d.contains("zerotier")
+                || d.contains("openvpn") || d.contains("tap-windows")
+                || d.contains("wireguard") || d.contains("loopback");
+    }
+
+    /** RFC1918 私有网段（只要前三段，调用方已确认是 /24 或更窄）。 */
+    private static boolean privateSubnet(String sub) {
+        if (sub.startsWith("192.168.") || sub.startsWith("10.")) return true;
+        if (!sub.startsWith("172.")) return false;
+        try {
+            int second = Integer.parseInt(sub.split("\\.")[1]);
+            return second >= 16 && second <= 31;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     // ---------------------------------------------------------------- 多仓缓存
 
     private static final String DEPOT_CACHE = "config.depot.json";
@@ -18511,6 +18745,19 @@ public class ApiServer {
                 o.put("ok", false).put("error", "没有 sites 数组");
                 return o;
             }
+            /*
+             * 这个仓是否自带顶层源包。
+             *
+             * ★ 决定了下面「本机源包缺类」该怎么措辞（2026-12-07 用户报障）：
+             *   inJar 是拿**本机当前**的 jar 算的，饭太硬/王二小这类仓的站点全在
+             *   它自己的 spider 里，于是显示「只能用很少几站 / 一个都加载不了」，
+             *   读起来像"仓坏了"，其实切过去会换成它自带的源包。
+             *   但不能反过来许诺"切过去就全能用"——加密壳（Guard）在 PC 的
+             *   amd64 JVM 上仍会失败，真正结论以导入后的 jars 结果为准。
+             */
+            boolean ownSpider = !doc.optString("spider", "").trim().isEmpty()
+                    || !doc.optString("spiderJvm", "").trim().isEmpty();
+            o.put("ownSpider", ownSpider);
             java.util.Set<String> known = jarSpiderClasses();
             int csp = 0, inJar = 0, dir = 0, script = 0, scriptPy = 0;
             for (int i = 0; i < sites.length(); i++) {
@@ -18585,6 +18832,18 @@ public class ApiServer {
              * "这个仓导进去有多少站真能用"。
              */
             int needPy = rtUp ? (rtPy ? 0 : scriptPy) : scriptPy;
+            /*
+             * 本机现用 jar 覆盖不到的类：切到这个仓会换成它自带的源包。
+             *
+             * 只在仓确实自带 spider 时才这么说；没有自带源包的仓（站点靠公共 jar）
+             * 依旧按"本机加载不了"表述，否则会变成空头承诺。
+             */
+            boolean ownJarGap = ownSpider && csp > inJar;
+            if (ownJarGap) {
+                o.put("hintDetail", "本机当前源包只覆盖 " + inJar + "/" + csp
+                        + " 个类；这个仓自带源包，切过去会换（若是加密 Guard 壳，"
+                        + "JVM 端由 unidbg 适配器解密，少数依赖 Android 的站点仍可能不可用）");
+            }
             if (rtUp && needPy > 0) {
                 // 有运行时但跑不了 py：说清楚是"缺 Python"，不是"仓坏了"
                 o.put("hint", "可用 " + usable + " 站；另有 " + needPy
@@ -18597,9 +18856,14 @@ public class ApiServer {
             } else if (known == null && csp > 0 && dir == 0 && script == 0) {
                 o.put("hint", "无法判断（本机没有内置 jar）");
             } else if (usable == 0) {
-                o.put("hint", "这个仓的站点我们一个都加载不了");
+                // 有自带源包的仓：别再说"一个都加载不了"（切过去就是另一套包）
+                o.put("hint", ownJarGap
+                        ? "本机源包下 0 站可用"
+                        : "这个仓的站点我们一个都加载不了");
             } else if (usable < 5) {
-                o.put("hint", "只能用到很少几站");
+                o.put("hint", ownJarGap
+                        ? ("本机源包下 " + usable + " 站")
+                        : "只能用到很少几站");
             } else {
                 o.put("hint", "可用 " + usable + " 站"
                         + (script > 0 ? "（含 " + script + " 个脚本站）" : ""));

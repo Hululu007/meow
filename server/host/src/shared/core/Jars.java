@@ -323,12 +323,18 @@ public final class Jars {
             }
             boolean shell = classCount == 0 && dexSize > 0 && dexSize < 200L * 1024;
             if (!guardAsset && !guardSo && !(shell && nativeRef)) return "";
-            String reason = "加密接口（jar 里只有 Guard 加密壳，需要影视仓宿主）";
-            String abi = deviceAbi();
-            if (abi.contains("x86") || abi.contains("amd64")) {
-                reason += "；该壳只带 ARM 原生库，本设备（" + abi + "）跑不了";
-            }
-            return reason;
+            /*
+             * ★ 不要再按 ABI 断言"跑不了"（2026-12-07 用户纠正）：
+             *   JVM 端已经有 unidbg 适配器（jvm/GuardShell）——它在 amd64 上用
+             *   Unicorn 模拟 ARM 壳，实测能把饭太硬/王二小的 .guard 解成明文 jar
+             *   并挂载。旧文案「该壳只带 ARM 原生库，本设备（amd64）跑不了」是
+             *   适配器之前留下的，会把"已经跑起来、只是个别站点缺 Android 组件"
+             *   误报成整体不可用。
+             *   真实成败由后面的 materializeGuard + jars[].ok 表达，这里只描述形态。
+             */
+            return isJvm()
+                    ? "加密 Guard 壳（JVM 端由 unidbg 适配器解密；依赖 Android UI/原生接口的站点可能不可用）"
+                    : "加密接口（jar 里只有 Guard 加密壳）";
         } catch (Throwable t) {
             return "";
         }
@@ -351,26 +357,6 @@ public final class Jars {
         } catch (Throwable t) {
             return false;
         }
-    }
-
-    /** 本进程的 CPU ABI（Android 用 Build，主机用 os.arch）。 */
-    private static String deviceAbi() {
-        String abi = "";
-        try {
-            Class<?> b = Class.forName("android.os.Build");
-            Object v = b.getField("CPU_ABI").get(null);
-            if (v instanceof String) abi = (String) v;
-            try {
-                Object arr = b.getField("SUPPORTED_ABIS").get(null);
-                if (arr instanceof String[] && ((String[]) arr).length > 0) {
-                    abi = ((String[]) arr)[0];
-                }
-            } catch (Throwable ignored) {
-            }
-        } catch (Throwable ignored) {
-        }
-        if (abi == null || abi.trim().isEmpty()) abi = System.getProperty("os.arch", "");
-        return abi == null ? "" : abi.toLowerCase(java.util.Locale.ROOT);
     }
 
     public static synchronized void reload() {
@@ -414,10 +400,18 @@ public final class Jars {
                     File payload = materializeGuard(f);
                     if (payload == null) {
                         st.error = "加密 Guard 壳解密失败";
+                        // 失败原因在 guard/decrypt-*.log；这里别把"缺 guard-libs"
+                        // 说成"设备架构不支持"（旧文案的坑，见 detectEncrypted 注释）
+                        st.encryptedReason = "加密 Guard 壳：解密失败（看 guard/decrypt-*.log 或 jars[].error）";
                         addStatus(st);
                         LogBuffer.warn("jar", "加密 Guard 壳解密失败，跳过 " + shortSpec(spec));
                         continue;
                     }
+                    /*
+                     * 成功挂载后把 reason 改成事实描述：加密 ≠ 不可用。
+                     * 前端据此区分"已解密但个别站点受限"与"根本没装上"。
+                     */
+                    st.encryptedReason = "加密 Guard 壳：已解密挂载（依赖 Android UI/原生接口的站点可能不可用）";
                     f = payload;
                 } else {
                     /*
@@ -584,8 +578,14 @@ public final class Jars {
         }
     }
 
-    /** guard 站点转发到 companion；非 guard 返回 null。 */
-    public static String forwardGuard(String site, String action, String body) {
+    /**
+     * guard 站点转发到 companion；非 guard 返回 null。
+     *
+     * <p>{@code ext} 是站点配置里的扩展参数，**不能省**：Guard 站的
+     * `init(Context, String)` 通常拿它当 JSON/URL/密钥；以前固定传空串，
+     * WoGG 这类站在 init 里 `new JSONObject("")` 就抛 JSONException，站点恒空。
+     */
+    public static String forwardGuard(String site, String action, String body, String ext) {
         if (!isJvm() || site == null) return null;
         Class<?> g = guardClass();
         if (g == null) return null;
@@ -596,8 +596,9 @@ public final class Jars {
         Class<?> c = load("com.github.catvod.spider." + base);
         if (c == null || !isGuardPayloadClass(c)) return null;
         try {
-            return (String) g.getMethod("forward", Class.class, String.class, String.class, String.class)
-                    .invoke(null, c, site, action, body);
+            return (String) g.getMethod("forward", Class.class, String.class, String.class,
+                            String.class, String.class)
+                    .invoke(null, c, site, action, body, ext == null ? "" : ext);
         } catch (Throwable t) {
             LogBuffer.warn("jar", "guard 转发失败：" + t);
             return null;

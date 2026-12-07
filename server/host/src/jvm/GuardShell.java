@@ -156,8 +156,15 @@ public final class GuardShell {
         }
     }
 
-    /** 站点调用转发到 companion；不是 guard 站点/启动失败返回 null。 */
-    public static String forward(Class<?> c, String site, String action, String body) {
+    /**
+     * 站点调用转发到 companion；不是 guard 站点/启动失败返回 null。
+     *
+     * @param ext 站点在配置里的 ext。**必须传**：Guard 站点的 init(Context, String)
+     *            很多要拿它当 JSON/URL/密钥（实测 WoGG 的 ext 是
+     *            `{"Cloud-drive":"tvfan/Cloud-drive.txt"}`，传空串时 init 里
+     *            `new JSONObject("")` 直接抛 JSONException，站点恒空）。
+     */
+    public static String forward(Class<?> c, String site, String action, String body, String ext) {
         if (c == null) return null;
         File payload = PAYLOAD_FILES.get(c.getClassLoader());
         if (payload == null) return null;
@@ -169,6 +176,7 @@ public final class GuardShell {
             writeString(out, site);
             writeString(out, action);
             writeString(out, body == null ? "{}" : body);
+            writeString(out, ext == null ? "" : ext);
             out.flush();
             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
             return readString(in);

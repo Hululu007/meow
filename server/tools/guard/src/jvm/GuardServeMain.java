@@ -51,7 +51,7 @@ public final class GuardServeMain {
         if (selftest) {
             JSONObject b = new JSONObject();
             b.put("wd", "八仙");
-            System.out.println("SELFTEST=" + call(spider("WexAiDuBoKuGuard"), "search", b, "WexAiDuBoKuGuard"));
+            System.out.println("SELFTEST=" + call(spider("WexAiDuBoKuGuard", ""), "search", b, "WexAiDuBoKuGuard"));
             return;
         }
 
@@ -111,18 +111,19 @@ public final class GuardServeMain {
              DataInputStream in = new DataInputStream(new BufferedInputStream(sock.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(sock.getOutputStream()))) {
             while (true) {
-                String site, action, body;
+                String site, action, body, ext;
                 try {
                     site = readString(in);
                     action = readString(in);
                     body = readString(in);
+                    ext = readString(in);
                 } catch (EOFException eof) {
                     return;
                 }
                 String resp;
                 try {
                     JSONObject b = body == null || body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
-                    resp = call(spider(site), action, b, site);
+                    resp = call(spider(site, ext), action, b, site);
                 } catch (Throwable t) {
                     System.out.println("[serve] " + site + "/" + action + " FAIL " + t);
                     resp = "{\"list\":[],\"msg\":\"guard: " + esc(String.valueOf(t)) + "\"}";
@@ -135,7 +136,14 @@ public final class GuardServeMain {
         }
     }
 
-    static Object spider(String site) throws Exception {
+    /**
+     * 取（或创建）站点实例。
+     *
+     * @param ext 配置里的 ext；第一次创建时传给 `init(Context, String)`。
+     *            以前这里固定传空串 —— WoGG 的 init 会 `new JSONObject("")`
+     *            抛 JSONException，站点恒空（2026-12-07 实测）。
+     */
+    static Object spider(String site, String ext) throws Exception {
         Object cached = SPIDERS.get(site);
         if (cached != null) return cached;
         synchronized (SPIDERS) {
@@ -160,8 +168,11 @@ public final class GuardServeMain {
             } catch (Throwable ignored) {
             }
             try {
-                c.getMethod("init", Class.forName("android.content.Context"), String.class).invoke(o, app, "");
-            } catch (Throwable ignored) {
+                c.getMethod("init", Class.forName("android.content.Context"), String.class)
+                        .invoke(o, app, ext == null ? "" : ext);
+            } catch (Throwable t) {
+                // 以前静默吞掉：ext 不对时站点看起来"能创建"，直到 home 才报空
+                System.out.println("[serve] " + site + " init FAIL " + unwrap(t));
             }
             SPIDERS.put(site, o);
             return o;

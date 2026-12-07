@@ -265,6 +265,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
                       ? 'bg-ok/15 text-ok'
                       : 'bg-warn/15 text-warn'
                 "
+                :title="e.hintDetail || '本机当前源包能加载的站数；仓自带源包时切过去会换'"
               >
                 {{ e.jarKnown === false ? 'jar 未知' : (e.inJar || 0) + (e.direct || 0) + ' 站' }}
               </span>

@@ -31,6 +31,8 @@ import {
   setRuntimeBase,
   type SearchCacheStats,
   getHealth,
+  getLanSubnets,
+  getServerScan,
 } from '@/api'
 import type {
   InstalledInfo,
@@ -341,6 +343,28 @@ function clearManualApiForPlugin() {
   manualApi.value = ''
 }
 
+/**
+ * 「连不上」时补一句地址层面的原因。
+ *
+ * <p>两件在 fpk 上必踩的事（2026-12-07 用户报障）：
+ *   · 30011 是 **apiserver 的端口，只绑 127.0.0.1**，局域网连不上；
+ *     对外的入口是 meowd 的 :30010（会 307 到 /app/<appname>/）；
+ *   · 飞牛应用中心地址 `/app/meowtv/` 走 fnOS 网关，要面板登录态，PC 里必失败。
+ * 通用的"检查端口、防火墙"对这两种情况等于没说。
+ */
+function backendFailHint(url: string): string {
+  try {
+    const u = new URL(url)
+    if (u.port === '30011') return '（飞牛 fpk 请用 :30010；30011 只监听 NAS 本机）'
+    if (u.pathname.startsWith('/app/')) {
+      return '（这是飞牛面板入口，要登录态；请填 http://<IP>:30010）'
+    }
+  } catch {
+    /* 非法地址交给通用文案 */
+  }
+  return ''
+}
+
 /** 探一下目标后端的 /api/health（4s 超时），用于保存前拦掉死地址 */
 async function probeBackendHealth(url: string): Promise<boolean> {
   const ctrl = new AbortController()
@@ -381,7 +405,13 @@ async function saveAndReconnect() {
    * resolveBase 在 iOS 只认桥注入的 meowIos.apiBase，写 localStorage 会被桥覆盖
    * （等于没改）。所以要壳落盘 + location.reload() 让桥重新注入。
    */
-  if (iosBackendConfigurable) {
+  /*
+   * ★ 必须 .value（2026-12-07 用户报障「保存并连接无反应」）：
+   *   `iosBackendConfigurable` 是 computed，对象恒为 truthy。写成 `if (computed)`
+   *   时非 iOS 平台也会进这一支，接着 `typeof apply !== 'function'` 直接 return ——
+   *   PC / Web / TV 的「保存并重连」全部静默失效（不发探活、不落盘、不报错）。
+   */
+  if (iosBackendConfigurable.value) {
     const apply = (window as unknown as {
       meowIos?: { setApiBackend?: (u: string) => boolean }
     }).meowIos?.setApiBackend
@@ -392,7 +422,7 @@ async function saveAndReconnect() {
         // 同页探活：死地址写进去以后刷新只会看到「后端未连接」
         if (!(await probeBackendHealth(url))) {
           apiMsgOk.value = false
-          apiMsg.value = `连不上 ${url}：检查端口、防火墙，或确认那台机器上的后端已启动`
+          apiMsg.value = `连不上 ${url}：检查端口、防火墙，或确认那台机器上的后端已启动${backendFailHint(url)}`
           return
         }
       }
@@ -468,7 +498,7 @@ async function saveAndReconnect() {
       try {
         if (!(await probeBackendHealth(url))) {
           apiMsgOk.value = false
-          apiMsg.value = `连不上 ${url}：检查端口、防火墙，或确认那台机器上的猫窝后端已启动`
+          apiMsg.value = `连不上 ${url}：检查端口、防火墙，或确认那台机器上的猫窝后端已启动${backendFailHint(url)}`
           return
         }
       } finally {
@@ -780,7 +810,7 @@ function openWebScanDialog() {
    *   `startWebScan` 会因 `scanning` 直接 return，把 msg 清空的话
    *   弹框就成了"空白且没反应"。这里把进度补回去。
    */
-  webScan.msg = webScan.scanning ? '正在扫描局域网（约 10–20 秒）…' : ''
+  webScan.msg = webScan.scanning ? '正在扫描局域网（约 5–20 秒）…' : ''
   webScan.api = apiUrl.value || ''
   void startWebScan()
 }
@@ -793,16 +823,25 @@ async function startWebScan() {
   if (webScan.scanning) return
   webScan.scanning = true
   webScan.found = []
-  webScan.msg = '正在扫描局域网（约 10–20 秒）…'
+  webScan.msg = '正在扫描局域网（约 5–20 秒）…'
   try {
-    const r = await scanLanBackends()
+    /*
+     * 先问后端它自己看到的网段（`/api/net/lan`）。
+     * 桌面端页面是 tauri.localhost、保存的地址常是回环，页面推不出真实网段；
+     * 没有这一步，家里是 192.168.31.x / 10.x 的用户扫描永远零结果。
+     */
+    const extra = await getLanSubnets()
+    // 服务端代扫优先（本机插件/新后端才有 /api/net/scan；老后端 404 自动退回浏览器扫）
+    const serverHits = await getServerScan()
+    const r = await scanLanBackends(extra, serverHits)
     if (r.httpsBlocked) {
       webScan.msg = '当前是 https 页面，浏览器会拦掉所有 http 探测；请用 http 地址打开后再扫'
     } else if (r.hits.length) {
       webScan.found = r.hits
       webScan.msg = `找到 ${r.hits.length} 个后端，点一下填入地址，再点「保存并重连」`
     } else {
-      webScan.msg = '没找到。可直接手填地址（如 http://192.168.1.10:30010）'
+      const where = r.subnets.length ? r.subnets.map((s) => s + '.x').join(' / ') : '常见网段'
+      webScan.msg = `在 ${where} 没找到。可以手填 http://<IP>:30010（飞牛 fpk 用 30010，不是 30011）`
     }
   } catch (e) {
     webScan.msg = '扫描失败：' + (e instanceof Error ? e.message : String(e))
@@ -817,9 +856,25 @@ function pickWebFound(f: LanHit) {
   webScan.msg = '已选中 ' + f.url + '，点下方「保存并重连」'
 }
 
-/** 弹框里保存：把选中地址带到输入框并走统一的保存+重连 */
+/**
+ * 弹框里保存：把选中地址带到输入框并走统一的保存+重连。
+ *
+ * ★ 空地址/本机地址不能静默收场（2026-12-07 用户报障「点了没反应」）：
+ *   扫描没结果时输入框里还是**当前本机后端**，直接走 saveAndReconnect 会命中
+ *   `keepPlugin` 分支 → 只重连本机、弹框关掉，看起来就是"点了没发生任何事"。
+ *   这里先拦下来，把"要选/要填哪台"说出来。
+ */
 async function saveWebScan() {
-  apiUrl.value = webScan.api.trim()
+  const addr = webScan.api.trim()
+  if (!addr) {
+    webScan.msg = '还没填地址：点上面的扫描结果，或手填 http://<IP>:30010'
+    return
+  }
+  if (isLoopbackUrl(addr) && !webScan.found.length) {
+    webScan.msg = '这还是本机地址。要连 NAS / 电视盒子请填 http://<IP>:30010（飞牛 fpk 不是 30011）'
+    return
+  }
+  apiUrl.value = addr
   await saveAndReconnect()
   // 地址变了会整页刷新（弹框自然消失）；没变时才走到这里
   if (apiMsg.value && apiMsgOk.value) webScan.open = false
@@ -3650,6 +3705,22 @@ async function doImportConfig() {
       if (h?.spiderError) {
         cfgMsgOk.value = false
         cfgMsg.value += `；源 jar 未更新（仍用旧 jar）：${h.spiderError}`
+      } else if (h?.jarEncrypted) {
+        /*
+         * 加密 Guard 壳：**加密 ≠ 不可用**。
+         * JVM 端有 unidbg 适配器（jvm/GuardShell），在 amd64 上模拟 ARM 壳；
+         * 实测饭太硬/王二小的 .guard 都能解出明文 jar 并挂载。所以按 jars[].ok 分两档：
+         *   · 解密失败 → 红字 + 真实错误（旧文案会误导成"设备架构不支持"）
+         *   · 解密成功 → 正常色补一句"个别站点可能缺 Android 组件"
+         */
+        const jars = Array.isArray(h.jars) ? h.jars : []
+        const bad = jars.find((j) => j?.encrypted && j?.ok === false)
+        if (bad) {
+          cfgMsgOk.value = false
+          cfgMsg.value += `；加密 Guard 壳未装载：${bad.error || '解密失败'}`
+        } else {
+          cfgMsg.value += `；${h.jarEncrypted}`
+        }
       }
     } catch {
       /* 健康检查失败不影响导入结果 */
@@ -8275,9 +8346,10 @@ onBeforeUnmount(() => {
                   : 'bg-warn/15 text-warn'
             "
             :title="
-              e.jarKnown === false
+              e.hintDetail ||
+              (e.jarKnown === false
                 ? `总 ${e.sites} 站，其中带类的 ${e.csp} 个；本机没有内置 jar，无法判断能加载几站`
-                : `总 ${e.sites} 站，其中带类的 ${e.csp} 个、我们 jar 里有 ${e.inJar} 个、直连 ${e.direct} 个`
+                : `总 ${e.sites} 站，其中带类的 ${e.csp} 个、本机当前 jar 里有 ${e.inJar} 个、直连 ${e.direct} 个`)
             "
           >
             {{ e.hint }}
@@ -8300,8 +8372,10 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p class="text-[11px] leading-relaxed text-ink-3">
-          探测只算"结构上能用"（jar 里有没有这个类），不代表今天一定搜得到。
-          切仓会整包替换并改用该仓的 jar，旧配置自动备份。
+          探测只算"结构上能用"（<span class="text-ink-2">本机当前源包</span>里有没有这个类），
+          不代表今天一定搜得到。仓自带源包时数字会偏低——切仓会整包替换并换成
+          <span class="text-ink-2">它自己的</span>源包；加密 Guard 壳由 JVM 适配器解密，
+          少数依赖 Android 组件的站点仍可能不可用。旧配置自动备份。
         </p>
       </div>
       <!-- 导入后的出站体检结论（后台异步跑完才出现）：飞牛防火墙拦出站时

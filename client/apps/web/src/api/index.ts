@@ -622,9 +622,67 @@ export async function getHealth(): Promise<{
   spiderJar?: boolean
   /** 源 jar 装载失败原因；空串 = 正常 */
   spiderError?: string
+  /**
+   * 源 jar 是加密壳（Guard 等）时的一句话说明；空 = 不是加密壳。
+   *
+   * **不等于不可用**：JVM 端有 unidbg 适配器（`jvm/GuardShell`），在 amd64 上
+   * 模拟 ARM 壳解出明文 jar 再挂载；实测饭太硬/王二小都能解开。
+   * 是否真的装上要看同一份 health 的 `jars[].ok`；挂上之后仍有少数站点
+   * 依赖 Android UI/原生接口，会失败。
+   */
+  jarEncrypted?: string
+  /** 每条外部 jar 的装载结果（同导入响应的 jars） */
+  jars?: Array<{
+    spec?: string
+    name?: string
+    ok?: boolean
+    encrypted?: boolean
+    encryptedReason?: string
+    error?: string
+  }>
   [key: string]: unknown
 }> {
   return request('/api/health')
+}
+
+/**
+ * 后端主机自己看到的私有网段（`GET /api/net/lan`）。
+ *
+ * <p>给「扫描局域网」当候选：桌面端页面是 `tauri.localhost`、保存的地址常是
+ * 回环，单靠页面推不出真实网段（2026-12-07 用户报障）。后端跑在哪一侧，
+ * 它的网卡就是那一侧的真实网段。失败/老后端返回空数组，调用方退回兜底。
+ */
+/**
+ * 服务端代扫（`GET /api/net/scan`，2026-12-07 加）。
+ *
+ * <p>浏览器 fetch storm 在 WebView2 里会随机漏扫，后端 socket 扫没有这个
+ * 毛病。**必须走后端自己的 base**（request() 已处理），页面相对路径在
+ * 桌面端会打到 tauri.localhost 上拿不到。老后端 404 → 返回 null。
+ */
+export async function getServerScan(): Promise<
+  Array<{ url: string; version?: string; sites?: number }> | null
+> {
+  try {
+    const r = await request<{
+      hits?: Array<{ url?: string; version?: string; sites?: number }>
+    }>('/api/net/scan', { timeout: 15000 })
+    if (!Array.isArray(r?.hits)) return null
+    const hits = r.hits
+      .filter((h): h is { url: string; version?: string; sites?: number } => !!h?.url)
+      .map((h) => ({ url: String(h.url), version: h.version, sites: h.sites }))
+    return hits
+  } catch {
+    return null
+  }
+}
+
+export async function getLanSubnets(): Promise<string[]> {
+  try {
+    const r = await request<{ subnets?: string[] }>('/api/net/lan', { timeout: 2500 })
+    return Array.isArray(r?.subnets) ? r.subnets.filter(Boolean) : []
+  } catch {
+    return []
+  }
 }
 
 async function requestUncached<T>(
@@ -2207,8 +2265,18 @@ export interface DepotEntry {
   jarKnown?: boolean
   /** 苹果CMS 直连站（type=1），不需要 jar */
   direct?: number
+  /**
+   * true = 该仓自带顶层源包（`spider`/`spiderJvm`）。
+   *
+   * 多仓里每个仓的站点通常只在自己那份 jar 里，而 `inJar` 是拿**本机当前**
+   * 的 jar 算的 —— 于是「饭太硬 / 王二小」这类仓会显示成"只能用很少几站"，
+   * 读起来像仓坏了。有这个标记时，提示要说明"切过去会换源包"。
+   */
+  ownSpider?: boolean
   /** 给人看的一句话结论 */
   hint?: string
+  /** 上面那句的完整理由（放在 title 里，不占行宽） */
+  hintDetail?: string
   /** 该仓自己也是多仓索引时，内含几个子仓 */
   nested?: number
 }
