@@ -189,6 +189,23 @@ describe('PC 连外部后端（fpk）', () => {
   })
 })
 
+describe('源 jar 状态块：不叠词、不孤悬、成功解密不标黄', () => {
+  const settings = read('src/views/SettingsView.vue')
+
+  it('不再硬编码「加密 Guard 壳：」（后端 encryptedReason 已带「加密源包：」）', () => {
+    expect(settings).not.toContain('— 加密 Guard 壳：{{')
+    expect(settings).toContain("j.encryptedReason || '加密源包（本构建不支持解密）'")
+  })
+
+  it('只在读取/导入结果在场时显示（否则会孤悬在多仓列表下面）', () => {
+    expect(settings).toContain('cfgJars.length && (cfgPreview || cfgSummary)')
+  })
+
+  it('加密但已挂载走中性色，只有真失败才标黄', () => {
+    expect(settings).toContain("j.ok && j.md5Ok ? 'text-ink-3' : 'text-warn'")
+  })
+})
+
 describe('Guard 适配器：ext 必须一路传到 init', () => {
   const server = readRepo('server/host/src/shared/ApiServer.java')
   const jars = readRepo('server/host/src/shared/core/Jars.java')

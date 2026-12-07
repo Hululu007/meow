@@ -8416,17 +8416,21 @@ onBeforeUnmount(() => {
         {{ cfgHint }}
       </p>
       <!-- 外部 jar 的状态（md5 不匹配 / 加密壳 / 下载失败，issue #14 / #10） -->
-      <div v-if="cfgJars.length" class="mt-1.5 rounded-md bg-field px-2.5 py-1.5">
+      <!--
+        只在本次「读取/导入」结果在场时显示：cfgJars 是那次动作的产物，
+        预览卡和导入摘要都收起后它若继续挂着，会像多仓列表的尾巴（2026-12-07 用户报）。
+      -->
+      <div v-if="cfgJars.length && (cfgPreview || cfgSummary)" class="mt-1.5 rounded-md bg-field px-2.5 py-1.5">
         <div class="text-[11px] text-ink-3">源 jar 状态</div>
         <ul class="mt-1 space-y-0.5">
           <li
             v-for="(j, i) in cfgJars.slice(0, 4)"
             :key="'jar-' + i"
             class="text-[11px] leading-relaxed"
-            :class="j.ok && j.md5Ok && !j.encrypted ? 'text-ink-3' : 'text-warn'"
+            :class="j.ok && j.md5Ok ? 'text-ink-3' : 'text-warn'"
           >
             {{ j.name || j.spec }}
-            <template v-if="j.encrypted">— 加密 Guard 壳：{{ j.encryptedReason || '本构建不支持' }}</template>
+            <template v-if="j.encrypted">— {{ j.encryptedReason || '加密源包（本构建不支持解密）' }}</template>
             <template v-else-if="!j.ok">— 未装载：{{ j.error || '下载/加载失败' }}</template>
             <template v-else-if="!j.md5Ok">— md5 不匹配（已按宽松模式挂载；policy.json 设 jarStrictMd5=true 可恢复严格）</template>
             <template v-else>— 已装载</template>
