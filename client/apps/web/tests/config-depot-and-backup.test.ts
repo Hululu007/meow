@@ -78,8 +78,11 @@ describe('导入前自动备份', () => {
 })
 
 describe('设置页多仓与恢复入口', () => {
-  it('有「多仓探测」和「切到这个仓」两个动作', () => {
-    expect(SETTINGS).toContain('多仓探测')
+  it('读取统一入口：多仓自动列仓并探测，切仓仍走面板', () => {
+    // 2026-12-07 统一入口：不再单列「多仓探测」链接，读取多仓索引后自动探测
+    expect(SETTINGS).not.toContain('重新探测所有仓')
+    expect(SETTINGS).toContain('void probeDepot()')
+    expect(SETTINGS).toContain('正在探测')
     // 切仓按钮在统一面板里，设置页只负责把事件接回 importDepotEntry
     expect(SETTINGS).toContain('@switch-repo="importDepotEntry"')
     expect(DIALOG).toContain('切到这个仓')

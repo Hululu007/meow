@@ -3083,6 +3083,27 @@ const canResetBuiltin = computed(() => liveBuiltin.value.length < 2)
 const depotEntries = ref<DepotEntry[]>([])
 const depotBusy = ref(false)
 const depotMsg = ref('')
+/**
+ * 探测已等秒数。
+ *
+ * 统一入口后「读取多仓索引」会立刻开始探测，而一次探测 10–60 秒；
+ * 光一个「探测中…」用户会以为卡死，所以按钮上带计时（先列表、后补数字）。
+ */
+const depotElapsed = ref(0)
+let depotTimer: number | undefined
+function startDepotTimer(): void {
+  depotElapsed.value = 0
+  if (depotTimer) window.clearInterval(depotTimer)
+  depotTimer = window.setInterval(() => {
+    depotElapsed.value++
+  }, 1000)
+}
+function stopDepotTimer(): void {
+  if (depotTimer) {
+    window.clearInterval(depotTimer)
+    depotTimer = undefined
+  }
+}
 /** 多仓索引地址 / 当前生效的仓 / 上次探测时间（来自后端缓存，重启后仍在） */
 const depotIndex = ref('')
 const depotActive = ref('')
@@ -3276,13 +3297,19 @@ async function pickImportHistory(url: string) {
  * <p>输入框为空时用缓存里的索引地址（「刷新探测」直接可用）。
  */
 async function probeDepot() {
+  if (depotBusy.value) return
   const url = (cfgUrl.value.trim() || depotIndex.value).trim()
   if (!/^https?:\/\//i.test(url)) {
     depotMsg.value = '请先填 http(s) 开头的配置地址'
     return
   }
   depotBusy.value = true
-  depotMsg.value = ''
+  startDepotTimer()
+  // 统一入口：读取多仓索引后自动走到这里。先列表、后补数字，
+  // 进度文案必须说明"正在跑"，否则十几秒的空白会被当成卡死。
+  depotMsg.value = depotEntries.value.length
+    ? `正在探测 ${depotEntries.value.length} 个仓，数字会逐个更新…`
+    : '正在探测各仓…'
   try {
     const r = await probeConfigDepot(url)
     if (!r.ok) {
@@ -3311,6 +3338,7 @@ async function probeDepot() {
   } catch (e) {
     depotMsg.value = e instanceof Error ? e.message : String(e)
   } finally {
+    stopDepotTimer()
     depotBusy.value = false
   }
 }
@@ -3603,6 +3631,10 @@ async function doPreviewImport(urlOverride?: string) {
      * 直接把那份预览摆出来会误导——用户以为自己要导的是整个索引，
      * 实际只导了第 1 个仓（2026-12-04 用户口径：「不知道这一步在干什么」）。
      * 这里改成先摆仓列表，让用户明确挑一个仓再预览。
+     *
+     * ★ 2026-12-07 统一入口：读取即探测。列表先用缓存数字铺上（不闪「未探测」），
+     *   随后自动跑一次全仓探测、数字就地更新。不再要求用户先理解
+     *   「读取 / 多仓探测」该点哪个。
      */
     if (!urlOverride && (r.depot?.length || 0) > 1) {
       /*
@@ -3620,7 +3652,16 @@ async function doPreviewImport(urlOverride?: string) {
       depotIndex.value = r.url || url
       depotDetached.value = false
       cfgMsgOk.value = true
-      cfgMsg.value = `这是多仓索引，含 ${depotEntries.value.length} 个仓：先挑一个仓（或先探测看各仓能用几站），不要整包导入`
+      // 多仓的提示走 depotMsg（列表那一行），不再用导入结果区的 cfgMsg；
+      // 同时把上一次单仓预览的残留清掉，避免「预览卡 + 多仓列表」同屏打架。
+      cfgMsg.value = ''
+      cfgPreview.value = null
+      cfgJars.value = []
+      cfgHint.value = ''
+      cfgPending.value = []
+      cfgSkipped.value = []
+      depotMsg.value = `多仓索引：共 ${depotEntries.value.length} 个仓，正在探测各仓能用几站…`
+      void probeDepot()
       return
     }
     cfgMsgOk.value = true
@@ -3628,6 +3669,9 @@ async function doPreviewImport(urlOverride?: string) {
     cfgJars.value = r.jars || []
     cfgHint.value = ''
     cfgPending.value = []
+    // 单仓预览成了：多仓区那条「共 N 个仓 / 单仓配置…」的旧消息该让位，
+    // 否则预览卡旁边还挂着一句上一轮探测的结论（2026-12-07 统一入口实测）。
+    depotMsg.value = ''
     cfgPreview.value = {
       url: r.url || url,
       sites: r.sites || 0,
@@ -6891,6 +6935,8 @@ onBeforeUnmount(() => {
   if (w.__meowTvMenuHook === handleTvMenuHere) w.__meowTvMenuHook = undefined
   // 检查计时器：离页后不能再跳秒（否则回到设置页显示一个假的"检查中 999s"）
   if (updSecTimer) window.clearInterval(updSecTimer)
+  // 多仓探测计时同理：离页后别再空转
+  stopDepotTimer()
   if (dbgTimer) {
     window.clearInterval(dbgTimer)
     dbgTimer = undefined
@@ -8092,17 +8138,10 @@ onBeforeUnmount(() => {
       <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
         <span>GitHub 地址会自动尝试「网络与加速 → GitHub 加速」里的代理；其它站点直连。</span>
         <!--
-          多仓探测：仓列表自己头上也有按钮（那块用户看得到）；
-          这里只留一个入口给"刚粘进索引地址、还没有列表"的场景。
+          2026-12-07 统一入口：不再单列「多仓探测」链接。
+          单仓/多仓都由「读取」自动识别；多仓会先列仓、再自动探测各仓可用站数。
         -->
-        <button
-          class="rounded px-1 py-0.5 underline decoration-dotted underline-offset-2 transition hover:bg-card-hover hover:text-ink disabled:opacity-40"
-          :disabled="depotBusy"
-          title="地址里有多个仓时，先逐个探活，看每个仓能用几站"
-          @click="probeDepot"
-        >
-          {{ depotBusy ? '探测中…' : depotEntries.length ? '重新探测所有仓' : '多仓探测' }}
-        </button>
+        <span>多仓索引也直接点「读取」：自动列出仓并探测各仓能用几站，再挑一个仓切换。</span>
       </div>
 
       <!--
@@ -8196,7 +8235,7 @@ onBeforeUnmount(() => {
             title="逐个探活每个仓，统计导入后真正能加载几站（要十几秒）"
             @click="probeDepot"
           >
-            {{ depotBusy ? '探测中…' : depotEntries.some((e) => e.ok !== undefined) ? '重新探测' : '探测全部仓' }}
+            {{ depotBusy ? `探测中 ${depotElapsed}s` : depotEntries.some((e) => e.ok !== undefined) ? '重新探测' : '探测全部仓' }}
           </button>
         </div>
         <div class="mt-0.5">
