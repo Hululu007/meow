@@ -112,7 +112,9 @@ describe('扫描弹层：关闭/重开必须复位扫描状态', () => {
   })
 
   it('PC/Web 扫描端口覆盖 fpk 的 30011', () => {
-    expect(lanScanWeb).toContain('const PORTS = [30010, 30011, 9979]')
+    // 30011 从 2026-12-07 起是「常规端口零命中时的补扫」（每轮都扫会多 50% 目标、拖慢扫描）
+    expect(lanScanWeb).toContain('const PORTS = [30010, 9979]')
+    expect(lanScanWeb).toContain('const FALLBACK_PORTS = [30011]')
   })
 })
 

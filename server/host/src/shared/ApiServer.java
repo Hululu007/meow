@@ -18265,7 +18265,13 @@ public class ApiServer {
              * 不是多仓：它自己就是一份配置。直接回一条 entry，
              * 前端不必为"单仓地址"和"多仓索引"写两套流程。
              */
-            sendJson(ex, 200, new JSONObject().put("ok", true)
+            /*
+             * single=true：告诉前端"这是单仓配置，不是多仓索引"。
+             * 前端据此不把它显示成"1 个仓的列表"、也不覆盖多仓缓存 ——
+             * 否则用户探测完单仓，重启后列表又变回真多仓，前后端对不上
+             * （2026-12-07 用户报"探测的内容还会显示/对不上"）。
+             */
+            sendJson(ex, 200, new JSONObject().put("ok", true).put("single", true)
                     .put("entries", new JSONArray().put(
                             probeOneRepo("当前地址", url, doc, proxies))).toString());
             return;
@@ -18321,7 +18327,7 @@ public class ApiServer {
                             .put("url", targets.get(i))
                             .put("ok", false)
                             .put("timeout", true)
-                            .put("error", "探测超时（" + (perRepoWait / 1000) + " 秒无响应）");
+                            .put("error", "响应太慢（超过 " + (perRepoWait / 1000) + " 秒），稍后重试");
                     try {
                         f.cancel(true);
                     } catch (Exception ignored) {
@@ -18714,7 +18720,7 @@ public class ApiServer {
             if (doc == null) {
                 String raw = fetchTextAccel(url, IMPORT_TIMEOUT_MS, proxies);
                 if (raw == null || raw.trim().isEmpty()) {
-                    o.put("ok", false).put("error", "拉取失败（连不上或为空）");
+                    o.put("ok", false).put("error", "连不上这个仓（可能已失效或被网络拦截）");
                     return o;
                 }
                 doc = parseJsonLoose(raw);
@@ -18734,7 +18740,7 @@ public class ApiServer {
                 }
                 String raw2 = fetchTextAccel(uu, IMPORT_TIMEOUT_MS, proxies);
                 if (raw2 == null || raw2.trim().isEmpty()) {
-                    o.put("ok", false).put("error", "内层仓拉取失败");
+                    o.put("ok", false).put("error", "这个仓里面的地址也连不上");
                     return o;
                 }
                 doc = parseJsonLoose(raw2);
@@ -18840,33 +18846,31 @@ public class ApiServer {
              */
             boolean ownJarGap = ownSpider && csp > inJar;
             if (ownJarGap) {
-                o.put("hintDetail", "本机当前源包只覆盖 " + inJar + "/" + csp
-                        + " 个类；这个仓自带源包，切过去会换（若是加密 Guard 壳，"
-                        + "JVM 端由 unidbg 适配器解密，少数依赖 Android 的站点仍可能不可用）");
+                o.put("hintDetail", "现在用的源包里没有这个仓的站点程序（覆盖 " + inJar + "/" + csp
+                        + "）；切到这个仓会换成它自带的源包。个别站点可能仍放不了，以切后实际为准");
             }
             if (rtUp && needPy > 0) {
-                // 有运行时但跑不了 py：说清楚是"缺 Python"，不是"仓坏了"
-                o.put("hint", "可用 " + usable + " 站；另有 " + needPy
-                        + " 站需要 Python 运行时（当前运行时只支持 js）");
+                // 有运行时但跑不了 py：说清楚是"缺组件"，不是"仓坏了"
+                o.put("hint", "能用 " + usable + " 站；还有 " + needPy
+                        + " 站要先装「Python 运行时」组件");
             } else if (script > 0 && !rtUp) {
                 // 脚本仓 + 运行时没起：给可执行的指引，而不是一个像"坏仓"的数字
                 o.put("hint", usable > 0
-                        ? ("可用 " + usable + " 站；另有 " + script + " 站需要脚本运行时（未配置）")
-                        : (script + " 站都需要脚本运行时（jsRuntime 未配置）"));
+                        ? ("能用 " + usable + " 站；还有 " + script + " 站要先装「Node 运行时」组件")
+                        : ("整仓 " + script + " 站都要先装「Node 运行时」组件"));
             } else if (known == null && csp > 0 && dir == 0 && script == 0) {
-                o.put("hint", "无法判断（本机没有内置 jar）");
+                o.put("hint", "装上这个仓的源包后才能判断能加载几站");
             } else if (usable == 0) {
                 // 有自带源包的仓：别再说"一个都加载不了"（切过去就是另一套包）
                 o.put("hint", ownJarGap
-                        ? "本机源包下 0 站可用"
-                        : "这个仓的站点我们一个都加载不了");
+                        ? "按现在的源包，这个仓 0 站能用 —— 切过去会换源包"
+                        : "这个仓的站点现在一个都加载不了");
             } else if (usable < 5) {
                 o.put("hint", ownJarGap
-                        ? ("本机源包下 " + usable + " 站")
-                        : "只能用到很少几站");
+                        ? ("按现在的源包只有 " + usable + " 站能用；切过去会换源包")
+                        : ("只有 " + usable + " 站能用"));
             } else {
-                o.put("hint", "可用 " + usable + " 站"
-                        + (script > 0 ? "（含 " + script + " 个脚本站）" : ""));
+                o.put("hint", "能用 " + usable + " 站");
             }
             return o;
         } catch (Throwable t) {

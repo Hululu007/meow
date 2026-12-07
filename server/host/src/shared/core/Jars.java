@@ -237,7 +237,7 @@ public final class Jars {
         return "";
     }
 
-    /** 配置里有加密 Guard 壳（本构建的 JVM/桌面跑不了它的 ARM 原生库）。 */
+    /** 配置里有加密 Guard 壳（JVM 端由 unidbg 适配器解密挂载，见 reload()）。 */
     public static synchronized boolean hasEncrypted() {
         for (Status s : STATUS) {
             if (s.encrypted) return true;
@@ -333,8 +333,8 @@ public final class Jars {
              *   真实成败由后面的 materializeGuard + jars[].ok 表达，这里只描述形态。
              */
             return isJvm()
-                    ? "加密 Guard 壳（JVM 端由 unidbg 适配器解密；依赖 Android UI/原生接口的站点可能不可用）"
-                    : "加密接口（jar 里只有 Guard 加密壳）";
+                    ? "加密源包：应用会自动解密挂载，个别站点可能仍放不了"
+                    : "加密源包（需要能解密它的播放器宿主）";
         } catch (Throwable t) {
             return "";
         }
@@ -399,10 +399,10 @@ public final class Jars {
                 if (guard) {
                     File payload = materializeGuard(f);
                     if (payload == null) {
-                        st.error = "加密 Guard 壳解密失败";
+                        st.error = "加密源包解密失败";
                         // 失败原因在 guard/decrypt-*.log；这里别把"缺 guard-libs"
                         // 说成"设备架构不支持"（旧文案的坑，见 detectEncrypted 注释）
-                        st.encryptedReason = "加密 Guard 壳：解密失败（看 guard/decrypt-*.log 或 jars[].error）";
+                        st.encryptedReason = "加密源包：解密失败，请重新导入或更新源包";
                         addStatus(st);
                         LogBuffer.warn("jar", "加密 Guard 壳解密失败，跳过 " + shortSpec(spec));
                         continue;
@@ -411,7 +411,7 @@ public final class Jars {
                      * 成功挂载后把 reason 改成事实描述：加密 ≠ 不可用。
                      * 前端据此区分"已解密但个别站点受限"与"根本没装上"。
                      */
-                    st.encryptedReason = "加密 Guard 壳：已解密挂载（依赖 Android UI/原生接口的站点可能不可用）";
+                    st.encryptedReason = "加密源包：已解密挂载，个别站点可能仍放不了";
                     f = payload;
                 } else {
                     /*

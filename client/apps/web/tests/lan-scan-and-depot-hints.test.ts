@@ -111,16 +111,18 @@ describe('多仓：仓自带源包时说清楚"切过去会换源包"', () => {
   const server = readRepo('server/host/src/shared/ApiServer.java')
   const settings = read('src/views/SettingsView.vue')
 
-  it('探测结果带 ownSpider / hintDetail', () => {
+  it('探测结果带 ownSpider / hintDetail，提示去专业化', () => {
     expect(server).toContain('o.put("ownSpider", ownSpider)')
     expect(server).toContain('o.put("hintDetail"')
-    expect(server).toContain('"本机源包下 0 站可用"')
-    expect(server).toContain('"本机源包下 " + usable + " 站"')
+    expect(server).toContain('"按现在的源包，这个仓 0 站能用 —— 切过去会换源包"')
+    expect(server).toContain('"按现在的源包只有 " + usable + " 站能用；切过去会换源包"')
+    expect(server).toContain('"整仓 " + script + " 站都要先装「Node 运行时」组件"')
+    expect(server, '不要再出现"跑不了"的旧口径').not.toContain('该壳只带 ARM 原生库')
   })
 
   it('设置页列表用 hintDetail 做 title，并纠正"我们 jar"的口径', () => {
     expect(settings).toContain('e.hintDetail ||')
-    expect(settings).toContain('本机当前源包')
+    expect(settings).toContain('按现在的源包能带起来多少站')
   })
 })
 
@@ -182,7 +184,7 @@ describe('PC 连外部后端（fpk）', () => {
     const code = jars.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
     expect(code, '旧文案会把"已解密挂载"误报成整体不可用').not.toContain('该壳只带 ARM 原生库')
     expect(jars).toContain('unidbg 适配器')
-    expect(jars).toContain('加密 Guard 壳：已解密挂载')
+    expect(jars).toContain('加密源包：已解密挂载')
     expect(api).toContain('jarEncrypted?: string')
   })
 })

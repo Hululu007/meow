@@ -54,8 +54,8 @@ describe('源导入优化 1~8', () => {
   it('3 顶层 jar 不同时禁用「并入」，只指向「切换」', () => {
     expect(view).toContain('const mergeBlocked = computed(')
     expect(view).toContain(':disabled="mergeBlocked"')
-    expect(view).toContain('并入（需换 jar）')
-    expect(view).toContain('这份配置的 jar 与本地不同：并入会保留本地 jar')
+    expect(view).toContain('并入（程序包不同，部分站会失效）')
+    expect(view).toContain('这个源自带的程序包和当前不同：并入会保留现在的程序包')
     expect(view).toContain('要用它请选「切换（替换）」。')
     // 提交路径也要挡（键盘/脚本可以绕过 disabled 的按钮）
     expect(view).toContain("if (importMode.value === 'merge' && mergeBlocked.value)")
@@ -93,8 +93,8 @@ describe('源导入优化 1~8', () => {
     expect(server).toContain('private static void pruneHealthKeys(')
   })
 
-  it('8 预览提示 py/js 需要 pyrt / drpy', () => {
-    expect(view).toContain('分别需要 pyrt / drpy 运行时')
+  it('8 预览提示 py/js 需要运行时组件', () => {
+    expect(view).toContain('需要先装对应的「Python / Node 运行时」组件')
   })
 
   /*
@@ -110,8 +110,8 @@ describe('源导入优化 1~8', () => {
   })
 
   it('10 预览用一行说明代替开关', () => {
-    expect(view).toContain('整份换：站点与全局表（解析 / 规则 / hosts 等 8 张）都跟随这份配置')
-    expect(view).toContain('配置里带了 jar 就用它的')
+    expect(view).toContain('整份换：站点和全局设置（解析、规则、hosts 等）都跟随这个源')
+    expect(view).toContain('它自带的程序包也一起换过来')
     expect(view).toContain('只追加站点：现有 jar 与全局表都不动')
   })
 

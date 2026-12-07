@@ -42,7 +42,7 @@ describe('源导入：切换为主、并入为辅', () => {
 
   it('并入 + 两边 jar 不同：禁用并入，只指向「切换」', () => {
     expect(view).toContain(':disabled="mergeBlocked"')
-    expect(view).toContain('并入（需换 jar）')
+    expect(view).toContain('并入（程序包不同，部分站会失效）')
     expect(view).toContain('并入（追加）')
     expect(view).toContain('切换（替换）')
     expect(view).toContain('要用它请选「切换（替换）」。')

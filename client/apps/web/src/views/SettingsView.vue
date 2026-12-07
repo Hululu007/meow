@@ -3236,6 +3236,12 @@ async function probeDepot() {
       depotMsg.value = r.msg || '探测失败'
       return
     }
+    if (r.single) {
+      // 单仓配置不是多仓索引：别把它显示成"1 个仓的列表"覆盖掉真索引，
+      // 也别写进缓存（后端对单仓本就不落盘）；导入走上面的「读取」
+      depotMsg.value = '这是单仓配置，不是多仓索引：直接点「读取」导入即可，多仓列表没有变化'
+      return
+    }
     depotEntries.value = r.entries || []
     depotIndex.value = r.index || url
     depotActive.value = r.active || ''
@@ -3638,7 +3644,7 @@ async function doImportConfig() {
   // 并入要保留本地 jar，但这份配置的站点依赖它自己的 jar → 导了也播不了
   if (importMode.value === 'merge' && mergeBlocked.value) {
     cfgMsgOk.value = false
-    cfgMsg.value = '这份配置的 jar 与本地不同，并入会有站点加载失败：请改选「切换（替换）」'
+    cfgMsg.value = '这个源自带的程序包和当前不同：并入会有站点加载失败，请改选「切换（替换）」'
     return
   }
   cfgBusy.value = true
@@ -3689,6 +3695,10 @@ async function doImportConfig() {
     // ★ 输入框保持索引地址：切仓只是从索引里挑一个，不是把源换成那个子仓
     //   （2026-12-04 用户报障：切完肥猫后"源连接变成肥猫、多仓识别消失"）。
     if (r.active) depotActive.value = r.active
+    // 切仓换了源包，列表里其它仓的可用数是按旧源包算的，提醒一句
+    if (depotEntries.value.length) {
+      cfgMsg.value += '；列表里各仓的可用数按切换前的源包算的，点「重新探测」刷新'
+    }
     pendingRepoName.value = ''
     // 导入的是别的单仓地址 → 后端把仓列表标成"已切走"，本地立刻收起来
     depotDetached.value = r.detached === true
@@ -8078,6 +8088,7 @@ onBeforeUnmount(() => {
             {{ depotIndex }}
           </span>
           <span v-if="depotAgo" class="shrink-0">探测于 {{ depotAgo }}</span>
+          <span class="shrink-0 text-ink-3">· 来自 {{ apiBase() || '本机插件后端' }}</span>
           <!--
             探测入口：原来只是顶部一行 11px 下划线链接，用户找不到（2026-12-04）。
             探测才是"看每个仓能用几站"的唯一入口，放在仓列表自己的头上最直观。
@@ -8134,15 +8145,15 @@ onBeforeUnmount(() => {
         <!-- 站点实现包（jar）/ 站点构成：并入是否安全、还缺什么运行时，先摊开说 -->
         <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
           <template v-if="cfgPreview.importedSpider">
-            站点实现包（jar）：
+            这个源自带的程序包：
             <span :class="cfgPreview.spiderSame ? 'text-ok' : 'text-warn'">
-              {{ cfgPreview.spiderSame ? '与本地相同' : '与本地不同 —— 切换时跟随这份配置' }}
+              {{ cfgPreview.spiderSame ? '和当前一样' : '和当前不同 —— 选「切换」会一起换过去' }}
             </span>
           </template>
-          <template v-else>站点实现包（jar）：这份配置没带（继续用本地的）</template>
+          <template v-else>这个源没带程序包（继续用现在的）</template>
           <template v-if="cfgPreview.pySites || cfgPreview.jsSites">
-            ；站点构成：<span class="text-ink-2">py {{ cfgPreview.pySites }} / js {{ cfgPreview.jsSites }}</span>
-            （分别需要 pyrt / drpy 运行时）
+            ；其中 <span class="text-ink-2">{{ cfgPreview.pySites + cfgPreview.jsSites }} 个站</span>
+            需要先装对应的「Python / Node 运行时」组件
           </template>
         </p>
 
@@ -8164,10 +8175,10 @@ onBeforeUnmount(() => {
                 class="px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-40"
                 :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
                 :disabled="mergeBlocked"
-                :title="mergeBlocked ? '这份配置的 jar 与本地不同：并入会保留本地 jar，新配置的站点会加载失败。要用它请选「切换」' : '保留现有站点，只把新站点加进来'"
+                :title="mergeBlocked ? '这个源自带的程序包和当前不同：并入会保留现在的程序包，新站里需要它自己程序包的会加载失败。要用它请选「切换」' : '保留现有站点，只把新站点加进来'"
                 @click="importMode = 'merge'"
               >
-                {{ mergeBlocked ? '并入（需换 jar）' : '并入（追加）' }}
+                {{ mergeBlocked ? '并入（程序包不同，部分站会失效）' : '并入（追加）' }}
               </button>
             </div>
             <span class="text-[11px] text-ink-3">
@@ -8183,7 +8194,7 @@ onBeforeUnmount(() => {
             v-if="mergeBlocked"
             class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
           >
-            这份配置的 jar 与本地不同：并入会保留本地 jar，新配置里的站点会加载失败。
+            这个源自带的程序包和当前不同：并入会保留现在的程序包，新站里需要它自己程序包的会加载失败。
             要用它请选「切换（替换）」。
           </p>
           <div
@@ -8216,8 +8227,8 @@ onBeforeUnmount(() => {
             不存在需要保护的"手改"。误操作由「撤回上一次配置」兜底。
           -->
           <p v-if="importMode === 'replace'" class="mt-2 text-[11px] leading-relaxed text-ink-3">
-            整份换：站点与全局表（解析 / 规则 / hosts 等 8 张）都跟随这份配置，
-            配置里带了 jar 就用它的；旧配置自动备份，可撤回一次。
+            整份换：站点和全局设置（解析、规则、hosts 等）都跟随这个源，
+            它自带的程序包也一起换过来；旧配置自动备份，可撤回一次。
           </p>
           <p v-else class="mt-2 text-[11px] leading-relaxed text-ink-3">
             只追加站点：现有 jar 与全局表都不动。
@@ -8262,7 +8273,7 @@ onBeforeUnmount(() => {
               class="ml-2 text-warn"
               :title="cfgDiff.healthLost.join('、')"
             >
-              停用/健康状态失效 {{ cfgDiff.healthLost.length }} 个
+              有使用记录的 {{ cfgDiff.healthLost.length }} 个站会重置
             </span>
           </p>
           <p
@@ -8352,7 +8363,7 @@ onBeforeUnmount(() => {
                 : `总 ${e.sites} 站，其中带类的 ${e.csp} 个、本机当前 jar 里有 ${e.inJar} 个、直连 ${e.direct} 个`)
             "
           >
-            {{ e.hint }}
+            {{ sameRepoUrl(depotActive, e.url) ? '当前使用中（数字为上次探测口径）' : e.hint }}
           </span>
           <span
             v-else-if="e.ok === false"
@@ -8372,10 +8383,10 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p class="text-[11px] leading-relaxed text-ink-3">
-          探测只算"结构上能用"（<span class="text-ink-2">本机当前源包</span>里有没有这个类），
-          不代表今天一定搜得到。仓自带源包时数字会偏低——切仓会整包替换并换成
-          <span class="text-ink-2">它自己的</span>源包；加密 Guard 壳由 JVM 适配器解密，
-          少数依赖 Android 组件的站点仍可能不可用。旧配置自动备份。
+          探测数的是「按现在的源包能带起来多少站」，不代表今天一定能搜到片。
+          仓自带源包时数字会偏低——切仓会整包替换并换成
+          <span class="text-ink-2">它自己的</span>源包，换完以实际为准。
+          加密源包应用会自动解密。旧配置自动备份。
         </p>
       </div>
       <!-- 导入后的出站体检结论（后台异步跑完才出现）：飞牛防火墙拦出站时

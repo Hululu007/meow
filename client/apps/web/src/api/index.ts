@@ -2283,6 +2283,8 @@ export interface DepotEntry {
 
 export interface ConfigDepotResult {
   ok?: boolean
+  /** true = 这个地址是单仓配置，不是多仓索引（后端原样返回一条探测结果） */
+  single?: boolean
   entries?: DepotEntry[]
   msg?: string
   /** 索引地址（探测/导入时记录，GET 缓存返回） */
