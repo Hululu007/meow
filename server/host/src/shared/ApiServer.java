@@ -6320,7 +6320,9 @@ public class ApiServer {
         if (h > 0) a = a.substring(0, h);
         return a.endsWith(".js") || a.endsWith(".mjs")
                 || a.startsWith("js:") || a.startsWith("node:")
-                || a.endsWith(".py") || a.startsWith("py:");
+                || a.endsWith(".py") || a.startsWith("py:")
+                // Hentai-Park 源（drpy 内置 Park 引擎）：`park:<key>` 指源镜像上的 <key>.js
+                || a.startsWith("park:");
     }
 
     /**
@@ -6789,6 +6791,24 @@ public class ApiServer {
      * 将来若要把端内 pyrt 拆成独立 py 地址，只需在 PythonRuntime.swift 里
      * 往 policy 写 `pyRuntimeAddr`，本端不用再改。
      */
+    /**
+     * 独立 Park 引擎地址（可选）。
+     *
+     * <p>默认不需要配：drpy 已内置 Park 引擎（park-engine.js），`park:` 源
+     * 直接走 jsRuntime。这里只是给"想拆独立引擎"的部署一个出口
+     * （policy.json 的 parkRuntimeAddr / 环境变量 MEOW_PARK_RUNTIME）。
+     */
+    private static String parkRuntimeAddr() {
+        String a = "";
+        try {
+            a = loadPolicy().optString("parkRuntimeAddr", "").trim();
+        } catch (Throwable ignored) {
+            /* policy 读失败按"没配"处理 */
+        }
+        if (a.isEmpty()) a = System.getenv().getOrDefault("MEOW_PARK_RUNTIME", "").trim();
+        return a.replaceAll("/$", "");
+    }
+
     private static String pyRuntimeAddr() {
         String a = "";
         try {
@@ -6820,9 +6840,16 @@ public class ApiServer {
         String jsBase = loadPolicy().optString("jsRuntime", "");
         // 容器部署不方便改 policy.json，允许用环境变量兜底（compose 里指向 drpy 服务）
         if (jsBase.isEmpty()) jsBase = System.getenv().getOrDefault("MEOW_JS_RUNTIME", "");
+        /*
+         * Park 引擎随 drpy 走：drpy 内置了 Park 引擎（park-engine.js），
+         * `park:` 默认就发往 jsRuntime，部署里不用多一个容器。
+         * parkRuntimeAddr 仍保留：给"想拆独立引擎"的部署一个出口。
+         */
+        boolean isPark = api != null && api.trim().toLowerCase().startsWith("park:");
+        String parkBase = isPark && !parkRuntimeAddr().isEmpty() ? parkRuntimeAddr() : jsBase;
         String pyBase = isPyApi(api) ? pyRuntimeAddr() : "";
         boolean usePy = !pyBase.isEmpty();
-        String base = usePy ? pyBase : jsBase;
+        String base = isPark ? parkBase : (usePy ? pyBase : jsBase);
         if (base.isEmpty()) {
             return "{\"code\":-1,\"msg\":\"jsRuntime 未配置：该源是 drpy 脚本，需要先启动 JS 运行时插件\"}";
         }
@@ -6830,7 +6857,7 @@ public class ApiServer {
         if (!usePy && isPyApi(api) && !runtimeSupportsPy()) {
             return "{\"code\":-1,\"msg\":\"jsRuntime 只支持 .js：.py 源需要 pyrt 或内嵌 CPython（当前运行时 /health 报告 py=false）\"}";
         }
-        String kind = usePy ? "py runtime" : "js runtime";
+        String kind = isPark ? "park runtime" : (usePy ? "py runtime" : "js runtime");
         try {
             return postToScriptRuntime(base, site, api, action, body);
         } catch (java.net.SocketTimeoutException te) {
@@ -19828,7 +19855,10 @@ public class ApiServer {
                  *   执行不了时由 callScriptRuntime 按 /health 的 caps 回一条准确原因
                  *   （见 runtimeSupportsPy）。
                  */
-                if (!api.startsWith("http") && !api.startsWith("js:")) {
+                // ★ park: 是"运行时里的源 key"，不是相对路径 —— 补全会把它拼到
+                //   config 地址上（实测 18no 导入后变成
+                //   http://host/packs/18no/park:xhamster，CMS 分支 404）。
+                if (!api.startsWith("http") && !api.startsWith("js:") && !api.startsWith("park:")) {
                     String rel = api.startsWith("./") ? api.substring(2) : api;
                     api = resolveUrl(configBase, rel);
                 }
