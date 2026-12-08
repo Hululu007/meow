@@ -78,6 +78,18 @@ enum SystemVolume {
         return Int((s.value * 100).rounded())
     }
 
+    /// 观察 slider 的音量变化（侧键也会驱动它，比 outputVolume KVO 可靠）。
+    ///
+    /// <p>必须已经挂载（`attach()` 成功）才能拿到内部 slider；拿不到返回 nil，
+    /// 调用方应稍后重试。回调在 slider 所在线程，调用方自己切主线程。
+    static func observeSlider(_ handler: @escaping (Int) -> Void) -> NSKeyValueObservation? {
+        guard let s = slider else { return nil }
+        return s.observe(\.value, options: [.new]) { _, change in
+            guard let v = change.newValue else { return }
+            handler(Int((v * 100).rounded()))
+        }
+    }
+
     /// 离开播放页：把 MPVolumeView 摘掉，恢复系统音量 HUD 与系统悬浮层。
     ///
     /// <p>MPVolumeView 只要在窗口层级里，iOS 就会把系统音量 HUD 全局压掉

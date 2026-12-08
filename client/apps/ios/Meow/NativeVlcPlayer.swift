@@ -87,6 +87,8 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
     private var userPaused = false
     /// 系统音量 → 控制层（物理音量键不经过 WKWebView，只能原生观察后推）
     private var volumeObservation: NSKeyValueObservation?
+    /// MPVolumeView 内部 slider 的 KVO：侧键会驱动它，比 outputVolume 可靠
+    private var sliderObservation: NSKeyValueObservation?
     private var volumePollTimer: Timer?
     private var lastPushedVolume = -1
     /// 起播看门狗：VLC 打不开流时 state 会长期停在 opening，界面就是黑屏 00:00
@@ -654,6 +656,10 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
     private func startVolumeSync() {
         guard volumePollTimer == nil else { return }
         SystemVolume.attach()
+        // slider 跟随侧键：整场挂载期间它是最可靠的音量变化源
+        sliderObservation = SystemVolume.observeSlider { [weak self] pct in
+            DispatchQueue.main.async { self?.pushVolumeToControl(pct) }
+        }
         // 原生播放器在出声：激活会话，outputVolume 才有效（退出时释放）
         do {
             try AVAudioSession.sharedInstance().setActive(true)
@@ -689,6 +695,8 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         let wasRunning = volumeObservation != nil || volumePollTimer != nil
         volumeObservation?.invalidate()
         volumeObservation = nil
+        sliderObservation?.invalidate()
+        sliderObservation = nil
         volumePollTimer?.invalidate()
         volumePollTimer = nil
         guard wasRunning else { return }

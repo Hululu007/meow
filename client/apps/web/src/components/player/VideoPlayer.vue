@@ -787,6 +787,11 @@ let lastLocalVolumeAt = 0
  */
 let pendingSystemVolume: { pct: number; muted: boolean } | null = null
 let pendingSystemVolumeTimer: number | undefined
+/**
+ * 诊断计数：壳推来的系统音量（播放信息面板展示）。
+ * 排查"侧键改了音量、底栏不动"时用来区分「壳没推」和「网页没落地」。
+ */
+const sysVolStat = { calls: 0, applied: 0, lastPct: -1, lastAt: 0 }
 const dmOn = ref(getPrefs().danmaku)
 const dmCount = ref(0)
 /** 原始解析条数（含超出片长的部分）——「可用/共 N」里的 N */
@@ -2122,6 +2127,21 @@ function collectDebug() {
       loadingSrc: loadingSrc.value,
       error: errorMsg.value || null,
       fullscreen: fullscreen.value,
+    },
+    /*
+     * 系统音量链路诊断：桥在不在、快照多少、壳推了几次、落地几次。
+     * 侧键改音量而底栏不动时，先看这四项定位是壳没推还是网页没落地。
+     */
+    sysVol: {
+      bridge: hasSystemVolume(),
+      snapshot: systemVolume(),
+      native: !!iosNative,
+      calls: sysVolStat.calls,
+      applied: sysVolStat.applied,
+      lastPct: sysVolStat.lastPct,
+      lastAgo: sysVolStat.lastAt
+        ? Math.round((Date.now() - sysVolStat.lastAt) / 1000)
+        : -1,
     },
     // 采集时刻，便于判断是否是陈数据
     at: Date.now(),
@@ -4261,21 +4281,16 @@ function scheduleSwipeHintHide(ms = 900) {
 
 /** 把当前手势值写进系统（拿不到系统接口时退回元素音量 / 只提示） */
 /**
- * 音量手势期间临时接管音量 UI。
+ * 播放页整场接管音量 UI。
  *
- * ★ 2026-11-26 真机第二轮：常驻挂 MPVolumeView 会连播放页的系统音量条也压掉，
- *   而 KVO 回传在真机上没触发（按侧键依然什么都没有）。改成只在竖滑/底栏滑条
- *   操作时挂 1.2s，随手势结束摘掉 —— 侧键/控制中心走系统原生 HUD，不再被抑制。
+ * ★ 2026-12-08 真机第三轮：只在手势期间挂 1.2s 的话，侧键按下去 MPVolumeView
+ *   不在视图里，slider 不更新、outputVolume 又读不到 —— 底栏永远不动。
+ *   改成进播放页就常驻挂载（slider KVO 是 iOS 上最可靠的侧键音量源），
+ *   系统音量 HUD 会被压掉，播放器自己的音量条/图标就是反馈；离开页面再摘。
  */
-let volHudTimer: number | undefined
 function pulseVolumeHud() {
   if (!isIosShell()) return
   setIosVolumeHud(true)
-  if (volHudTimer) clearTimeout(volHudTimer)
-  volHudTimer = window.setTimeout(() => {
-    volHudTimer = undefined
-    setIosVolumeHud(false)
-  }, 1200)
 }
 
 function applySwipe(kind: 'volume' | 'brightness', pct: number) {
@@ -5465,6 +5480,10 @@ function rememberSystemVolume(): number | null {
  * 只更新图标/滑块，不回写系统 —— 硬件键和手势各管各的，避免互相打架。
  */
 function onSystemVolumeChanged(pct: number, mutedFlag: boolean): void {
+  // 诊断计数放在最前面：壳推了但被早退/延后，也要能在面板里看到
+  sysVolStat.calls++
+  sysVolStat.lastPct = Math.round(Number(pct) || 0)
+  sysVolStat.lastAt = Date.now()
   if (!hasSystemVolume()) return
   const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)))
   /*
@@ -5496,6 +5515,7 @@ function onSystemVolumeChanged(pct: number, mutedFlag: boolean): void {
 
 /** 把系统音量落到 UI（不写回系统）。 */
 function applySystemVolume(p: number, mutedFlag: boolean): void {
+  sysVolStat.applied++
   if (p > 0) lastAudiblePct.value = p
   volume.value = p / 100
   muted.value = mutedFlag || p === 0
@@ -8234,6 +8254,11 @@ onMounted(() => {
   ;(window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }).__meowVolumeChanged =
     onSystemVolumeChanged
   /*
+   * iOS：进播放页就常驻挂 MPVolumeView（见 pulseVolumeHud 注释）。
+   * 侧键要驱动底栏，slider 必须在视图里；离开页面时 onBeforeUnmount 会摘掉。
+   */
+  if (isIosShell()) setIosVolumeHud(true)
+  /*
    * 锁屏/控制中心（2026-11-28）：网页路径把标题与播放动作交给 Media Session；
    * 端内原生播放由壳的 MPNowPlayingInfoCenter 负责（这两个函数内部已跳过）。
    */
@@ -8976,7 +9001,6 @@ onBeforeUnmount(() => {
   // 恢复原生边缘返回手势（播放页里是关掉的）
   setIosNavGesture(true)
   // 摘掉 MPVolumeView：把系统音量 HUD 还给其它页面
-  if (volHudTimer) clearTimeout(volHudTimer)
   setIosVolumeHud(false)
   {
     const w = window as unknown as { __meowIosActive?: () => void }
@@ -10202,6 +10226,24 @@ defineExpose({
             </span>
             <span v-if="debugSnapshot.video.mediaError" class="text-hot">{{ debugSnapshot.video.mediaError }}</span>
             <span>{{ debugSnapshot.video.playbackRate }}x</span>
+          </div>
+        </div>
+
+        <!-- 系统音量链路：侧键不动底栏时先看这里 -->
+        <div>
+          <div class="text-ink-3">系统音量</div>
+          <div class="flex flex-wrap gap-x-3">
+            <span :class="debugSnapshot.sysVol.bridge ? '' : 'text-warn'">
+              桥 {{ debugSnapshot.sysVol.bridge ? '有' : '无' }}
+            </span>
+            <span>快照 {{ debugSnapshot.sysVol.snapshot ?? '—' }}</span>
+            <span :class="debugSnapshot.sysVol.calls ? '' : 'text-warn'">
+              回推 {{ debugSnapshot.sysVol.calls }} 次 / 落地 {{ debugSnapshot.sysVol.applied }}
+            </span>
+            <span v-if="debugSnapshot.sysVol.calls">
+              最后 {{ debugSnapshot.sysVol.lastPct }}（{{ debugSnapshot.sysVol.lastAgo }}s 前）
+            </span>
+            <span v-if="debugSnapshot.sysVol.native">原生层</span>
           </div>
         </div>
 
