@@ -88,9 +88,11 @@ describe('原生播放器：入口 / 收尾 / 方向', () => {
      * 恒 0、物理音量键同步不到底栏（真机实报）。激活必须成对释放。
      */
     expect(PLAYER).not.toMatch(/func (play|prepareMedia)[\s\S]{0,600}setActive\(true\)/)
-    expect(PLAYER).toContain('volumeSessionActive = true')
-    expect(PLAYER).toContain('volumeSessionActive = false')
+    expect(PLAYER).toContain('try AVAudioSession.sharedInstance().setActive(true)')
     expect(PLAYER).toContain('notifyOthersOnDeactivation')
+    // 会话被系统/VLC 解激活时 outputVolume 恒 0：必须用挂着的 slider 交叉验证
+    expect(PLAYER).toContain('SystemVolume.sliderPct')
+    expect(read(IOS, 'Meow', 'SystemVolume.swift')).toContain('static var sliderPct')
   })
 
   it('源站防盗链：UA/Referer 透传给 VLC', () => {
@@ -376,8 +378,11 @@ describe('控制层：切集 / 静音 / 弹幕（第三轮）', () => {
 
   it('主 WebView 也挂 1s 轮询（KVO 偶发不回调时侧键仍能推上去）', () => {
     expect(WEBVIEW).toContain('volumePollTimer')
-    expect(WEBVIEW).toContain('AudioSession.wantsPlayback')
-    expect(BOOTSTRAP).toContain("op:'playing'")
+    expect(WEBVIEW).toContain('private func pollVolume()')
+    // 0 不推（会话不活跃时 outputVolume 恒 0，会误刷成静音）
+    expect(WEBVIEW).toContain('guard pct > 0 else { return }')
+    // 推送同时刷新 meowIos.volume 快照（网页 systemVolume() 读它）
+    expect(WEBVIEW).toContain('window.meowIos.volume=\\(pct)')
   })
 
   it('弹幕：换集要换弹幕源（否则第 2 集还在飞第 1 集的弹幕）', () => {

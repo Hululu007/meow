@@ -59,11 +59,23 @@ enum SystemVolume {
         let v = AVAudioSession.sharedInstance().outputVolume
         if v > 0 { return Int((v * 100).rounded()) }
         // 会话未激活时读数是 0：只有已经挂载才读 slider（绝不在这里 attach）
-        if volumeView.superview != nil,
-           let s = volumeView.subviews.compactMap({ $0 as? UISlider }).first {
-            return Int((s.value * 100).rounded())
-        }
+        if let s = sliderPct { return s }
         return 0
+    }
+
+    /// MPVolumeView 的 slider 读数（0–100）；未挂载/拿不到返回 nil。
+    ///
+    /// <p>挂载期间 slider 跟随系统音量（硬件键也会更新），可用来交叉验证
+    /// `outputVolume`：会话被系统/VLC 解激活时 outputVolume 恒 0，但 slider
+    /// 仍是真实音量（2026-12-08 真机实报"侧键能听到声音、底栏不动"）。
+    /// 只读已挂载的视图，**不**在这里 attach。
+    static var sliderPct: Int? {
+        guard volumeView.superview != nil else { return nil }
+        volumeView.layoutIfNeeded()
+        guard let s = volumeView.subviews.compactMap({ $0 as? UISlider }).first else {
+            return nil
+        }
+        return Int((s.value * 100).rounded())
     }
 
     /// 离开播放页：把 MPVolumeView 摘掉，恢复系统音量 HUD 与系统悬浮层。

@@ -80,8 +80,8 @@ struct WebView: UIViewRepresentable {
         private weak var observedWebView: WKWebView?
         /*
          * KVO 在真机上偶发不回调（2026-11 实报"侧键按了底栏不动"），
-         * 加 1s 轮询兜底。只在页面报告"正在播"时读：会话不活跃时
-         * outputVolume 恒为 0，会把播放器的音量 UI 误刷成静音。
+         * 加 1s 轮询兜底。不按"是否在播"做门槛：真机上会话是否激活不可靠，
+         * 门槛一旦判错就完全收不到侧键；0 值另行过滤（见 pollVolume）。
          */
         private var volumePollTimer: Timer?
         private var lastPushedVolume = -1
@@ -109,8 +109,15 @@ struct WebView: UIViewRepresentable {
 
         /// 轮询兜底：KVO 没触发时也能把侧键改的音量推上去（1s 内到位）。
         private func pollVolume() {
-            guard observedWebView != nil, AudioSession.wantsPlayback else { return }
-            pushVolume(Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded()))
+            guard observedWebView != nil else { return }
+            let pct = Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded())
+            /*
+             * 0 不推：会话不活跃时 outputVolume 恒为 0，推上去会把播放器的音量
+             * UI 误刷成静音（真实静音由 App 自己的滑块/静音按钮维护）。
+             * >0 的值只可能是真实系统音量。
+             */
+            guard pct > 0 else { return }
+            pushVolume(pct)
         }
 
         /// 去重后推给页面：同一音量不重复 eval（轮询 1Hz，不去重会每秒打一次 JS）。
@@ -118,8 +125,13 @@ struct WebView: UIViewRepresentable {
             guard pct != lastPushedVolume else { return }
             lastPushedVolume = pct
             DispatchQueue.main.async { [weak self] in
+                /*
+                 * 同时刷新 `meowIos.volume` 快照：网页的 `systemVolume()`
+                 * （静音基线/手势起点）读的就是它，只推回调不刷新会拿到旧值。
+                 */
                 self?.observedWebView?.evaluateJavaScript(
-                    "window.__meowVolumeChanged&&window.__meowVolumeChanged(\(pct),\(pct == 0 ? "true" : "false"))",
+                    "if(window.meowIos)window.meowIos.volume=\(pct);"
+                    + "window.__meowVolumeChanged&&window.__meowVolumeChanged(\(pct),\(pct == 0 ? "true" : "false"))",
                     completionHandler: nil)
             }
         }

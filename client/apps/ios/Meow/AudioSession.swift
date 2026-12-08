@@ -40,10 +40,6 @@ enum AudioSession {
         wantPlayback = on
     }
 
-    /// 页面是否报告"正在播"。系统音量轮询只在此时读 outputVolume：
-    /// 会话不活跃时它恒为 0，会把播放器的音量 UI 误刷成静音。
-    static var wantsPlayback: Bool { wantPlayback }
-
     /// 进后台：只有"页面说在播"才激活。没在播就不激活，
     /// 否则会把用户正在听的其他 App 音乐压掉（.playback 是非混音 category）。
     static func appDidEnterBackground() {

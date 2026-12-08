@@ -89,8 +89,6 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
     private var volumeObservation: NSKeyValueObservation?
     private var volumePollTimer: Timer?
     private var lastPushedVolume = -1
-    /// 本控制器是否亲自激活过会话（决定 outputVolume 能不能当唯一真值）
-    private var volumeSessionActive = false
     /// 起播看门狗：VLC 打不开流时 state 会长期停在 opening，界面就是黑屏 00:00
     private var startedAt = Date()
     private var readyOnce = false
@@ -659,7 +657,6 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         // 原生播放器在出声：激活会话，outputVolume 才有效（退出时释放）
         do {
             try AVAudioSession.sharedInstance().setActive(true)
-            volumeSessionActive = true
         } catch {
             LaunchLog.write("[vlc] volume session activate failed: \(error.localizedDescription)")
         }
@@ -669,7 +666,14 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
             guard let self, let v = change.newValue else { return }
             // KVO 回调线程不保证是主线程：去重/计时都放主线程，避免和轮询打架
             DispatchQueue.main.async {
-                self.pushVolumeToControl(Int((v * 100).rounded()))
+                /*
+                 * 0 可能是会话被系统/VLC 解激活读不到，不一定是真静音：
+                 * 用整场挂着的 MPVolumeView slider 交叉验证。
+                 */
+                let pct = v > 0
+                    ? Int((v * 100).rounded())
+                    : (SystemVolume.sliderPct ?? 0)
+                self.pushVolumeToControl(pct)
             }
         }
         volumePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
@@ -688,7 +692,6 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         volumePollTimer?.invalidate()
         volumePollTimer = nil
         guard wasRunning else { return }
-        volumeSessionActive = false
         // 会话只在原生播放器期间激活，退出释放（不压着别的 App）
         do {
             try AVAudioSession.sharedInstance().setActive(
@@ -698,14 +701,14 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         }
     }
 
-    /// 系统音量（0–100）。会话激活期间 `outputVolume` 就是真值（含 0 = 真静音），
-    /// 不能拿 slider 兜底——硬件键把音量调到 0 时 slider 可能还停在旧值，
-    /// 兜底会把"静音"读成 50%。会话没激活时才退回 `SystemVolume.current()`。
+    /// 系统音量（0–100）。`outputVolume` 优先；为 0 时用已挂载的 MPVolumeView
+    /// slider 交叉验证 —— 会话被解激活时 outputVolume 恒 0，但 slider 仍是真值
+    /// （2026-12-08 真机实报：侧键能听到声音、底栏一直停在 0）。
     private func systemVolumePct() -> Int {
-        if volumeSessionActive {
-            return Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded())
-        }
-        return SystemVolume.current()
+        let out = AVAudioSession.sharedInstance().outputVolume
+        if out > 0 { return Int((out * 100).rounded()) }
+        if let s = SystemVolume.sliderPct { return s }
+        return 0
     }
 
     private func pushVolumeToControl(_ pct: Int? = nil, force: Bool = false) {
