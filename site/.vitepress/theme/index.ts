@@ -39,8 +39,8 @@ export default {
         ],
       // 导航栏右侧：GitHub 星标胶囊 + 版本徽标（点版本直达对应 Release）
       'nav-bar-content-after': () => [h(NavGithub), h(NavVersion)],
-      // 竖屏顶栏放不下胶囊：星标数放进「...」菜单首行
-      'nav-screen-content-before': () => h(NavGithub, { menu: true }),
+      // 竖屏顶栏放不下胶囊：星标数放在抽屉底部（替代默认的 GitHub 社交图标）
+      'nav-screen-content-after': () => h(NavGithub, { menu: true }),
       'not-found': () => h(NotFoundPage),
     }),
   enhanceApp({ app }) {

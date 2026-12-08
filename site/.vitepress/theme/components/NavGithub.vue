@@ -140,12 +140,12 @@ onMounted(async () => {
   }
 }
 
-/* 移动菜单里的一整行：<768 顶栏放不下胶囊，星标数收进「...」菜单 */
+/* 移动菜单底部的一整行：替代默认 GitHub 社交图标，星标数不再单独占首行 */
 .mw-nav-github.is-menu {
   display: flex;
   width: 100%;
   height: 44px;
-  margin: 4px 0 14px;
+  margin: 16px 0 0;
   padding: 0 14px;
   border-radius: 10px;
   background-color: var(--mw-panel);
