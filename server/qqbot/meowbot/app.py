@@ -14,7 +14,7 @@ from botpy.gateway import BotWebSocket
 from botpy.message import GroupMessage
 
 from . import log as event_log
-from . import view, watchdog
+from . import media, view, watchdog
 from .config import Config
 from .engine import Engine
 from .facts import Facts
@@ -156,6 +156,12 @@ class MeowClient(botpy.Client):
                 event_log.event(event="user_rate_limited", group=group_id, user=member_id)
                 return
 
+            attachments = getattr(message, "attachments", []) or []
+            images = await asyncio.to_thread(media.fetch_image_data_urls, attachments)
+            if images:
+                log.info("收到图片附件 group=%s count=%s", group_id, len(images))
+            if not question and images:
+                question = "请看一下这张图，告诉我报错或需要处理的问题。"
             if not question:
                 await self._send(message, HELP_TEXT)
                 event_log.event(event="help", group=group_id, user=member_id)
@@ -163,7 +169,7 @@ class MeowClient(botpy.Client):
 
             loop = asyncio.get_running_loop()
             answer = await loop.run_in_executor(
-                None, self.engine.answer, group_id, member_id, question
+                None, self.engine.answer, group_id, member_id, question, images
             )
             await self._send(message, answer.text)
 
@@ -173,6 +179,7 @@ class MeowClient(botpy.Client):
                 user=member_id,
                 q_len=len(question),
                 q=preview,
+                images=len(images),
                 status=answer.meta.get("status"),
                 reason=answer.meta.get("reason"),
                 hits=answer.meta.get("hits"),

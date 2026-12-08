@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+from meowbot.config import Config  # noqa: E402
+from meowbot.engine import Engine  # noqa: E402
+from meowbot.facts import Facts  # noqa: E402
+from meowbot.retrieve import DocStore  # noqa: E402
+from meowbot.tools import Toolbox  # noqa: E402
+
+DOC = """# 片库
+
+## 添加片库
+打开片库，选择目录，扫描媒体文件。
+
+## 转码很卡
+优先直连播放；卡顿时切换直连或降低码率。
+"""
+
+
+class ToolboxTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        docs = root / "docs"
+        code = root / "code"
+        docs.mkdir()
+        code.mkdir()
+        (docs / "guide").mkdir()
+        (docs / "guide" / "library.md").write_text(DOC, encoding="utf-8")
+        (code / "app.py").write_text("def hello():\n    return 'world'\n", encoding="utf-8")
+        self.store = DocStore(docs)
+        self.config = SimpleNamespace(
+            docs_root=docs,
+            code_roots=(code,),
+            admin_openids={"admin"},
+            top_k=4,
+        )
+        self.tools = Toolbox(self.config, self.store)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_search_docs(self):
+        result = self.tools.run("search_docs", '{"query":"转码"}', "u")
+        self.assertIn("guide/library.md", result.content)
+        self.assertTrue(result.sources)
+
+    def test_read_doc_and_traversal(self):
+        result = self.tools.run("read_doc", '{"path":"guide/library.md"}', "u")
+        self.assertIn("扫描媒体文件", result.content)
+        bad = self.tools.run("read_doc", '{"path":"../secret.md"}', "u")
+        self.assertIn("无效", bad.content)
+
+    def test_code_search_admin_only(self):
+        denied = self.tools.run("search_code", '{"query":"hello"}', "u")
+        self.assertIn("仅维护者", denied.content)
+        result = self.tools.run("search_code", '{"query":"hello"}', "admin")
+        self.assertIn("app.py", result.content)
+
+    def test_read_code(self):
+        result = self.tools.run("read_code", '{"path":"app.py","start":1,"lines":5}', "admin")
+        self.assertIn("def hello", result.content)
+
+
+class AgentTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / "guide").mkdir()
+        (root / "guide" / "library.md").write_text(DOC, encoding="utf-8")
+        self.config = Config.from_env(require_credentials=False)
+        self.store = DocStore(root)
+        self.engine = Engine(self.config, self.store, Facts("1", "https://example.com/", "1.0"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_agent_tool_loop(self):
+        first = {
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "search_docs", "arguments": '{"query":"转码"}'},
+                }
+            ],
+        }
+        second = {"content": "打开片库，选择目录扫描。", "tool_calls": []}
+        with patch("meowbot.engine.llm.chat", side_effect=[first, second]) as chat:
+            answer = self.engine.answer("g", "u", "转码很卡怎么办")
+        self.assertEqual(answer.meta["status"], "agent")
+        self.assertIn("search_docs", answer.meta["tools"])
+        self.assertIn("打开片库", answer.text)
+        self.assertIn("参考：", answer.text)
+        self.assertGreaterEqual(chat.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

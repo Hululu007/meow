@@ -24,3 +24,4 @@ services:
       retries: 3
     # 想用宿主机文档热更新时取消下面这行（默认文档已打进镜像）：
     # - ../../site/docs:/app/site/docs:ro
+    # - /path/to/project:/code/project:ro   # 配 QQBOT_CODE_ROOTS=/code/project

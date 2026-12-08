@@ -70,6 +70,16 @@ class Config:
     llm_api_key: str
     llm_timeout: int
     llm_max_tokens: int
+    llm_fallback_model: str
+    agent_enabled: bool
+    agent_max_steps: int
+    admin_openids: frozenset[str]
+    code_roots: tuple[Path, ...]
+    embed_enabled: bool
+    embed_base_url: str
+    embed_model: str
+    embed_api_key: str
+    embed_timeout: int
     site_base: str
     group_allowlist: frozenset[str]
     group_no: str
@@ -79,6 +89,7 @@ class Config:
     daily_group_limit: int
     daily_user_limit: int
     max_turns: int
+    session_ttl: int
     max_chars: int
     segment_len: int
     max_segments: int
@@ -145,6 +156,16 @@ class Config:
             for item in _env("QQBOT_NOTIFY_GROUPS").replace("，", ",").split(",")
             if item.strip()
         }
+        admin_openids = frozenset(
+            item.strip()
+            for item in _env("QQBOT_ADMIN_OPENIDS").replace("，", ",").split(",")
+            if item.strip()
+        )
+        code_roots = tuple(
+            (REPO_ROOT / item).resolve() if not Path(item).is_absolute() else Path(item)
+            for item in _env("QQBOT_CODE_ROOTS").replace("，", ",").split(",")
+            if item.strip()
+        )
 
         log_raw = _env("QQBOT_LOG")
         log_path = Path(log_raw) if log_raw else DEFAULT_LOG_PATH
@@ -165,6 +186,16 @@ class Config:
             llm_api_key=_env("MEOW_LLM_KEY"),
             llm_timeout=_env_int("MEOW_LLM_TIMEOUT", 60),
             llm_max_tokens=_env_int("MEOW_LLM_MAX_TOKENS", 8000),
+            llm_fallback_model=_env("MEOW_LLM_FALLBACK_MODEL", "deepseek-v4.1-flash"),
+            agent_enabled=_env_bool("QQBOT_AGENT_ENABLED", True),
+            agent_max_steps=_env_int("QQBOT_AGENT_MAX_STEPS", 3),
+            admin_openids=admin_openids,
+            code_roots=code_roots,
+            embed_enabled=_env_bool("QQBOT_EMBED_ENABLED", False),
+            embed_base_url=_env("QQBOT_EMBED_BASE_URL"),
+            embed_model=_env("QQBOT_EMBED_MODEL", "bge-small-zh-v1.5"),
+            embed_api_key=_env("QQBOT_EMBED_KEY"),
+            embed_timeout=_env_int("QQBOT_EMBED_TIMEOUT", 30),
             site_base=_env("QQBOT_SITE_BASE", "https://upchr.github.io/meow/"),
             group_allowlist=frozenset(groups),
             group_no=_env("QQBOT_GROUP_NO", "93217947"),
@@ -173,7 +204,8 @@ class Config:
             min_score=_env_float("QQBOT_MIN_SCORE", 8.0),
             daily_group_limit=_env_int("QQBOT_DAILY_GROUP", 300),
             daily_user_limit=_env_int("QQBOT_DAILY_USER", 30),
-            max_turns=_env_int("QQBOT_MAX_TURNS", 4),
+            max_turns=_env_int("QQBOT_MAX_TURNS", 50),
+            session_ttl=_env_int("QQBOT_SESSION_TTL", 14400),
             max_chars=_env_int("QQBOT_MAX_CHARS", 1200),
             segment_len=_env_int("QQBOT_SEGMENT_LEN", 500),
             max_segments=_env_int("QQBOT_MAX_SEGMENTS", 3),

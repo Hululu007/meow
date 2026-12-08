@@ -16,6 +16,7 @@ from .quota import Quota
 from .retrieve import DocStore
 from .session import Sessions
 from .text import format_reply, plainify
+from .tools import Toolbox
 
 log = logging.getLogger(__name__)
 
@@ -36,9 +37,22 @@ class Engine:
         self.config = config
         self.store = store
         self.facts = facts
-        self.sessions = Sessions(max_turns=config.max_turns)
+        self.sessions = Sessions(max_turns=config.max_turns, ttl=config.session_ttl)
         self._llm_slots = threading.BoundedSemaphore(4)
         self.quota = Quota(config.daily_group_limit, config.daily_user_limit)
+        self.toolbox = Toolbox(config, store)
+
+    def _citations_pairs(self, sources) -> str:
+        seen = set()
+        lines = []
+        for source, title in sources:
+            if source in seen:
+                continue
+            seen.add(source)
+            lines.append(f"{len(lines) + 1}. {title or source}\n{self.config.doc_url(source)}")
+            if len(lines) >= 3:
+                break
+        return "\n\n参考：\n" + "\n".join(lines) if lines else ""
 
     def _citations(self, contexts) -> str:
         seen = set()
@@ -72,10 +86,85 @@ class Engine:
             "还不行就在群里 @ 维护者，把平台、版本和报错一起发出来。"
         )
 
-    def answer(self, group_openid: str, member_openid: str, question: str) -> Answer:
+    def _answer_agent(self, group_openid, member_openid, question, images, history, key, meta):
+        include_code = self.toolbox.is_admin(member_openid) and bool(self.config.code_roots)
+        tools = self.toolbox.schemas(include_code)
+        system = (
+            llm.SYSTEM_RULES
+            + "\n你有工具可用：回答前必须先调用 search_docs"
+            + (" 或 search_code" if include_code else "")
+            + " 检索；可以读文档/代码后再回答。最多 3 轮工具调用。"
+        )
+        messages = [{"role": "system", "content": system}]
+        messages.extend(history)
+        messages.append({"role": "user", "content": llm._user_content(question, images)})
+
+        sources: list[tuple[str, str]] = []
+        used_tools: list[str] = []
+        reply = None
+        calls_total = 0
+        started = time.monotonic()
+
+        for step in range(max(1, self.config.agent_max_steps)):
+            msg = llm.chat(
+                self.config,
+                messages,
+                tools=tools,
+                tool_choice="required" if step == 0 else "auto",
+            )
+            if not msg:
+                break
+            calls = msg.get("tool_calls") or []
+            content = (msg.get("content") or "").strip()
+            if not calls:
+                reply = content or None
+                break
+            batch = calls[: max(0, 4 - calls_total)]
+            if not batch:
+                break
+            messages.append({"role": "assistant", "content": content, "tool_calls": batch})
+            for call in batch:
+                fn = call.get("function") or {}
+                name = str(fn.get("name") or "")
+                result = self.toolbox.run(name, str(fn.get("arguments") or ""), member_openid)
+                used_tools.append(name)
+                calls_total += 1
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.get("id") or f"call_{calls_total}",
+                        "content": result.content,
+                    }
+                )
+                sources.extend(result.sources)
+
+        if not reply:
+            messages.append(
+                {"role": "user", "content": "不要再调用工具，直接根据已检索到的内容回答；没有就直说文档没写。"}
+            )
+            msg = llm.chat(self.config, messages, tools=None, tool_choice=None)
+            reply = (msg or {}).get("content") or ""
+
+        meta["llm_ms"] = int((time.monotonic() - started) * 1000)
+        meta["hits"] = len(sources)
+        meta["agent_steps"] = step + 1
+        meta["tools"] = ",".join(used_tools)
+        if not reply.strip():
+            return None
+
+        reply = format_reply(plainify(reply))
+        if len(reply) > self.config.max_chars:
+            reply = reply[: self.config.max_chars].rstrip() + "…"
+        text = reply + self._citations_pairs(sources)
+        self.sessions.add(key, question, reply)
+        meta["status"] = "agent"
+        return Answer(text, meta)
+
+    def answer(self, group_openid: str, member_openid: str, question: str, images: list[str] | None = None) -> Answer:
         started = time.monotonic()
         question = (question or "").strip()
-        meta = {"status": "empty", "hits": 0, "top": "", "llm_ms": 0}
+        images = images or []
+        meta = {"status": "empty", "hits": 0, "top": "", "llm_ms": 0, "images": len(images)}
 
         if not question:
             return Answer("我在，直接问问题就行（例如：怎么导入源包 / 播不了怎么办）。", meta)
@@ -94,14 +183,24 @@ class Engine:
             return Answer(fixed, meta)
 
         self.store.maybe_refresh()
-        contexts = self.store.search(question, top_k=self.config.top_k)
+        key = Sessions.key(group_openid, member_openid)
+        history = self.sessions.get(key)
+        search_query = question
+        if len(question) <= 16 and history:
+            prev = next((m["content"] for m in reversed(history) if m.get("role") == "user"), "")
+            if prev:
+                search_query = f"{prev} {question}"
+        contexts = self.store.search(search_query, top_k=self.config.top_k)
         meta["hits"] = len(contexts)
         meta["top"] = contexts[0].source if contexts else ""
 
-        if not contexts or contexts[0].score < self.config.min_score:
+        has_context = bool(contexts) and contexts[0].score >= self.config.min_score
+        if not has_context and not images:
             meta["status"] = "no_hit"
             meta["total_ms"] = int((time.monotonic() - started) * 1000)
             return Answer(self._refusal(), meta)
+        if not has_context:
+            contexts = []  # 图片优先：没有可靠文档时让模型只描述图片，不拿弱相关片段误导
 
         if not self.quota.allow(group_openid, member_openid):
             meta["status"] = "quota"
@@ -114,12 +213,18 @@ class Engine:
                 meta,
             )
 
-        key = Sessions.key(group_openid, member_openid)
-        history = self.sessions.get(key)
-
         llm_started = time.monotonic()
+        is_admin = self.toolbox.is_admin(member_openid)
+        if self.config.agent_enabled and (has_context or images or (is_admin and self.config.code_roots)):
+            answer = self._answer_agent(
+                group_openid, member_openid, question, images, history, key, meta
+            )
+            if answer:
+                meta["total_ms"] = int((time.monotonic() - started) * 1000)
+                return answer
+
         with self._llm_slots:
-            reply = llm.ask(self.config, question, contexts, history)
+            reply = llm.ask(self.config, question, contexts, history, images=images)
         meta["llm_ms"] = int((time.monotonic() - llm_started) * 1000)
 
         if not reply:

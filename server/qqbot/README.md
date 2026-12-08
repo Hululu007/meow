@@ -95,7 +95,8 @@ docker compose logs -f
 | `QQBOT_MIN_SCORE` | `8` | 检索首条低于该分数按“没找到”处理，防无关文档被引用 |
 | `QQBOT_DAILY_GROUP` | `300` | 每群每天最多问几次模型；0 = 不限 |
 | `QQBOT_DAILY_USER` | `30` | 每人每天最多问几次模型；0 = 不限 |
-| `QQBOT_MAX_TURNS` | `4` | 每个 (群,人) 保留的对话轮数 |
+| `QQBOT_MAX_TURNS` | `50` | 每个 (群,人) 保留的对话轮数；完整传给模型 |
+| `QQBOT_SESSION_TTL` | `14400` | 会话闲置清理秒数（4 小时） |
 | `QQBOT_MAX_CHARS` | `1200` | 模型回答截断长度 |
 | `QQBOT_SEGMENT_LEN` | `500` | 单段长度 |
 | `QQBOT_MAX_SEGMENTS` | `3` | 最多回复几段 |
@@ -114,6 +115,16 @@ docker compose logs -f
 | `QQBOT_NOTIFY_AT_ALL` | `1` | 是否带 `@全体成员`（每群每天先到先得 1 次；后续版本普通消息） |
 | `QQBOT_NOTIFY_LINKS` | `0` | 主动消息是否带文档链接；0 避免 ICP 白名单问题 |
 | `QQBOT_NOTIFY_STATE` | `<repo>/tmp/.../notify_state.json` | 通知状态文件（Docker 为 `/app/state/notify.json`） |
+| `QQBOT_AGENT_ENABLED` | `1` | Agent 工具循环开关 |
+| `QQBOT_AGENT_MAX_STEPS` | `3` | 最多工具轮数 |
+| `MEOW_LLM_FALLBACK_MODEL` | `deepseek-v4.1-flash` | 工具调用/主模型失败时的降级模型 |
+| `QQBOT_ADMIN_OPENIDS` | 空 | 允许代码检索的群成员 `member_openid`，逗号分隔 |
+| `QQBOT_CODE_ROOTS` | 空 | 只读代码目录，逗号分隔（容器内如 `/code/project`） |
+| `QQBOT_EMBED_ENABLED` | `0` | 向量化接入开关（当前仅探针，不参与排序） |
+| `QQBOT_EMBED_BASE_URL` | 空 | OpenAI 兼容 embeddings 地址，如 `http://127.0.0.1:11434/v1` |
+| `QQBOT_EMBED_MODEL` | `bge-small-zh-v1.5` | 嵌入模型名 |
+| `QQBOT_EMBED_KEY` | 空 | 云端 embedding key |
+| `QQBOT_EMBED_TIMEOUT` | `30` | 向量请求超时秒数 |
 | `QQBOT_WATCHDOG_STALE` | `90` | 网关多少秒没有任何帧就退出，交给 `run.ps1` 重启 |
 | `QQBOT_WATCHDOG_GRACE` | `120` | 启动后多少秒内不检查（留给建连/重连） |
 
@@ -129,6 +140,12 @@ docker compose logs -f
 
 ## 5. 行为与限制
 
+- **图片**：支持每条约 1 张图片（≤8MB），下载后以 data URL 交给多模态模型；不落盘。当前 `hy4flash-free` 实测可读图（输出 token 要够，默认 8000 会自动翻倍）。
+- **Agent 工具**：默认开启；第一轮强制调用 `search_docs`，之后模型可继续 `search_docs`/`read_doc`，最多 3 步；失败可降级到 `deepseek-v4.1-flash`。
+- **代码检索**：`search_code`/`read_code` 仅 `QQBOT_ADMIN_OPENIDS` 可用，且必须先挂载 `QQBOT_CODE_ROOTS`；只读、无 shell、排除 `.env/logs/state`。
+- **外挂项目**：compose 里取消 `/path/to/project:/code/project:ro` 注释，并设 `QQBOT_CODE_ROOTS=/code/project`；文档也可用 `QQBOT_DOCS_ROOT=/docs` 指向挂载目录。
+- **向量化**：`QQBOT_EMBED_*` 只是接入点，当前不参与排序；用 `python tests/embed_probe.py` 验证 endpoint/维度/耗时。
+
 - **被动回复**：群聊窗口 **60 分钟**，同一 `msg_id` 最多 **5 条**（机器人是群主/管理员时 **50 条**）；本实现最多 3 段。
 - **主动消息**：群聊 **20 条/分钟/群、1000 条/天/群**；`@全体成员` 每群每天 1 次且需机器人是管理员；含 URL 的消息要先去开放平台“消息 URL 配置”预配置。官方 `send.html` 仍留着“每月 4 条”的旧文案，以“消息收发概述”（2026-11-17）和接口实测为准。
 - **同一 `msg_id` 最多 5 条**：本实现最多 3 段，`msg_seq` 从 1 递增；重复用同一个 `msg_seq` 后续分段会被丢弃。
@@ -136,7 +153,7 @@ docker compose logs -f
 - **全量消息模式**：群开了「获取群内全部消息」时，QQ 会改推 `GROUP_MESSAGE_CREATE`；bot 从 `mentions[].is_you` 识别“是否 @ 了我”，其余消息只忽略，`@全体成员` 不触发答疑。
 - **去重**：同一消息 id 10 分钟内只处理一次，防网关重投。
 - **限流**：群级 + 用户级令牌桶，超限静默丢弃并记日志。
-- **会话隔离**：按 `group_openid + member_openid` 保存最近几轮，群与群、人与人之间不串。
+- **会话隔离**：按 `group_openid + member_openid` 保存最近 **50 轮（100 条）**，闲置 4 小时清理；完整历史传给模型，不再只截最近 8 条。群与群、人与人之间不串。
 - **身份/模型问题**：固定话术，不暴露底层模型/供应商，也不附文档出处（避免“你是谁”被配一段备份文档）。
 - **文档热更新**：每条消息前检查 `site/docs` 的 mtime/大小，改了文档下一条消息即生效，不用重启。
 - **兜底**：模型超时/报错/未配 key 时，回检索到的前两段文档原文 + 链接，不贴厂商报错。

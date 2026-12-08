@@ -11,7 +11,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from meowbot import llm, safety, watchdog  # noqa: E402
+from meowbot import llm, media, safety, watchdog  # noqa: E402
 from meowbot.config import Config  # noqa: E402
 from meowbot.engine import Engine  # noqa: E402
 from meowbot.facts import Facts  # noqa: E402
@@ -76,6 +76,16 @@ class _FakeResponse:
 
 
 class LlmTest(unittest.TestCase):
+    def test_user_content_with_image(self):
+        content = llm._user_content("问题", ["data:image/png;base64,abc"])
+        self.assertIsInstance(content, list)
+        self.assertEqual(content[0], {"type": "text", "text": "问题"})
+        self.assertEqual(content[1]["type"], "image_url")
+
+    def test_media_data_url(self):
+        url = media._data_url(b"abc", "image/png")
+        self.assertTrue(url.startswith("data:image/png;base64,"))
+
     def test_reasoning_only_is_not_an_answer(self):
         config = dataclasses.replace(Config.from_env(require_credentials=False), llm_api_key="x")
         chunk = Chunk("guide/faq.md", "常见问题", "正文", (), {}, {})
@@ -250,6 +260,14 @@ class EngineTest(unittest.TestCase):
         self.assertIn("直连", answer.text)
         self.assertNotIn("](", answer.text)
         self.assertIn("升级说明", answer.text)
+
+    def test_image_is_passed_to_llm(self):
+        image = "data:image/png;base64,abc"
+        with patch("meowbot.engine.llm.ask", return_value="图里是权限错误") as ask:
+            answer = self.engine.answer("g", "u", "pc导入错误", [image])
+        self.assertEqual(answer.meta["images"], 1)
+        self.assertTrue(ask.called)
+        self.assertEqual(ask.call_args.kwargs.get("images"), [image])
 
 
 if __name__ == "__main__":
