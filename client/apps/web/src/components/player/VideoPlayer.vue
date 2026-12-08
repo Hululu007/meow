@@ -763,6 +763,14 @@ const shownDur = computed(() => {
 const buffered = ref(0)
 const volume = ref(getPrefs().volume ?? 1)
 const muted = ref(getPrefs().muted ?? false)
+/**
+ * 最近一次"可听"音量（0–100）。
+ *
+ * TV 上元素音量固定为 1（系统音量与元素音量相乘），遥控器音量键只改系统音量，
+ * volume.value 不会跟着变。取消静音必须恢复到它，否则会拿默认的 100% 去写系统
+ * （2026-12-08 实报：音量键静音后再恢复，宿主音量直接 100%）。
+ */
+const lastAudiblePct = ref(0)
 const dmOn = ref(getPrefs().danmaku)
 const dmCount = ref(0)
 /** 原始解析条数（含超出片长的部分）——「可用/共 N」里的 N */
@@ -5379,6 +5387,7 @@ function onHeatClick(e: MouseEvent) {
 function applyVolumePct(pct: number, opts: { save?: boolean } = {}) {
   const p = Math.max(0, Math.min(100, Math.round(pct)))
   volume.value = p / 100
+  if (p > 0) lastAudiblePct.value = p
   const v = video.value
   const sys = hasSystemVolume()
   if (v) {
@@ -5411,6 +5420,25 @@ function onVolumeInput(e: Event) {
   applyVolumePct(Number((e.target as HTMLInputElement).value))
 }
 
+/**
+ * 把系统音量读进"最近可听音量"。
+ *
+ * 遥控器音量键由 Android 直接改 STREAM_MUSIC，页面收不到事件；TV 的元素音量
+ * 又固定为 1，所以 volume.value 不能代表用户听到的音量。取消静音前先读一次
+ * 系统真值，避免拿 100% 兜底。
+ */
+function rememberSystemVolume(): number | null {
+  if (!hasSystemVolume()) return null
+  const pct = systemVolume()
+  if (pct == null) return null
+  if (pct > 0) {
+    lastAudiblePct.value = pct
+    // TV 上系统音量才是真值：把 UI 对齐过去（不写回系统）
+    volume.value = pct / 100
+  }
+  return pct
+}
+
 function toggleMute() {
   /*
    * 端内原生渲染（2026-11-27 真机实报"静音按钮无效"）：
@@ -5426,10 +5454,24 @@ function toggleMute() {
   }
   const v = video.value
   if (!v) return
-  if (v.muted || v.volume === 0) {
-    // 取消静音：恢复原音量；原来就是 0 则给 50%
-    applyVolumePct(volume.value > 0 ? volume.value * 100 : 50)
+  const sysPct = rememberSystemVolume()
+  const systemSilent = sysPct === 0
+  if (v.muted || v.volume === 0 || systemSilent) {
+    /*
+     * 取消静音：优先恢复"最近可听音量"。
+     * 硬件静音时系统音量是 0、volume.value 可能是默认的 1（100%）——
+     * 直接拿后者恢复会把宿主音量一把拉到 100%（2026-12-08 实报）。
+     */
+    const restore =
+      lastAudiblePct.value > 0
+        ? lastAudiblePct.value
+        : volume.value > 0
+          ? Math.round(volume.value * 100)
+          : 50
+    applyVolumePct(restore)
   } else {
+    const cur = sysPct != null && sysPct > 0 ? sysPct : Math.round(volume.value * 100)
+    lastAudiblePct.value = cur
     v.muted = true
     muted.value = true
     savePrefs({ muted: muted.value, volume: volume.value }, { silent: true })
@@ -8088,6 +8130,9 @@ function checkVideoDrops() {
 onMounted(() => {
   // 换集后恢复上一次的全屏状态（伪全屏，不需要用户手势）
   void restoreFsIntent()
+  // 系统音量才是 TV 的真值（遥控器音量键直接改它）：进播放页先对齐一次，
+  // 否则滑块停在偏好里的旧值，静音/恢复会拿错基线
+  rememberSystemVolume()
   /*
    * 锁屏/控制中心（2026-11-28）：网页路径把标题与播放动作交给 Media Session；
    * 端内原生播放由壳的 MPNowPlayingInfoCenter 负责（这两个函数内部已跳过）。
