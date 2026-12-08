@@ -6388,6 +6388,70 @@ const dmOverrideUrl = ref('')
  * 「沿用此源」；找不到就回退自动（见 danmakuUrl watcher）。
  */
 const dmManualSource = ref('')
+/**
+ * 手选弹幕的持久化（2026-12-08）。
+ *
+ * <p>原来 `dmOverrideUrl` 只活在组件内存里：退出播放页再进来，组件重建，
+ * 手选源就丢了，又回到自动抓取。用户看到的是「上次明明选了，回来又变了」。
+ * 这里按 site + vod + 当前集标题存 sessionStorage —— 退出播放页/换线路
+ * 都还在，关掉标签页自然清掉，避免把某一集的临时选择带到别的片。
+ */
+const DM_OVERRIDE_PREFIX = 'meow.dm.override:'
+let dmOverrideEpKey = ''
+/** 当前手选弹幕加载的 AbortController：换源/换线/卸载时必须掐掉旧请求 */
+let dmAbort: AbortController | null = null
+let dmAbortTimer: number | undefined
+/** 加载代次：旧请求晚到也不能覆盖新结果 */
+let dmLoadSeq = 0
+/** 正在加载的弹幕 URL，避免同一 URL 被 watcher/线路切换重复打 */
+let dmLoadingUrl = ''
+
+function dmEpisodeKey(): string {
+  const idx = props.currentIndex != null && props.currentIndex >= 0 ? `idx${props.currentIndex}` : ''
+  const ep =
+    (props.title || '').trim() ||
+    idx ||
+    'ep' + (currentEpNo() || episodeFromTitle())
+  return `${props.site || ''}|${props.vodId || ''}|${ep}`
+}
+
+function saveDmOverride(url: string, source: string) {
+  dmOverrideEpKey = dmEpisodeKey()
+  try {
+    sessionStorage.setItem(
+      DM_OVERRIDE_PREFIX + dmOverrideEpKey,
+      JSON.stringify({ url, source }),
+    )
+  } catch {
+    /* 隐私模式/存储满：持久化失败不影响本次播放 */
+  }
+}
+
+/** 恢复当前集的手选源；返回是否恢复成功 */
+function restoreDmOverride(): boolean {
+  const key = dmEpisodeKey()
+  try {
+    const raw = sessionStorage.getItem(DM_OVERRIDE_PREFIX + key)
+    if (!raw) return false
+    const o = JSON.parse(raw) as { url?: string; source?: string }
+    if (!o || !o.url) return false
+    dmOverrideUrl.value = o.url
+    dmManualSource.value = o.source || ''
+    dmOverrideEpKey = key
+    return true
+  } catch {
+    return false
+  }
+}
+
+function clearStoredDmOverride() {
+  try {
+    if (dmOverrideEpKey) sessionStorage.removeItem(DM_OVERRIDE_PREFIX + dmOverrideEpKey)
+  } catch {
+    /* 忽略 */
+  }
+  dmOverrideEpKey = ''
+}
 /** 本次弹幕是否来自本地 IndexedDB（诊断用） */
 const dmLocalCount = ref(0)
 /**
@@ -6612,7 +6676,10 @@ async function runDmSearch() {
     dmResults.value = r.items
     dmServerSources.value = r.sources
     dmFixedLabels.value = r.fixed
-    if (!r.items.length) dmSearchError.value = '没有找到弹幕，换个名字或去掉季数试试'
+    if (!r.items.length) {
+      dmSearchError.value =
+        '没有找到弹幕，换个名字或去掉季数试试；自建 danmu_api 可能被限流（默认 3 次/分钟，建议调到 50）'
+    }
     /*
      * 结果出来后直接定位到正在看的那一集（长番必需，见 focusDmCurrentEp）。
      * 三次尝试：Vue 渲染后 / 80ms / 260ms —— 列表是 v-for 重建的，
@@ -6678,6 +6745,8 @@ async function pickDm(item: DanmakuCandidate) {
   dmOverrideUrl.value = item.url
   // 记住平台（360 候选取 platform，其余取 source），切集时用于同源沿用
   dmManualSource.value = dmPlatformOf(item)
+  // 退出播放页/换线路再回来还要用它，否则手选源会丢
+  saveDmOverride(item.url, dmManualSource.value)
   clearDmUpgrade()
   showDmSearch.value = false
   // ★ 手选必须 fresh：普通路径先读 IndexedDB（key=URL），若这个 URL 的缓存
@@ -6692,7 +6761,14 @@ async function pickDm(item: DanmakuCandidate) {
 function clearDmOverride() {
   dmOverrideUrl.value = ''
   dmManualSource.value = ''
+  clearStoredDmOverride()
   clearDmUpgrade()
+  // 手选请求还在路上：先掐掉，避免清掉后它晚到又把旧源应用回来
+  if (dmAbortTimer) window.clearTimeout(dmAbortTimer)
+  dmAbortTimer = undefined
+  dmAbort?.abort()
+  dmAbort = null
+  dmLoadingUrl = ''
   if (props.danmakuUrl) loadDanmaku(props.danmakuUrl)
   else {
     dmCount.value = 0
@@ -7716,6 +7792,43 @@ async function loadDanmaku(
    * d3d30b4 把 pickDm 从普通路径改成 fresh 时引入，普通路径是直接 apply 的）。
    */
   const pick = opts.pick === true
+  /*
+   * 只有"前台加载"才抢断旧请求：
+   *   · 普通首屏/换集/换线/手选 —— 新请求必须让旧请求作废；
+   *   · serverOnly / 后台补全检查 —— 不能把用户刚点的弹幕源掐掉。
+   *
+   * ★ 这里必须 Abort：手选聚合源/直连源可能 20 秒不回（danmu_api 限流、
+   *   iqiyi 分片探测），旧请求不掐会一直占着浏览器同源连接，视频分片和
+   *   换线请求排在后面，表现就是"选了弹幕之后视频抖、换线播不了"。
+   */
+  const foreground = pick || (!fresh && !serverOnly)
+  let seq = 0
+  let ctl: AbortController | null = null
+  let timedOut = false
+  if (foreground) {
+    // 同一个 URL 已经在加载：不重复打（换线 watcher 会反复触发）
+    if (!pick && dmLoadingUrl === url) return
+    if (dmAbortTimer) window.clearTimeout(dmAbortTimer)
+    dmAbort?.abort()
+    seq = ++dmLoadSeq
+    dmLoadingUrl = url
+    /*
+     * 老内核（投影仪 Chromium 66 / Android 5 WebView）没有 AbortController：
+     * 不能为了修卡顿反而让弹幕整段抛 ReferenceError。有就用，没有就退回
+     * 原来的"只能等"路径（至少不影响播放）。
+     */
+    if (typeof AbortController !== 'undefined') {
+      ctl = new AbortController()
+      dmAbort = ctl
+      dmAbortTimer = window.setTimeout(
+        () => {
+          timedOut = true
+          ctl?.abort()
+        },
+        pick ? 12_000 : 20_000,
+      )
+    }
+  }
   if ((!fresh && !serverOnly) || pick) {
     dmLoading.value = true
     clearDmRetry()
@@ -7728,6 +7841,7 @@ async function loadDanmaku(
     //   （2026-11-09 实锤：首屏 8000 条写本地后，服务端补全的 12000 永远取不到）。
     if (!fresh && !serverOnly) {
       const local = await getLocalDanmaku(url)
+      if (seq && seq !== dmLoadSeq) return
       if (local) {
         const cached: Danmu[] = parseDanmakuXml(local.xml)
         if (cached.length) {
@@ -7745,10 +7859,17 @@ async function loadDanmaku(
     }
     // fresh 必须同时绕过客户端 IndexedDB 和后端 30 分钟缓存：
     // 只加 cache:'no-store' 只绕过浏览器 HTTP 缓存，后端仍会回同一份。
-    const res = await fetch(
-      fresh ? freshDanmakuUrl(url) : url,
-      fresh ? { cache: 'no-store' } : undefined,
-    )
+    const init: RequestInit = fresh ? { cache: 'no-store' } : {}
+    if (ctl) init.signal = ctl.signal
+    const res = await fetch(fresh ? freshDanmakuUrl(url) : url, init)
+    if (seq && seq !== dmLoadSeq) {
+      try {
+        await res.body?.cancel()
+      } catch {
+        /* 已被消费/不可取消 */
+      }
+      return
+    }
     /*
      * 后台补全检查先用 X-Danmaku-Count 短路，不读 body、不解析。
      *
@@ -7772,6 +7893,7 @@ async function loadDanmaku(
       }
     }
     const xml = await res.text()
+    if (seq && seq !== dmLoadSeq) return
     // 后端用响应头说明"这份弹幕来自哪个源、共几条、是不是空的"。
     // 读头而不解析 body 判断：XML 的 <i></i> 空壳在两种情况下都长一样，
     // 分不清"这集本来没弹幕"和"所有源都失败了"。
@@ -7881,7 +8003,16 @@ async function loadDanmaku(
       dmNoData.value = true
       dmRetryTimer = undefined
     }
-  } catch {
+  } catch (e) {
+    /*
+     * 主动 abort（换源/换线/新请求顶掉旧请求）不是错误：
+     * 不能走下面的失败提示，更不能把新请求的 loading 状态改掉。
+     * 只有"手选自己等超时"才提示一句，视频继续播。
+     */
+    if ((e as { name?: string } | null)?.name === 'AbortError') {
+      if (timedOut && pick) showDmHint('弹幕源响应超时，视频继续播放')
+      return
+    }
     if (fresh) {
       /*
        * 手选失败要说话：面板已经关了，静默 return 用户会以为"点了没反应"。
@@ -7915,8 +8046,15 @@ async function loadDanmaku(
       dmDiag.value = ''
     }
   } finally {
+    // 只让"当前代次"清理共享状态；旧请求晚到不能把新请求的 timer/loading 清掉
+    if (foreground && seq === dmLoadSeq) {
+      if (dmAbortTimer) window.clearTimeout(dmAbortTimer)
+      dmAbortTimer = undefined
+      dmAbort = null
+      dmLoadingUrl = ''
+    }
     // pick 虽然带 fresh（绕过缓存），但它是用户点出来的请求，必须收掉 loading
-    if (!fresh || pick) dmLoading.value = false
+    if ((!fresh || pick) && (!foreground || seq === dmLoadSeq)) dmLoading.value = false
   }
 }
 
@@ -8215,7 +8353,16 @@ onMounted(() => {
     // 自己的容器，比这里更准），所以这里不再重复观察。
   }
   if (props.src) setupSource(props.src)
-  if (props.danmakuUrl) loadDanmaku(props.danmakuUrl)
+  /*
+   * 手选源优先恢复：退出播放页再进来时，用户上次选的弹幕源还在
+   * sessionStorage 里，不能先按自动源加载一遍再被覆盖（那会多一次请求，
+   * 也会让用户看到"刚进来是自动源"）。
+   */
+  if (restoreDmOverride()) {
+    void loadDanmaku(proxyDanmakuByUrl(dmOverrideUrl.value), { pick: true })
+  } else if (props.danmakuUrl) {
+    loadDanmaku(props.danmakuUrl)
+  }
   if (v) {
     // 先把上次的音量/静音/倍速应用上（元数据到之前就能设）
     v.volume = volume.value
@@ -8760,6 +8907,13 @@ onBeforeUnmount(() => {
   if (outroTimer) window.clearInterval(outroTimer)
   // 空弹幕的 30 秒重试：不清的话切集后还会给上一集发请求
   clearDmRetry()
+  // 手选/首屏弹幕请求也要掐掉：退出播放页后旧请求继续下载 4MB XML，
+  // 会占着同源连接和带宽（重进后视频卡、换线慢的常见来源）
+  if (dmAbortTimer) window.clearTimeout(dmAbortTimer)
+  dmAbortTimer = undefined
+  dmAbort?.abort()
+  dmAbort = null
+  dmLoadingUrl = ''
   revokeSub()
   // 清掉诊断引用：否则 pc_danmaku 会读到已销毁的实例，报错信息很误导
   ;(window as any).__meowDm = null
@@ -9382,6 +9536,15 @@ watch(
     clearDmUpgrade()
     dmLocalCount.value = 0
     /*
+     * 同一集换线路：手选源 URL 不变，不要重新请求。
+     *
+     * 原来这里只看 dmOverrideUrl 非空就再 load 一次；换一次线路打一次、
+     * 换两次打两次。手选源慢/被限流时这些请求全挂在同源连接上，视频分片
+     * 和后续换线请求排队，表现就是「选了弹幕之后换线播不了」。
+     */
+    const epKey = dmEpisodeKey()
+    if (dmOverrideUrl.value && dmOverrideEpKey === epKey) return
+    /*
      * 手选源只对当前集有效（2026-11-09）：
      *   1. 先尝试在新一集的候选列表里找「同源同集」→ 找到就沿用；
      *   2. 找不到 → 记住平台，自动抓取时把它排到最前（prefer），
@@ -9397,12 +9560,14 @@ watch(
       const same = pickSameSourceCandidate(dmResults.value, dmManualSource.value, ep)
       if (same) {
         dmOverrideUrl.value = same.url
+        saveDmOverride(same.url, dmManualSource.value)
         showDmHint(`已沿用弹幕源 ${same.label || same.source || ''}`)
         if (v) void loadDanmaku(proxyDanmakuByUrl(same.url))
         return
       }
       dmOverrideUrl.value = ''
       dmManualSource.value = ''
+      clearStoredDmOverride()
       autoUrl = withDmPrefer(v || '', prefer)
       showDmHint(prefer ? `已沿用弹幕平台 ${prefer}，其余回退自动` : '手动弹幕源仅对当前集有效，已恢复自动')
     }

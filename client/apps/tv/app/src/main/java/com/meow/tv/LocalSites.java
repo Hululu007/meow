@@ -145,6 +145,15 @@ public final class LocalSites {
                 return r;
             }
             r.total = sites.length();
+            /*
+             * 运行时键必须和 shared ApiServer.loadMultiInstances 的编号一致：
+             * csp_ 站按类名（cls / cls#n），非 csp_ 站按配置 key（key / key#n）。
+             * 不能直接用配置 key 当运行时键——基础包常把 csp_AppRJ 显示成
+             * 「热播影视」，端上按「热播影视」登记，网关却按 AppRJ 路由，
+             * 结果找不到 jar，或者拿到别的包同名类的 jar。
+             */
+            java.util.Map<String, Integer> seenCsp = new java.util.HashMap<>();
+            java.util.Map<String, String> takenOther = new java.util.HashMap<>();
             for (int i = 0; i < sites.length(); i++) {
                 JSONObject o = sites.optJSONObject(i);
                 if (o == null) continue;
@@ -167,8 +176,23 @@ public final class LocalSites {
                 if (h >= 0) pathOnly = pathOnly.substring(0, h);
                 boolean isScript = pathOnly.endsWith(".js") || pathOnly.endsWith(".mjs");
                 if (isScript) {
+                    String rawKey = o.optString("key", api);
+                    /*
+                     * 非 csp_ 站的运行时键就是配置 key；同 key 不同 api 要
+                     * 编号，同 key 同 api 是重复条目，跳过（与后端一致）。
+                     */
+                    String key = rawKey;
+                    boolean duplicate = false;
+                    for (int n = 1; ; n++) {
+                        String prev = takenOther.get(key);
+                        if (prev == null) break;
+                        if (prev.equals(api)) { duplicate = true; break; }
+                        key = rawKey + "#" + (n + 1);
+                    }
+                    if (duplicate) { r.skipped++; continue; }
+                    takenOther.put(key, api);
                     Site s = new Site();
-                    s.key = o.optString("key", api);
+                    s.key = key;
                     s.name = o.optString("name", s.key);
                     s.api = api;
                     s.js = absolutize(api, configBase);
@@ -189,8 +213,11 @@ public final class LocalSites {
                     continue;
                 }
                 String[] jm = LocalSpiderHost.splitMd5(jarRaw);
+                String cls = api.substring(4);
+                int n = seenCsp.merge(cls, 1, Integer::sum);
+                String key = n == 1 ? cls : cls + "#" + n;
                 Site s = new Site();
-                s.key = o.optString("key", api);
+                s.key = key;
                 s.name = o.optString("name", s.key);
                 s.api = api;
                 s.jar = absolutize(jm[0], configBase);
@@ -199,8 +226,13 @@ public final class LocalSites {
                 Object ext = o.opt("ext");
                 s.ext = ext == null ? "" : String.valueOf(ext);
                 TABLE.put(s.key, s);
-                // 多包：登记“站点类 → 所属 jar”，类加载按站点归属取
-                LocalSpiderHost.registerSiteJar(api.substring(4), s.jar, s.md5);
+                /*
+                 * 多包：登记“运行时站点键 → 所属 jar”。键必须和网关路由的
+                 * 站点键一致（csp 是类名 / 类名#n），不能用配置 key：基础包
+                 * 的 csp_AppRJ 常显示成「热播影视」，按配置 key 登记后
+                 * /api/AppRJ 找不到 jar，或者被别的包同名类顶掉。
+                 */
+                LocalSpiderHost.registerSiteJar(s.key, s.jar, s.md5);
                 r.imported++;
             }
             save(ctx);

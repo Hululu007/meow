@@ -31,6 +31,8 @@ describe('多包追加：数据层', () => {
     expect(server).toContain('.put("ownJarCount", ownJarCount)')
     expect(server).toContain('.put("packTables", packTables)')
     expect(server).toContain('.put("packJvmOnly"')
+    // js/py 站的 api 是脚本地址，不该被盖上包顶层 jar
+    expect(server).toContain('api.startsWith("csp_") && out.optString("jar", "").isEmpty()')
   })
 
   it('检查更新按包过滤，不把其他包的站算成 removed', () => {
@@ -68,26 +70,58 @@ describe('多包追加：运行时隔离', () => {
 
   it('Jars 按包建 loader，站点按 _pack/站点 jar 定位', () => {
     expect(jars).toContain('mountAllPacks()')
-    expect(jars).toContain('SITE_LOADERS.put(cls, loader)')
+    expect(jars).toContain('SITE_LOADERS.put(siteKey, loader)')
     expect(jars).toContain('PACK_MAIN.get(pack)')
     expect(jars).toContain('class SiteJarLoader extends URLClassLoader')
+    // 站点级 jar 的 spider 和 parser 都必须子优先，否则包主 jar 会盖掉
+    expect(jars).toContain('name.startsWith("com.github.catvod.parser.")')
     expect(jars).toContain('loadForSite(String site, String fqcn)')
+    // 同名类跨包不能按类名互相覆盖：站点键必须带 #n
+    expect(jars).toContain('String siteKey = n == 1 ? cls : cls + "#" + n')
+    expect(jars).toContain('SITE_LOADERS.get(exact)')
   })
 
   it('取类/取表按站点，不再全局先命中', () => {
     expect(server).toContain('core.Jars.loadForSite(k, "com.github.catvod.spider." + k)')
     expect(server).toContain('loadClassForSite(site, "com.github.catvod.parser.Json" + e.url)')
     expect(server).toContain('private static JSONArray tableForSite(String site, String name)')
+    expect(server).toContain('private static String packOf(String site)')
+    // 多实例键 AppRJ#2 必须精确命中 B 包，不能剥成 AppRJ 后落回基础包
+    expect(server).toContain('SITE_PACK.getOrDefault(s, "")')
     expect(server).toContain('tableForSite(core.SiteCtx.site(), "rules")')
+    // 其余四张表也必须走同一个按站点取表入口
+    for (const t of ['headers', 'hosts', 'ads', 'doh']) {
+      expect(server).toContain(`tableForSite(core.SiteCtx.site(), "${t}")`)
+    }
     expect(siteCtx).toContain('ThreadLocal<String> PACK')
   })
 
   it('解析/分片代理带上 site，Proxy 多包依次尝试', () => {
     expect(server).toContain('String site = req.optString("site"')
     expect(server).toContain('List<ParseEntry> all = loadParses(site)')
-    expect(server).toContain('core.SiteCtx.set(site, base.isEmpty() ? "" : SITE_PACK.getOrDefault(base, ""))')
+    expect(server).toContain('core.SiteCtx.set(site, packOf(site))')
     expect(server).toContain('List<Class<?>> proxies = new ArrayList<>(core.Jars.proxyClasses())')
     expect(jars).toContain('public static List<Class<?>> proxyClasses()')
+  })
+
+  it('TV 站点 jar 按运行时键登记（csp 类名#n，非 csp key#n）', () => {
+    const localSites = readRepo('client/apps/tv/app/src/main/java/com/meow/tv/LocalSites.java')
+    const host = readRepo('client/apps/tv/app/src/main/java/com/meow/tv/LocalSpiderHost.java')
+    expect(localSites).toContain('registerSiteJar(s.key, s.jar, s.md5)')
+    expect(localSites).toContain('int n = seenCsp.merge(cls, 1, Integer::sum)')
+    expect(localSites).toContain('String key = n == 1 ? cls : cls + "#" + n')
+    expect(localSites).not.toContain('registerSiteJar(api.substring(4)')
+    // 多实例站点要精确命中自己的 jar，不能剥成基名后拿错包
+    expect(host).toContain('String[] jm = SITE_JAR.get(exact)')
+  })
+
+  it('Android 取类必须带 site（否则同名类跨包全局先命中）', () => {
+    const bridge = readRepo('server/host/src/shared/platform/Bridge.java')
+    const gateway = readRepo('client/apps/tv/app/src/main/java/com/meow/tv/GatewayServer.java')
+    expect(bridge).toContain('interface SiteClassLoaderHook')
+    expect(bridge).toContain('loadClassForSite(String site, String fqcn)')
+    expect(server).toContain('platform.Bridge.loadClassForSite(site, fqcn)')
+    expect(gateway).toContain('installSiteClassLoader')
   })
 })
 
@@ -102,6 +136,21 @@ describe('多包追加：UI 与顺序', () => {
     expect(view).toContain('新站会使用它自己的程序包和表')
     expect(view).toContain('cfgPreview.packJvmOnly')
     expect(view).not.toContain("if (importMode.value === 'merge' && mergeBlocked.value)")
+  })
+
+  it('同名冲突默认两个都要，并显示选中项白话说明', () => {
+    expect(view).toContain("const importConflict = ref<ImportConflict>('both')")
+    expect(view).toContain('两个都保留；冲突站并存，各自用自己的程序和表。')
+    expect(view).toContain('保留现在的站；导入里与它冲突的站不加入。')
+    expect(view).toContain('用导入的站替换现在的冲突站；旧站不再保留。')
+    expect(view).toContain('同一个 key 但 api 不同时：{{ conflictHint }}')
+  })
+
+  it('替换模式的预览用替换口径，不写成“并”', () => {
+    expect(view).toContain("importMode === 'replace' ? '这样替换会' : '这样并会'")
+    expect(view).toContain('同名覆盖')
+    expect(view).toContain("importMode === 'replace' ? '同名站' : '同名冲突'")
+    expect(view).toContain("importMode === 'replace' ? '替换后' : '写入后'")
   })
 
   it('豆瓣固定第一，追加包按 packOrder 分组', () => {

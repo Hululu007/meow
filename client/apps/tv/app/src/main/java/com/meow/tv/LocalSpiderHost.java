@@ -382,10 +382,12 @@ public final class LocalSpiderHost {
      * 多包追加后同名类（Bili 等）必须走各自包的实现。
      */
     static Class<?> loadClassForSite(String site, String fqcn) throws ClassNotFoundException {
-        String base = site == null ? "" : site;
+        String exact = site == null ? "" : site;
+        String[] jm = SITE_JAR.get(exact);
+        String base = exact;
         int h = base.indexOf('#');
         if (h > 0) base = base.substring(0, h);
-        String[] jm = SITE_JAR.get(base);
+        if (jm == null && !base.equals(exact)) jm = SITE_JAR.get(base);
         Context ctx = GatewayServer.appContext();
         if (jm != null && ctx != null && prepare(ctx, jm[0], jm[1])) {
             DexClassLoader l = LOADERS.get(jm[0]);

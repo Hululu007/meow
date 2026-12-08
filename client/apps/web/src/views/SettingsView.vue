@@ -2939,8 +2939,8 @@ const cfgJars = ref<NonNullable<ConfigImportResult['jars']>>([])
  * 「并入（追加）」是高级用法：保留当前站点与顶层 jar，只把新站点并进来。
  */
 const importMode = ref<ImportMode>('replace')
-/** 追加模式下同 key 冲突：留现有的（保守）/ 用导入的 / 两个都要 */
-const importConflict = ref<ImportConflict>('keep')
+/** 追加模式下同 key 冲突：两个都要（默认，保证并集）/ 用导入的 / 留现有的 */
+const importConflict = ref<ImportConflict>('both')
 /**
  * 导入策略：站点 / jar / 全局表 永远成套，不再作为用户选项（2026-12-04 收敛）。
  *
@@ -2954,9 +2954,17 @@ const importConflict = ref<ImportConflict>('keep')
  */
 /** 给 TileSelect 用（设置页禁止原生 select，深色主题下它会弹白底系统菜单） */
 const conflictOptions = [
-  { value: 'keep', label: '保留现有的', hint: '导入的同名站被忽略' },
-  { value: 'replace', label: '用导入的覆盖', hint: '现有同名站的 api 会被换掉' },
-  { value: 'both', label: '两个都要', hint: '非 csp_ 站另起 key#N；csp_ 天然共存' },
+  { value: 'keep', label: '保留现有的', hint: '保留现在的站；导入里与它冲突的站不加入。' },
+  {
+    value: 'replace',
+    label: '用导入的覆盖',
+    hint: '用导入的站替换现在的冲突站；旧站不再保留。',
+  },
+  {
+    value: 'both',
+    label: '两个都要',
+    hint: '两个都保留；冲突站并存，各自用自己的程序和表。',
+  },
 ]
 /** 预览结果；非 null 时页面上出现确认卡片 */
 const cfgPreview = ref<{
@@ -3138,6 +3146,11 @@ const cfgPlanStale = computed(() => {
   return importMode.value === 'merge' && p.readConflict !== importConflict.value
 })
 
+/** 当前冲突策略的白话说明：按钮行下方只显示选中项，避免三行小字撑高卡片。 */
+const conflictHint = computed(
+  () => conflictOptions.find((o) => o.value === importConflict.value)?.hint || '',
+)
+
 /**
  * 确认按钮上写清楚"这一下会按哪个策略执行"。
  *
@@ -3147,7 +3160,7 @@ const cfgPlanStale = computed(() => {
 const cfgApplyLabel = computed(() => {
   if (importMode.value === 'replace') return '切换到此配置'
   const c = conflictOptions.find((o) => o.value === importConflict.value)
-  return `并入 · ${c?.label ?? '保留现有的'}`
+  return `并入 · ${c?.label ?? '两个都要'}`
 })
 
 // ---------------------------------------------------------------- 直播源
@@ -3807,7 +3820,7 @@ async function doPreviewImport(urlOverride?: string) {
       readConflict: importConflict.value,
     }
     // 消息只说"读到了什么"，不再提某种策略——策略改成读完再选（见 cfgDiff）
-    cfgMsg.value = `读到了 ${r.sites || 0} 个可用站点，选好并法再确认`
+    cfgMsg.value = `读到了 ${r.sites || 0} 个可用站点，选好导入方式再确认`
   } catch (e: any) {
     cfgMsgOk.value = false
     cfgMsg.value = e?.message || String(e)
@@ -8404,7 +8417,13 @@ onBeforeUnmount(() => {
           <template v-if="cfgPreview.importedSpider">
             这个源自带的程序包：
             <span :class="cfgPreview.spiderSame ? 'text-ok' : 'text-warn'">
-              {{ cfgPreview.spiderSame ? '和当前一样' : '和当前不同 —— 选「切换」会一起换过去' }}
+              {{
+                cfgPreview.spiderSame
+                  ? '和当前一样'
+                  : importMode === 'merge'
+                    ? '和当前不同 —— 并入时只作用于新站，不替换当前包'
+                    : '和当前不同 —— 切换会一起换过去'
+              }}
             </span>
           </template>
           <template v-else>这个源没带程序包（继续用现在的）</template>
@@ -8481,8 +8500,13 @@ onBeforeUnmount(() => {
                 {{ o.label }}
               </button>
             </div>
-            <span class="text-[11px] text-ink-3">同一个 key 但 api 不同时怎么处理</span>
           </div>
+          <p
+            v-if="importMode === 'merge'"
+            class="mt-1.5 pl-[4.75rem] text-[11px] leading-relaxed text-ink-3"
+          >
+            同一个 key 但 api 不同时：{{ conflictHint }}
+          </p>
           <!--
             2026-12-04 收敛：不再提供「换不换 jar / 换不换全局表」的选项。
             配置是配套出厂的（站点靠它自己的 jar 实现、靠 parses/rules 解析），
@@ -8498,22 +8522,40 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <!-- ⓷ 这样并会 -->
+        <!-- ⓷ 这样替换 / 这样并会 -->
         <div class="mt-2 border-t border-line pt-2">
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            <span class="font-medium text-ink">这样并会</span>
-            <span class="text-ok">新增 {{ cfgDiff.toAdd.length }}</span>
-            <span class="text-ink-2">更新 {{ cfgDiff.toUpdate.length }}</span>
-            <span v-if="cfgDiff.conflicts.length" class="text-warn">
-              同名冲突 {{ cfgDiff.conflicts.length }}
-            </span>
-            <span class="text-ink-3">不变 {{ cfgDiff.unchanged }}</span>
-            <span v-if="cfgDiff.removed.length" class="text-hot">
-              会消失 {{ cfgDiff.removed.length }}
-            </span>
+            <span class="font-medium text-ink">{{
+              importMode === 'replace' ? '这样替换会' : '这样并会'
+            }}</span>
+            <template v-if="importMode === 'replace'">
+              <span class="text-ink-2">写入 {{ cfgDiff.total }} 条</span>
+              <span v-if="cfgDiff.toUpdate.length" class="text-ink-2">
+                更新 {{ cfgDiff.toUpdate.length }}
+              </span>
+              <span v-if="cfgDiff.conflicts.length" class="text-warn">
+                同名覆盖 {{ cfgDiff.conflicts.length }}
+              </span>
+              <span v-if="cfgDiff.removed.length" class="text-hot">
+                会消失 {{ cfgDiff.removed.length }}
+              </span>
+              <span class="text-ink-3">不变 {{ cfgDiff.unchanged }}</span>
+            </template>
+            <template v-else>
+              <span class="text-ok">新增 {{ cfgDiff.toAdd.length }}</span>
+              <span class="text-ink-2">更新 {{ cfgDiff.toUpdate.length }}</span>
+              <span v-if="cfgDiff.conflicts.length" class="text-warn">
+                同名冲突 {{ cfgDiff.conflicts.length }}
+              </span>
+              <span class="text-ink-3">不变 {{ cfgDiff.unchanged }}</span>
+              <span v-if="cfgDiff.removed.length" class="text-hot">
+                会消失 {{ cfgDiff.removed.length }}
+              </span>
+            </template>
           </div>
           <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
-            写入后站点表共 {{ cfgDiff.total }} 条。
+            {{ importMode === 'replace' ? '替换后' : '写入后' }}站点表共
+            {{ cfgDiff.total }} 条。
           </p>
           <!--
             消失 / 健康失效清单只给前 3 个 + 悬停看全量。
@@ -8543,9 +8585,13 @@ onBeforeUnmount(() => {
             v-if="cfgDiff.conflicts.length"
             class="mt-1 break-all text-[11px] leading-relaxed text-ink-3"
           >
-            同名冲突 {{ cfgDiff.conflicts.length }} 个，例：{{ cfgDiff.conflicts[0].key }}
+            {{ importMode === 'replace' ? '同名站' : '同名冲突' }}
+            {{ cfgDiff.conflicts.length }} 个，例：{{ cfgDiff.conflicts[0].key }}
             （现有 {{ cfgDiff.conflicts[0].existing.api }} / 导入
-            {{ cfgDiff.conflicts[0].incoming.api }}）
+            {{ cfgDiff.conflicts[0].incoming.api }}<template
+              v-if="importMode === 'replace'"
+              >，按导入覆盖</template
+            >）
           </p>
           <!--
             只有旧后端才可能出现：它只回读取时那一份 diff，用户切了策略后数字

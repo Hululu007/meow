@@ -3580,7 +3580,12 @@ public class ApiServer {
             Class<?> c = core.Jars.loadForSite(site, fqcn);
             if (c != null) return c;
         }
-        return platform.Bridge.loadClass(fqcn);
+        /*
+         * Android/TV 必须带 site 问平台：只给类名的话，两个包的同名类
+         * 只能全局先命中，后导入的包会顶掉前一个；站点级 jar 也会被
+         * 当成“扫全部 jar”。平台没装站点钩子时 Bridge 自动回退。
+         */
+        return platform.Bridge.loadClassForSite(site, fqcn);
     }
 
     /** 加载站点类；命中别名且别名类存在时用别名（见 {@link #SPIDER_CLASS_ALIAS}）。 */
@@ -3740,11 +3745,7 @@ public class ApiServer {
      * 具体分派在 {@link #callInner}，保持原实现不变。
      */
     private static String call(String site, String action, String body) throws Exception {
-        String base = site == null ? "" : site;
-        int h = base.indexOf('#');
-        if (h > 0) base = base.substring(0, h);
-        String pack = SITE_PACK.getOrDefault(base, "");
-        core.SiteCtx.set(site, pack);
+        core.SiteCtx.set(site, packOf(site));
         try {
             return callInner(site, action, body);
         } finally {
@@ -6029,11 +6030,26 @@ public class ApiServer {
      * **不回退基础包的表**——否则单包时没有的行为会在合并后冒出来，破坏
      * “独立能用 → 合并后仍一样”的承诺。基础包站点（无 _pack）才用顶层表。
      */
-    private static JSONArray tableForSite(String site, String name) {
-        String base = site == null ? "" : site;
+    /**
+     * 站点 → 所属包。
+     *
+     * <p>先按**运行时站点键**精确查（`AppRJ#2` 这种多实例键才是 SITE_PACK
+     * 里登记的那一项），查不到再剥掉 `#n` 按类名回退。原来只剥后查，
+     * 追加包里与基础包同类的站点会全部落回基础包的表——实测 B 包的
+     * `AppRJ#2` 解析用了基础包的 parses。
+     */
+    private static String packOf(String site) {
+        String s = site == null ? "" : site;
+        String pack = SITE_PACK.getOrDefault(s, "");
+        if (!pack.isEmpty()) return pack;
+        String base = s;
         int h = base.indexOf('#');
         if (h > 0) base = base.substring(0, h);
-        String pack = base.isEmpty() ? "" : SITE_PACK.getOrDefault(base, "");
+        return base.isEmpty() ? "" : SITE_PACK.getOrDefault(base, "");
+    }
+
+    private static JSONArray tableForSite(String site, String name) {
+        String pack = packOf(site);
         if (!pack.isEmpty()) {
             JSONObject packs = configTables().optJSONObject("_packs");
             JSONObject p = packs == null ? null : packs.optJSONObject(pack);
@@ -11205,17 +11221,23 @@ public class ApiServer {
     private static int iqiyiDurationOf(String tvId, int ep) {
         Integer cached = IQIYI_DURATION.get(tvId);
         if (cached != null && cached > 0) return cached;
-        // 探活：从第 2 片开始试，找到第一个不存在的分片
+        // 探活：从第 2 片开始试，找到第一个不存在的分片。
+        // ★ 必须有总截止时间：每片 connect/read 各 4s，29 片最坏 232s。
+        //   手选弹幕走的就是这条同步路径，会把一个 HTTP 线程占几分钟，
+        //   同时浏览器同源连接一直挂着 —— 视频分片和换线请求被拖死。
+        long deadline = System.currentTimeMillis() + 8_000L;
         int frag = 2;
-        while (frag <= 30) {   // 30 片 = 2.5 小时，足够任何正片
+        while (frag <= 30 && System.currentTimeMillis() < deadline) {
             String u = iqiyiBulletUrl(tvId, frag);
             String probe = fetchBulletProbe(u);
             if (probe == null) break;
             frag++;
         }
-        int seconds = (frag - 1) * 300;
+        boolean complete = frag > 30 || System.currentTimeMillis() < deadline;
+        int seconds = complete ? (frag - 1) * 300 : 45 * 60;
         if (seconds <= 0) seconds = 45 * 60;   // 探测全失败，保守默认 45 分钟
-        IQIYI_DURATION.put(tvId, seconds);
+        // 超时拿到的不是真实分片数，不能写缓存（否则整部剧都按 45 分钟算）
+        if (complete) IQIYI_DURATION.put(tvId, seconds);
         return seconds;
     }
 
@@ -13379,7 +13401,9 @@ public class ApiServer {
                 sendText(ex, 200, xml, "text/xml; charset=utf-8");
                 return;
             }
-            String body = fetchText(direct, 20_000);
+            // 手选直连源同样要短超时：20s 会把浏览器同源连接和 HTTP 线程
+            // 一起占住，视频分片/换线请求排在后面。10s 拿不到就回空 XML。
+            String body = fetchText(direct, 10_000);
             if (body == null || !body.contains("<d ")) body = "<?xml version=\"1.0\"?><i></i>";
             sendText(ex, 200, body, "text/xml; charset=utf-8");
             return;
@@ -15702,10 +15726,7 @@ public class ApiServer {
          */
         Map<String, String> q0 = query(ex);
         String site = q0.getOrDefault("site", "");
-        String base = site;
-        int h = base.indexOf('#');
-        if (h > 0) base = base.substring(0, h);
-        core.SiteCtx.set(site, base.isEmpty() ? "" : SITE_PACK.getOrDefault(base, ""));
+        core.SiteCtx.set(site, packOf(site));
         try {
             handleStreamInner(ex);
         } finally {
@@ -19894,7 +19915,12 @@ public class ApiServer {
                  * “默认 jar”必须落到它自己的站点上；站点自带 jar 的保留不动。
                  * _pack 是表隔离、类加载分组、检查更新、后续卸载的依据。
                  */
-                if (out.optString("jar", "").isEmpty()) {
+                /*
+                 * 只给 csp_ 站下放包顶层 jar。js/py 站的 api 是脚本地址，
+                 * 根本不走 jar；给它们盖一个 jar 只会让配置看起来“每个站
+                 * 都带 jar”，排查时误判成类加载问题。
+                 */
+                if (api.startsWith("csp_") && out.optString("jar", "").isEmpty()) {
                     String packJar = packSnap.optString("spider", "");
                     if (packJar.isEmpty()) packJar = packSnap.optString("spiderJvm", "");
                     if (!packJar.isEmpty()) {

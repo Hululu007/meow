@@ -429,12 +429,21 @@ public final class Jars {
             }
             JSONArray sites = cfg.optJSONArray("sites");
             if (sites == null) return;
+            /*
+             * 运行时站点键要跟 ApiServer.loadMultiInstances 的编号一致：
+             * 同类名第 1 个用类名、第 2 个起加 #n。按类名登记会让两个包
+             * 的同名站点互相覆盖（后导入的包顶掉前一个），这里必须用
+             * 完整站点键。
+             */
+            Map<String, Integer> seen = new java.util.LinkedHashMap<>();
             for (int i = 0; i < sites.length(); i++) {
                 JSONObject s = sites.optJSONObject(i);
                 if (s == null) continue;
                 String api = s.optString("api", "");
                 if (!api.startsWith("csp_")) continue;
                 String cls = api.substring(4);
+                int n = seen.merge(cls, 1, Integer::sum);
+                String siteKey = n == 1 ? cls : cls + "#" + n;
                 String pack = s.optString("_pack", "");
                 String packKey = pack.isEmpty() ? "base" : pack;
                 URLClassLoader main = PACK_MAIN.get(pack);
@@ -463,7 +472,7 @@ public final class Jars {
                     }
                     if (loader == null) loader = main;
                 }
-                if (loader != null) SITE_LOADERS.put(cls, loader);
+                if (loader != null) SITE_LOADERS.put(siteKey, loader);
             }
         } catch (Throwable t) {
             LogBuffer.warn("jar", "多包配置解析失败：" + t);
@@ -577,7 +586,14 @@ public final class Jars {
             // Android 的 ClassLoader 不暴露 getClassLoadingLock，直接锁实例
             synchronized (this) {
                 Class<?> c = findLoadedClass(name);
-                if (c == null && name != null && name.startsWith("com.github.catvod.spider.")) {
+                /*
+                 * spider 和 parser 都要子优先：站点级 jar 里可能同时带
+                 * 自己的 JsonXxx/MixXxx。只对 spider 子优先时，包主 jar
+                 * 有同名 parser 就会把站点 jar 的实现盖掉（实测）。
+                 */
+                if (c == null && name != null
+                        && (name.startsWith("com.github.catvod.spider.")
+                        || name.startsWith("com.github.catvod.parser."))) {
                     try {
                         c = findClass(name);
                     } catch (ClassNotFoundException ignored) {
@@ -591,12 +607,14 @@ public final class Jars {
         }
     }
 
-    /** 按站点取类：先站点所属包的 loader，再全局回退。 */
+    /** 按站点取类：先精确站点键，再剥 #n 回退，最后全局回退。 */
     public static Class<?> loadForSite(String site, String fqcn) {
-        String base = site == null ? "" : site;
+        String exact = site == null ? "" : site;
+        URLClassLoader l = SITE_LOADERS.get(exact);
+        String base = exact;
         int hash = base.indexOf('#');
         if (hash > 0) base = base.substring(0, hash);
-        URLClassLoader l = SITE_LOADERS.get(base);
+        if (l == null && !base.equals(exact)) l = SITE_LOADERS.get(base);
         if (l != null) {
             try {
                 return l.loadClass(fqcn);

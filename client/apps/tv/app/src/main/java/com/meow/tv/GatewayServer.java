@@ -618,6 +618,12 @@ public final class GatewayServer {
         // 名字不同，方法引用匹配不上（会报"不兼容的类型"）。
         Bridge.installClassLoader(fqcn -> LocalSpiderHost.loadClassFromJars(fqcn));
         /*
+         * 站点级钩子：shared ApiServer 取类时会带 site。不装的话它只能按
+         * 类名全局找，两个包的同名类会互相顶掉，站点级 jar 也会被扫成
+         * “全部 jar 先命中”。JVM 不装（它走 Jars.loadForSite）。
+         */
+        Bridge.installSiteClassLoader((site, fqcn) -> LocalSpiderHost.loadClassForSite(site, fqcn));
+        /*
          * 网关导入配置后，把端上第二张表（LocalSites/SharedPreferences）同步过来。
          *
          * ★ 两套表各管一半：网关表决定"有哪些站"，端上表决定"哪些 jar 能执行"。
