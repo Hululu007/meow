@@ -207,6 +207,25 @@ Rust `parse_ver` 与前端 `compareVer` 一致。远端版本高于 `installed.j
   清单解析容忍 BOM（PowerShell 5.1 会写），不 strip 会报
   `expected value at line 1 column 1`。
 
+### 3.6 下载线路与进度（PC，2026-12-08 对齐应用更新）
+
+- **候选顺序**来自 `%APPDATA%/com.meow.player/git-proxies.json`，格式
+  `{ "directFirst": bool, "proxies": ["https://…"] }`（兼容旧纯数组；缺
+  `directFirst` 按 `true`）。`true` = 直连第一、代理兜底；`false` = 代理优先，
+  直连仍保留在末尾兜底。设置页「先试直连」保存时会把该开关一起写给原生。
+- **慢线路切换**与 PC 应用更新、TV 同一口径：`--connect-timeout 15` +
+  `--speed-limit 32768 --speed-time 8`，8 秒平均低于 32KB/s → curl 退出码 28 →
+  换下一条候选。国内直连 release 资产常"能连上但只有几十 KB/s"，没有这条
+  永远等不到"失败才切换"。
+- **进度不解析 curl 输出**：`--progress-bar` 用 `\r` 刷新，`BufReader::lines()`
+  按 `\n` 切，整段下载只解析到一次（读条看起来卡死）。改为每 200ms 轮询落盘
+  文件大小，文案带实时速度。
+- 候选排序与进度换算的纯函数在 `client/apps/desktop/src-tauri/src/download_plan.rs`，
+  与 `appupdate.rs` 共用；本仓库 `cargo test` 跑不起来（GNU 测试二进制缺
+  comctl32 v6 manifest），验证方式见该文件头部注释。
+- 设置页的「测连通」只验证 raw 小文件的可达性与延迟，**不代表大文件下载速度**
+  （release 资产没有 CORS 头，WebView 里测不了吞吐）；下载过慢由上面的自动换线兜底。
+
 ---
 
 ## 三·五、故障排查：幽灵后端

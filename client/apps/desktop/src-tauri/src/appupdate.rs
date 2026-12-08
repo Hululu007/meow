@@ -30,11 +30,12 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+use crate::download_plan::{fmt_bytes, fmt_speed, progress_from};
 
 /// 清单里的单个包。只声明本模块用到的字段，其余忽略。
 ///
@@ -403,11 +404,13 @@ impl AppUpdater {
          * 口径（三端统一，TV 侧见 `AppUpdater.java` 的慢启动保护）。调整时一起改。
          */
         cmd.args([
+            "-sS",
             "-L",
             "--fail",
             "-C",
             "-",
-            "--progress-bar",
+            "--connect-timeout",
+            "15",
             "--speed-limit",
             "32768",
             "--speed-time",
@@ -425,28 +428,22 @@ impl AppUpdater {
         }
         let mut child = cmd.spawn().map_err(|e| format!("无法启动 curl：{e}"))?;
 
+        // curl 的错误信息在 stderr（-sS 只保留错误）。持续读到内存：失败时拼进
+        // 报错，同时避免管道写满把 curl 卡住。
+        let err_buf = Arc::new(Mutex::new(String::new()));
         if let Some(se) = child.stderr.take() {
-            let me = self.progress.clone();
-            let canc = cancel.clone();
+            let slot = err_buf.clone();
             std::thread::spawn(move || {
-                for line in std::io::BufReader::new(se).lines().map_while(Result::ok) {
-                    if canc.load(Ordering::SeqCst) {
+                use std::io::Read;
+                let mut reader = std::io::BufReader::new(se);
+                let mut buf = [0u8; 2048];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
                         break;
                     }
-                    if let Some(pct) = parse_curl_percent(&line) {
-                        let received = if size > 0 {
-                            ((pct / 100.0) * size as f64) as u64
-                        } else {
-                            0
-                        };
-                        *me.lock().unwrap() = UpdateProgress {
-                            stage: "downloading".into(),
-                            percent: pct,
-                            received,
-                            total: size,
-                            message: format!("下载中 {pct:.0}%"),
-                            path: String::new(),
-                        };
+                    let mut g = slot.lock().unwrap();
+                    if g.len() < 4096 {
+                        g.push_str(&String::from_utf8_lossy(&buf[..n]));
                     }
                 }
             });
@@ -459,7 +456,32 @@ impl AppUpdater {
             }
         }
 
+        let mut last_len = 0u64;
+        let mut last_tick = std::time::Instant::now();
         loop {
+            // 进度：轮询落盘大小。**不要解析 curl --progress-bar** —— 它用 `\r`
+            // 刷新，`BufReader::lines()` 按 `\n` 切，整段下载只解析到一次，
+            // 读条看起来停在起点（2026-12-08 与插件安装器一起修）。
+            if let Ok(md) = std::fs::metadata(out) {
+                let len = md.len();
+                let (pct, bps) = progress_from(len, size, last_len, last_tick.elapsed());
+                last_len = len;
+                last_tick = std::time::Instant::now();
+                let speed = fmt_speed(bps);
+                let message = if size > 0 {
+                    format!("下载中 {pct:.0}% · {speed}")
+                } else {
+                    format!("已下载 {} · {speed}", fmt_bytes(len))
+                };
+                self.set(UpdateProgress {
+                    stage: "downloading".into(),
+                    percent: pct,
+                    received: len,
+                    total: size,
+                    message,
+                    path: String::new(),
+                });
+            }
             let status = {
                 let mut g = self.active.lock().unwrap();
                 match g.as_mut().and_then(|a| a.child.as_mut()) {
@@ -476,12 +498,24 @@ impl AppUpdater {
                     return Err("已取消".into());
                 }
                 if !st.success() {
-                    // 退出码 28 = curl 的 timeout：这里只可能是 --speed-limit 触发，
-                    // 报得具体一点，用户/日志才看得出是"线路慢"而不是"下载坏了"
-                    return Err(match st.code() {
-                        Some(28) => "线路太慢（8 秒低于 32KB/s，已换下一条）".to_string(),
+                    // 28 = --connect-timeout 或 --speed-limit 触发；都表示"这条线路
+                    // 不通/太慢"，交给外层换下一条候选。
+                    let tail: String = err_buf
+                        .lock()
+                        .unwrap()
+                        .trim()
+                        .chars()
+                        .take(300)
+                        .collect();
+                    let mut msg = match st.code() {
+                        Some(28) => "线路超时或太慢（已换下一条）".to_string(),
                         c => format!("下载失败（curl 退出码 {}）", c.unwrap_or(-1)),
-                    });
+                    };
+                    if !tail.is_empty() {
+                        msg.push_str("：");
+                        msg.push_str(&tail);
+                    }
+                    return Err(msg);
                 }
                 break;
             }
@@ -912,31 +946,14 @@ fn find_curl() -> Result<PathBuf, String> {
     Err("找不到 curl.exe（需要 Windows 10 1803+，或把 curl 放进 PATH）".into())
 }
 
-/// 解析 `curl --progress-bar` 的输出行，取百分比。
-///
-/// 形如 `####  45.2% 12.3M 5s`。只认第一个 `%` 前面的数字：
-/// 后面的速度/剩余时间在小数点上会干扰，取最后一个 % 会拿到错的段。
-fn parse_curl_percent(line: &str) -> Option<f64> {
-    let idx = line.find('%')?;
-    let before = &line[..idx];
-    let start = before
-        .rfind(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    before[start..].parse::<f64>().ok()
-}
+/// 解析 `curl --progress-bar` 的百分比已在 2026-12-08 移除：
+/// curl 用 `\r` 刷新，`BufReader::lines()` 按 `\n` 切，整段下载只解析到一次。
+/// 进度改为轮询落盘文件大小（见 `download_blocking` 与 `download_plan::progress_from`）。
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn 百分比解析取第一个百分号前的数字() {
-        assert_eq!(parse_curl_percent("####  45.2% 12.3M 5s"), Some(45.2));
-        assert_eq!(parse_curl_percent(" 100.0%"), Some(100.0));
-        // 没有百分号的行（curl 的告警/错误）不能误判成进度
-        assert_eq!(parse_curl_percent("curl: (22) The requested URL returned error: 404"), None);
-    }
 
     #[test]
     fn 文件名净化挡住目录穿越() {

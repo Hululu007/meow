@@ -1,4 +1,5 @@
 mod appupdate;
+mod download_plan;
 mod installer;
 mod mcp;
 mod plugins;
@@ -649,35 +650,55 @@ fn git_proxies_path() -> Option<std::path::PathBuf> {
     installer_token_path().and_then(|p| p.parent().map(|d| d.join("git-proxies.json")))
 }
 
-#[tauri::command]
-fn git_proxies_get() -> Vec<String> {
-    let Some(p) = git_proxies_path() else { return Vec::new() };
-    let Ok(t) = std::fs::read_to_string(p) else { return Vec::new() };
-    serde_json::from_str::<Vec<String>>(t.trim_start_matches('\u{feff}'))
-        .unwrap_or_default()
-        .into_iter()
+fn clean_proxies(list: Vec<String>) -> Vec<String> {
+    list.into_iter()
         .map(|x| x.trim().to_string())
         .filter(|x| x.starts_with("https://") && !x.chars().any(|c| c.is_whitespace()))
         .collect()
 }
 
+/// 只返回前缀列表（不含「先试直连」）。兼容新旧两种文件格式：
+/// 新格式 `{ directFirst, proxies: [] }`，旧格式就是纯数组。
 #[tauri::command]
-fn git_proxies_set(proxies: Vec<String>) -> Result<(), String> {
+fn git_proxies_get() -> Vec<String> {
+    let Some(p) = git_proxies_path() else { return Vec::new() };
+    let Ok(t) = std::fs::read_to_string(p) else { return Vec::new() };
+    let t = t.trim_start_matches('\u{feff}');
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(t) {
+        if let Some(list) = v.get("proxies").and_then(|x| x.as_array()) {
+            return clean_proxies(
+                list.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect(),
+            );
+        }
+        if let Some(list) = v.as_array() {
+            return clean_proxies(
+                list.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect(),
+            );
+        }
+    }
+    Vec::new()
+}
+
+/// 写入加速配置。`direct_first` 是设置页的「先试直连」——
+/// 2026-12-08 起原生的插件安装器也读它（此前只写前缀列表，开关对 PC 下载无效）。
+#[tauri::command]
+fn git_proxies_set(direct_first: bool, proxies: Vec<String>) -> Result<(), String> {
     let p = git_proxies_path().ok_or("找不到应用数据目录")?;
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("建目录失败：{e}"))?;
     }
-    let list: Vec<String> = proxies
-        .into_iter()
-        .map(|x| x.trim().to_string())
-        .filter(|x| x.starts_with("https://") && !x.chars().any(|c| c.is_whitespace()))
-        .collect();
-    if list.is_empty() {
-        let _ = std::fs::remove_file(&p);
-        return Ok(());
-    }
-    let out = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-    std::fs::write(&p, out).map_err(|e| format!("写加速列表失败：{e}"))
+    let list = clean_proxies(proxies);
+    // 空列表也落盘：保留 directFirst 偏好，用户下次只填前缀时不用重新勾。
+    let out = serde_json::json!({
+        "directFirst": direct_first,
+        "proxies": list,
+    });
+    let text = serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?;
+    std::fs::write(&p, text).map_err(|e| format!("写加速列表失败：{e}"))
 }
 
 /// 读清单原文（JSON 文本）。前端自己 parse —— 它要先按平台挑 `meow-pc`/`meow-tv`，

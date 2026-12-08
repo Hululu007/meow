@@ -31,11 +31,12 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+use crate::download_plan::{expand_public_candidates, fmt_bytes, fmt_speed, progress_from};
 
 // ---------------------------------------------------------------- 索引结构
 
@@ -248,61 +249,7 @@ fn manifest_url_candidates(src: &str) -> Vec<String> {
 
 /// 是否是允许挂公共代理的公开 GitHub 地址。
 ///
-/// <p>只覆盖 raw / release 资产；`api.github.com` **不在内**——清单/资产走 API
-/// 端点时通常带 token，公共代理不会转发 Authorization（实测 403/404）。
-fn is_public_github_url(url: &str) -> bool {
-    let u = url.to_ascii_lowercase();
-    if u.starts_with("https://raw.githubusercontent.com/")
-        || u.starts_with("https://gist.githubusercontent.com/")
-    {
-        return true;
-    }
-    if u.starts_with("https://github.com/") {
-        return u.contains("/releases/download/") || u.contains("/releases/latest/download/");
-    }
-    // 公开仓的 API（匿名）也可以走代理；私有仓在 expand 里已因 token 非空短路
-    if u.starts_with("https://api.github.com/") {
-        return u.contains("/releases/");
-    }
-    false
-}
-
-fn apply_proxy_prefix(prefix: &str, url: &str) -> Option<String> {
-    let p = prefix.trim();
-    if !p.starts_with("https://") || p.chars().any(|c| c.is_whitespace()) {
-        return None;
-    }
-    if p.contains("{url}") {
-        return Some(p.replace("{url}", url));
-    }
-    if p.ends_with('/') {
-        Some(format!("{p}{url}"))
-    } else {
-        Some(format!("{p}/{url}"))
-    }
-}
-
-/// 公开地址 → 直连 + 代理候选；私有/非 GitHub 原样返回。
-fn expand_public_candidates(url: &str, proxies: &[String]) -> Vec<String> {
-    // ★ 不要再判 source_token()（2026-11-27）：公开库根本不需要 token，但历史上
-    //   只要 token 文件存在这里就「只走直连」→ 直连 objects.githubusercontent.com
-    //   一抖动就整条失败（curl 35，实测连 drpy/apiserver 能下、node/pyrt 挂）。
-    //   token 的边界由 download_one 里的 token_allowed_for 保证：只发给 GitHub
-    //   自己的域名，代理候选天然不带凭证；私有源的直连（带 token）排第一，成功即停。
-    if !is_public_github_url(url) {
-        return vec![url.to_string()];
-    }
-    let mut out = vec![url.to_string()];
-    let mut seen: std::collections::HashSet<String> = out.iter().cloned().collect();
-    for p in proxies {
-        if let Some(u) = apply_proxy_prefix(p, url) {
-            if seen.insert(u.clone()) {
-                out.push(u);
-            }
-        }
-    }
-    out
-}
+/// 实现在 `download_plan.rs`（与应用更新共用，含候选顺序与进度换算）。
 
 /// 是不是 GitHub 的 release 端点（`.../releases/latest` 或 `.../releases/tags/<tag>`）。
 ///
@@ -440,7 +387,11 @@ fn http_get_text_retry(url: &str) -> Result<String, String> {
 }
 
 /// 取清单文本：按候选顺序拉，第一个成功的返回。
-fn fetch_manifest_text(src: &str, proxies: &[String]) -> Result<String, String> {
+fn fetch_manifest_text(
+    src: &str,
+    proxies: &[String],
+    direct_first: bool,
+) -> Result<String, String> {
     let public = source_token().trim().is_empty();
 
     // ★ GitHub release 端点：先取 release JSON，再取里面 packages.json 资产
@@ -448,7 +399,7 @@ fn fetch_manifest_text(src: &str, proxies: &[String]) -> Result<String, String> 
         let rel = {
             let mut last = String::new();
             let mut ok = None;
-            for u in expand_public_candidates(src, proxies) {
+            for u in expand_public_candidates(src, proxies, direct_first) {
                 match http_get_text_retry(&u) {
                     Ok(t) => { ok = Some(t); break; }
                     Err(e) => last = e,
@@ -461,7 +412,7 @@ fn fetch_manifest_text(src: &str, proxies: &[String]) -> Result<String, String> 
             format!("该 release 里没有 {name} 资产（发版时 sync-packages 应上传它）：{src}")
         })?;
         let mut last = String::new();
-        for u in expand_public_candidates(&asset_url, proxies) {
+        for u in expand_public_candidates(&asset_url, proxies, direct_first) {
             match http_get_text_retry(&u) {
                 Ok(t) => return Ok(t),
                 Err(e) => last = e,
@@ -473,7 +424,7 @@ fn fetch_manifest_text(src: &str, proxies: &[String]) -> Result<String, String> 
     let cands = manifest_url_candidates(src);
     let mut last_err = String::new();
     for base in cands.iter() {
-        for url in expand_public_candidates(base, proxies) {
+        for url in expand_public_candidates(base, proxies, direct_first) {
             match http_get_text_retry(&url) {
                 Ok(t) => return Ok(t),
                 Err(e) => {
@@ -598,25 +549,46 @@ impl Installer {
         }
     }
 
-    /// 全局 GitHub 加速前缀（由设置页写入 git-proxies.json）。
+    /// 全局 GitHub 加速配置（由设置页写入 git-proxies.json）。
+    ///
+    /// 格式：`{ "directFirst": bool, "proxies": ["https://…"] }`；
+    /// **兼容旧格式（纯数组）**：老用户文件里没有开关，按"先试直连"处理。
     /// 只接受 https://；坏数据直接忽略，不让一个手改文件把下载打死。
-    fn git_proxies(&self) -> Vec<String> {
+    fn git_accel(&self) -> (bool, Vec<String>) {
+        fn default_direct_first() -> bool {
+            true
+        }
+        #[derive(Deserialize)]
+        struct Cfg {
+            #[serde(default = "default_direct_first", rename = "directFirst")]
+            direct_first: bool,
+            #[serde(default)]
+            proxies: Vec<String>,
+        }
+        let clean = |list: Vec<String>| -> Vec<String> {
+            list.into_iter()
+                .map(|x| x.trim().to_string())
+                .filter(|x| x.starts_with("https://") && !x.chars().any(|c| c.is_whitespace()))
+                .collect()
+        };
         let p = self.app_data.join("git-proxies.json");
         let Ok(text) = std::fs::read_to_string(p) else {
-            return Vec::new();
+            return (true, Vec::new());
         };
-        let Ok(list) = serde_json::from_str::<Vec<String>>(text.trim_start_matches('\u{feff}')) else {
-            return Vec::new();
-        };
-        list.into_iter()
-            .map(|x| x.trim().to_string())
-            .filter(|x| x.starts_with("https://") && !x.chars().any(|c| c.is_whitespace()))
-            .collect()
+        let text = text.trim_start_matches('\u{feff}');
+        if let Ok(c) = serde_json::from_str::<Cfg>(text) {
+            return (c.direct_first, clean(c.proxies));
+        }
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(text) {
+            return (true, clean(list));
+        }
+        (true, Vec::new())
     }
 
-    /// 下载候选：公开 GitHub 地址 → 直连 + 代理；私有/其它源原样。
+    /// 下载候选：公开 GitHub 地址 → 按「先试直连」排序的候选；私有/其它源原样。
     fn download_candidates(&self, url: &str) -> Vec<String> {
-        expand_public_candidates(url, &self.git_proxies())
+        let (direct_first, proxies) = self.git_accel();
+        expand_public_candidates(url, &proxies, direct_first)
     }
 
     pub fn source(&self) -> String {
@@ -738,7 +710,8 @@ impl Installer {
     /// 测试某个源是否可达（拉一次清单并回报包数）。
     pub fn test_source(&self, url: &str) -> Result<String, String> {
         let normalized = normalize_source(url)?;
-        let body = fetch_manifest_text(&normalized, &self.git_proxies())?;
+        let (direct_first, proxies) = self.git_accel();
+        let body = fetch_manifest_text(&normalized, &proxies, direct_first)?;
         let body = body.trim_start_matches('\u{feff}');
         let idx: Index =
             serde_json::from_str(body).map_err(|e| format!("清单格式不对: {e}"))?;
@@ -849,7 +822,10 @@ impl Installer {
             // 源地址两种写法都支持：
             //   http://host:8099/                  → 依次试 packages.json / index.json
             //   http://host:8099/packages.json     → 直接用
-            fetch_manifest_text(&src, &self.git_proxies())?
+            {
+                let (direct_first, proxies) = self.git_accel();
+                fetch_manifest_text(&src, &proxies, direct_first)?
+            }
         };
         // 容错 BOM：PowerShell 5.1 的 -Encoding UTF8 / 某些编辑器会写 BOM，
         // serde_json 遇到会报 "expected value at line 1 column 1"。
@@ -1000,10 +976,25 @@ impl Installer {
             let _ = std::fs::remove_dir_all(&tmp);
         }
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        extract_zip(&zip_path, &tmp)?;
+        // 解压/校验/落位任何一步失败都要清掉暂存目录：解压被安全软件拦或包结构
+        // 不对时，半套 JRE（约 61MB）会永久留在 plugins.d，重试越积越多
+        // （与 import_zip 同一处理）。
+        let res = self.install_from_tmp(id, &entry, &zip_path, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        res
+    }
+
+    fn install_from_tmp(
+        &self,
+        id: &str,
+        entry: &PackageInfo,
+        zip: &Path,
+        tmp: &Path,
+    ) -> Result<InstalledInfo, String> {
+        extract_zip(zip, tmp)?;
 
         // 结构校验：zip 里可能多包了一层目录
-        let plugin_root = find_plugin_root(&tmp)
+        let plugin_root = find_plugin_root(tmp)
             .ok_or_else(|| "包结构不对：找不到 manifest.json".to_string())?;
         validate_manifest(&plugin_root, id)?;
 
@@ -1057,8 +1048,7 @@ impl Installer {
             }
             return Err(format!("安装失败（已回滚）: {e}"));
         }
-        // tmp 里若还有残留（多包一层目录的情况）清掉
-        let _ = std::fs::remove_dir_all(&tmp);
+        // tmp 由外层统一清理（成功/失败都删），这里不再单独处理
 
         let info = InstalledInfo {
             version: entry.version.clone(),
@@ -1115,8 +1105,16 @@ impl Installer {
         ));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        extract_zip(zip_path, &tmp)?;
-        let root = find_plugin_root(&tmp).ok_or("包结构不对：找不到 manifest.json")?;
+        // 任何一步失败都要清掉临时目录：解压被安全软件拦时半套文件会留在
+        // plugins.d 里（一次失败残留约 61MB），反复重试越积越多。
+        let res = self.import_zip_into(zip_path, &tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        res
+    }
+
+    fn import_zip_into(&self, zip_path: &Path, tmp: &Path) -> Result<String, String> {
+        extract_zip(zip_path, tmp)?;
+        let root = find_plugin_root(tmp).ok_or("包结构不对：找不到 manifest.json")?;
         let id = read_manifest_id(&root)?;
         // 自己装的包没有远端 sha256 可对比，用实际文件 hash 记录
         let hash = sha256_file(zip_path)?;
@@ -1146,7 +1144,6 @@ impl Installer {
             }
             return Err(format!("导入失败（已回滚）: {e}"));
         }
-        let _ = std::fs::remove_dir_all(&tmp);
         {
             let mut g = self.installed.lock().unwrap();
             g.entries.insert(
@@ -1296,15 +1293,35 @@ impl Installer {
         let curl = find_curl()?;
         let tok = source_token();
         let mut dl = Command::new(&curl);
-        // -L 跟随重定向（GitHub Releases 会 302 到 CDN）
-        // -C -  断点续传
-        // --fail  HTTP >=400 直接失败，不把错误页当内容
-        // --progress-bar 输出到 stderr，下面解析
-        dl.args(["-L", "--fail", "-C", "-", "--progress-bar", "-o"])
-            .arg(out)
-            .arg(u);
-        // 紧邻构造点压窗口：放到下面那些条件头之后会漏读（维护时容易看漏）
+        // 紧邻构造点压窗口：门禁 pc-command-nonblocking 只扫构造点附近，
+        // 放到下面那些条件头之后会漏判（也会漏配，装插件时弹黑框）。
         crate::proc::quiet(&mut dl);
+        /*
+         * 参数与 appupdate.rs 对齐（2026-12-08）：
+         *   -sS            静默进度、保留错误（进度改由下面的循环轮询文件大小）
+         *   --speed-limit 32768 --speed-time 8
+         *                  8 秒平均低于 32KB/s 就让 curl 以退出码 28 结束 → 换下一条。
+         *                  国内直连 release 资产常"能连上但只剩几十 KB/s"，不报错就
+         *                  永远不会触发"失败才换线路"，包就这样慢慢爬完。
+         *   --connect-timeout 15
+         *                  TLS/DNS 卡死时首包永远不来，没有它只能等用户手动取消。
+         */
+        dl.args([
+            "-sS",
+            "-L",
+            "--fail",
+            "-C",
+            "-",
+            "--connect-timeout",
+            "15",
+            "--speed-limit",
+            "32768",
+            "--speed-time",
+            "8",
+            "-o",
+        ])
+        .arg(out)
+        .arg(u);
         // 私有仓（GitHub 私有 repo 的 release 资产）必须带 token，否则 404。
         // ★ 但只发给 GitHub 自己的域名 —— 源指向自建服务器时不该收到用户的 PAT。
         if !tok.trim().is_empty() && token_allowed_for(u) {
@@ -1326,32 +1343,22 @@ impl Installer {
             .spawn()
             .map_err(|e| format!("无法启动 curl: {e}"))?;
 
-        let stderr = child.stderr.take();
-        if let Some(se) = stderr {
-            let me = self.progress.clone();
-            let id = id.to_string();
-            let total_hint = entry.size;
-            let canc = cancel.clone();
+        // curl 的错误信息在 stderr（-sS 只保留错误）。持续读到内存：失败时拼进
+        // 报错，同时避免管道写满把 curl 卡住。
+        let err_buf = Arc::new(Mutex::new(String::new()));
+        if let Some(se) = child.stderr.take() {
+            let slot = err_buf.clone();
             std::thread::spawn(move || {
-                let reader = std::io::BufReader::new(se);
-                for line in reader.lines().map_while(Result::ok) {
-                    if canc.load(Ordering::SeqCst) {
+                use std::io::Read;
+                let mut reader = std::io::BufReader::new(se);
+                let mut buf = [0u8; 2048];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
                         break;
                     }
-                    // curl --progress-bar 形如：
-                    //   "####  45.2% 12.3M 5s"
-                    if let Some(pct) = parse_curl_percent(&line) {
-                        let total = total_hint;
-                        let received = ((pct / 100.0) * total as f64) as u64;
-                        let mut g = me.lock().unwrap();
-                        *g = Progress {
-                            id: id.clone(),
-                            stage: "downloading".into(),
-                            percent: pct,
-                            received,
-                            total,
-                            message: format!("下载中 {pct:.0}%"),
-                        };
+                    let mut g = slot.lock().unwrap();
+                    if g.len() < 4096 {
+                        g.push_str(&String::from_utf8_lossy(&buf[..n]));
                     }
                 }
             });
@@ -1363,8 +1370,33 @@ impl Installer {
                 a.child = Some(child);
             }
         }
+        let mut last_len = 0u64;
+        let mut last_tick = std::time::Instant::now();
         // 等结束
         loop {
+            // 进度：轮询落盘大小。**不要解析 curl --progress-bar** —— 它用 `\r`
+            // 刷新，`BufReader::lines()` 按 `\n` 切，实测一段 4.3MB 下载的输出里
+            // CR=17 / LF=1，整段只解析到一次 → 读条看起来停在起点（2026-12-08）。
+            if let Ok(md) = std::fs::metadata(out) {
+                let len = md.len();
+                let (pct, bps) = progress_from(len, entry.size, last_len, last_tick.elapsed());
+                last_len = len;
+                last_tick = std::time::Instant::now();
+                let speed = fmt_speed(bps);
+                let message = if entry.size > 0 {
+                    format!("下载中 {pct:.0}% · {speed}")
+                } else {
+                    format!("已下载 {} · {speed}", fmt_bytes(len))
+                };
+                self.set_progress(Progress {
+                    id: id.to_string(),
+                    stage: "downloading".into(),
+                    percent: pct,
+                    received: len,
+                    total: entry.size,
+                    message,
+                });
+            }
             let done = {
                 let mut g = self.active.lock().unwrap();
                 match g.as_mut().and_then(|a| a.child.as_mut()) {
@@ -1395,7 +1427,23 @@ impl Installer {
                 }
                 if !st.success() {
                     let _ = std::fs::remove_file(out);
-                    let msg = format!("下载失败（curl 退出码 {}）", st.code().unwrap_or(-1));
+                    let tail: String = err_buf
+                        .lock()
+                        .unwrap()
+                        .trim()
+                        .chars()
+                        .take(300)
+                        .collect();
+                    let mut msg = match st.code() {
+                        // 28 = --connect-timeout 或 --speed-limit 触发：属于"这条线路
+                        // 不通/太慢"，外层会换下一条候选。
+                        Some(28) => "线路超时或太慢（已换下一条）".to_string(),
+                        c => format!("下载失败（curl 退出码 {}）", c.unwrap_or(-1)),
+                    };
+                    if !tail.is_empty() {
+                        msg.push_str("：");
+                        msg.push_str(&tail);
+                    }
                     self.fail(id, &msg);
                     return Err(msg);
                 }
@@ -1635,12 +1683,29 @@ fn extract_zip(zip: &Path, dest: &Path) -> Result<(), String> {
     crate::proc::quiet(&mut cmd);
     let out = cmd.output().map_err(|e| format!("解压失败: {e}"))?;
     if !out.status.success() {
-        return Err(format!(
-            "解压失败: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+        return Err(extract_failure_message(
+            &String::from_utf8_lossy(&out.stderr),
+            dest,
         ));
     }
     Ok(())
+}
+
+/// 解压失败的错误文本。权限类失败要补「目标目录 + 安全软件」提示：
+/// 360 等会把「应用往 AppData 释放整套 JRE（exe+dll+jar）」判成木马释放器，
+/// 命中后由文件过滤驱动拒绝后续写入，报文就是 Permission denied
+/// （实测 2026-12-08 用户反馈，退出安全软件后同一包同一目录立刻正常）。
+/// 把目标目录点名，用户才知道该给哪个目录加白。
+fn extract_failure_message(stderr: &str, dest: &Path) -> String {
+    let stderr = stderr.trim();
+    let mut msg = format!("解压失败: {stderr}");
+    if stderr.contains("Permission denied") || stderr.contains("Access is denied") {
+        msg.push_str(&format!(
+            "\n\n目标目录写入被拒绝：{}\n常见原因是 360 等安全软件拦截了本应用释放插件文件。请把该目录加入安全软件的信任/白名单（或临时关闭实时防护）后重试。",
+            dest.display()
+        ));
+    }
+    msg
 }
 
 /// zip 里可能把内容包了一层目录（如 `apiserver/manifest.json`），
@@ -1691,22 +1756,6 @@ fn validate_manifest(dir: &Path, expect_id: &str) -> Result<(), String> {
         return Err("manifest 缺少 exec".into());
     }
     Ok(())
-}
-
-/// 解析 curl --progress-bar 的百分比。
-fn parse_curl_percent(line: &str) -> Option<f64> {
-    // 形如 "# 45.2%" 或 " 45.2%"
-    let idx = line.find('%')?;
-    let before = &line[..idx];
-    let num: String = before
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit() || *c == '.')
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    num.parse::<f64>().ok()
 }
 
 /// 极简 HTTP GET，只用于拉小文件（清单）。

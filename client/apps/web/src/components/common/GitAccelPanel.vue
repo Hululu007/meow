@@ -53,7 +53,9 @@ function syncNative(): void {
       .__TAURI_INTERNALS__?.invoke
     if (typeof inv !== 'function') return
     const prefixes = enabledProxyPrefixes(accel, 'pluginSource')
-    void inv('git_proxies_set', { proxies: prefixes }).catch(() => {})
+    // directFirst 必须一起过去：PC 原生安装器按它决定「直连 vs 代理」谁先试
+    // （2026-12-08 之前只传前缀，开关对插件下载无效）。
+    void inv('git_proxies_set', { directFirst: accel.directFirst, proxies: prefixes }).catch(() => {})
   } catch {
     /* 非 PC 端 */
   }
@@ -151,7 +153,7 @@ function move(index: number, dir: -1 | 1): void {
 async function testProxy(p: GitProxy): Promise<void> {
   if (testingId.value) return
   testingId.value = p.id
-  testMsg[p.id] = '测试中…'
+  testMsg[p.id] = '检测中…'
   const r = await testProxyPrefix(p.prefix)
   testMsg[p.id] = r.ok ? `通过 ${r.ms}ms` : `失败${r.status ? ` HTTP ${r.status}` : ''}${r.error ? ` ${r.error}` : ''}`
   testingId.value = ''
@@ -187,6 +189,10 @@ onMounted(() => {
     <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
       只对公开地址生效（raw / release 资产 / 公开 API）。私有仓的 token 请求仍走直连，
       不经过任何代理。列表顺序就是尝试顺序。
+    </p>
+    <p class="mt-0.5 text-[11px] leading-relaxed text-ink-3">
+      「测连通」只验证 raw 小文件可达性与延迟，<span class="text-ink-2">不代表大文件下载速度</span>；
+      下载连续 8 秒低于 32KB/s 会自动换下一条线路。
     </p>
 
     <div v-if="props.showToken" class="mt-2 flex items-center gap-2">
@@ -248,7 +254,7 @@ onMounted(() => {
           :disabled="!!testingId"
           @click="testProxy(p)"
         >
-          {{ testingId === p.id ? '测试中…' : '测试' }}
+          {{ testingId === p.id ? '检测中…' : '测连通' }}
         </button>
         <span v-if="testMsg[p.id]" class="text-[10px] text-ink-3">{{ testMsg[p.id] }}</span>
         <button v-if="!p.builtin" class="set-btn set-btn--ghost" @click="startEdit(p)">
