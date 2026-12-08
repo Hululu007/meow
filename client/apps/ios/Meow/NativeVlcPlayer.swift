@@ -400,9 +400,12 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
                     "if(window.meowIos)window.meowIos.volume=\(v)", completionHandler: nil)
                 // 进播放页先对齐一次图标/滑块（系统可能已被物理键改过）
                 pushVolumeToControl(v, force: true)
-            } else {
-                SystemVolume.detach()
             }
+            /*
+             * false 不摘：原生播放器整场保持挂载 —— 控制层是脉冲式开关，
+             * 摘掉后 SystemVolume.current() 在会话不活跃时读不到系统音量，
+             * 硬件音量键就同步不到 UI（2026-12-08 真机实报）。退出时统一 detach。
+             */
         case "brightness":
             // 负数 = 还原进页前的亮度
             SystemBrightness.set((value as? NSNumber)?.intValue ?? -1)
@@ -647,13 +650,21 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
      */
     private func startVolumeSync() {
         guard volumePollTimer == nil else { return }
+        /*
+         * 整场挂住 MPVolumeView：
+         * - 控制层的 volumeHud 是「脉冲式」的（显示完就摘），摘掉后
+         *   SystemVolume.current() 在会话不活跃时读不到系统音量，硬件键就同步不到 UI；
+         * - 挂住期间 MPVolumeView 会抑制系统音量 HUD（播放器自己有音量条）。
+         * 退出播放器时统一 detach。
+         */
+        SystemVolume.attach()
         volumeObservation = AVAudioSession.sharedInstance().observe(
             \.outputVolume, options: [.new]
         ) { [weak self] _, change in
             guard let self, let v = change.newValue else { return }
             self.pushVolumeToControl(Int((v * 100).rounded()))
         }
-        volumePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
+        volumePollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) {
             [weak self] _ in
             self?.pushVolumeToControl()
         }
@@ -696,6 +707,8 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         stopVolumeSync()
+        // 播放器整场挂着的 MPVolumeView 在这里摘掉，系统音量 HUD 恢复
+        SystemVolume.detach()
         tickTimer?.invalidate()
         tickTimer = nil
         // 兜底：不是走 finish 的消失路径也要停掉进度回传（否则 runloop 里留一个死定时器）
@@ -1278,6 +1291,7 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         didFinish = true
         if Self.activePlayer === self { Self.activePlayer = nil }
         stopVolumeSync()
+        SystemVolume.detach()
         tickTimer?.invalidate()
         tickTimer = nil
         hideControlsWork?.cancel()
