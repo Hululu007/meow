@@ -100,9 +100,22 @@ export const useAppStore = defineStore('app', {
   }),
 
   getters: {
-    /** 有 ext 的站点优先展示（通常可用性更好） */
+    /** 有 ext 的站点优先展示（通常可用性更好）；豆瓣固定第一，追加包按顺序 */
     sortedSites(state): Site[] {
       return [...state.sites].sort((a, b) => {
+        /*
+         * 内置豆瓣固定第一（用户 2026-12-08 口径）：它是唯一不依赖源包的基础入口，
+         * 不参与包排序/健康沉底，保证任何时候都在下拉最上面。
+         */
+        if (a.key === 'Douban' && b.key !== 'Douban') return -1
+        if (b.key === 'Douban' && a.key !== 'Douban') return 1
+        /*
+         * 多包：基础包（无 packOrder）在前，追加包按追加顺序（1、2…）；
+         * 同包内再按健康/ext/名称排。
+         */
+        const ap = a.packOrder ?? 0
+        const bp = b.packOrder ?? 0
+        if (ap !== bp) return ap - bp
         // 被跳过的源沉到底：自动降级与手动停用都是"当前不参与聚合"的状态，
         // 只认 degraded 会让手动停用的源仍混在可用源里（用户以为它还在用）
         const ad = a.health?.degraded || a.health?.disabled ? 1 : 0

@@ -40,12 +40,11 @@ describe('源导入：切换为主、并入为辅', () => {
     expect(fnBody('async function pickImportHistory')).toContain("importMode.value = 'replace'")
   })
 
-  it('并入 + 两边 jar 不同：禁用并入，只指向「切换」', () => {
+  it('并入 + 两边 jar 不同：允许并入，新站用自己的程序包/表', () => {
     expect(view).toContain(':disabled="mergeBlocked"')
-    expect(view).toContain('并入（程序包不同，部分站会失效）')
     expect(view).toContain('并入（追加）')
     expect(view).toContain('切换（替换）')
-    expect(view).toContain('要用它请选「切换（替换）」。')
+    expect(view).toContain('新站会使用它自己的程序包和表')
     // "点并入偷偷换成配置的 jar" 那版交互已撤（用户看不出自己按的是另一件事）
     expect(view).not.toContain('function chooseMerge()')
     expect(view).not.toContain('并入（会换 jar）')

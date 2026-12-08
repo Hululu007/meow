@@ -40,6 +40,16 @@ public final class Jars {
 
     /** 已就绪的 loader，按配置出现顺序尝试 */
     private static final List<URLClassLoader> LOADERS = new ArrayList<>();
+    /*
+     * 多包：每个包一组 loader（main + ext），站点按 _pack / 站点 jar 定位。
+     * 不能只留一个全局列表——同名类全局先命中会让 B 包用上 A 包的实现。
+     */
+    private static final Map<String, URLClassLoader> MAIN_LOADERS = new java.util.LinkedHashMap<>();
+    private static final Map<String, URLClassLoader> EXT_LOADERS = new java.util.LinkedHashMap<>();
+    private static final Map<String, URLClassLoader> PACK_MAIN = new java.util.LinkedHashMap<>();
+    private static final Map<String, String> PACK_SPEC = new java.util.LinkedHashMap<>();
+    private static final Map<String, URLClassLoader> SITE_LOADERS = new java.util.LinkedHashMap<>();
+    private static volatile String BASE_SPEC = "";
     private static volatile boolean hookInstalled;
 
     /**
@@ -52,6 +62,8 @@ public final class Jars {
     public static final class Status {
         public String spec = "";
         public String name = "";
+        /** 所属包 id（base 或 _packs 的 id），多包日志/状态分组用 */
+        public String pack = "";
         public boolean ok;
         /** md5 与配置一致；配置没写 md5 时视为 true */
         public boolean md5Ok = true;
@@ -67,6 +79,7 @@ public final class Jars {
             JSONObject o = new JSONObject();
             o.put("spec", spec);
             o.put("name", name);
+            if (!pack.isEmpty()) o.put("pack", pack);
             o.put("ok", ok);
             o.put("md5Ok", md5Ok);
             o.put("bytes", bytes);
@@ -375,71 +388,257 @@ public final class Jars {
         synchronized (Jars.class) {
             STATUS.clear();
         }
-        for (String spec : collect()) {
-            Status st = new Status();
-            st.spec = spec;
-            try {
-                File f = prepare(spec);
-                if (f == null) {
-                    st.error = "没有本地文件";
-                    addStatus(st);
-                    continue;
+        mountAllPacks();
+        installHook();
+    }
+
+    // ---------------------------------------------------------------- 多包挂载
+
+    /**
+     * 按配置里的 `_packs` / `_pack` 建“包分组”loader。
+     *
+     * <p>每个包：main（spiderJvm 优先，回退 spider）为父，站点 ext jar 为子。
+     * 这样 ext 引用自己包主 jar 的 Init/Proxy/工具类能解析；站点按 _pack
+     * 定位 loader，同名类不再全局先到先得。
+     */
+    private static void mountAllPacks() {
+        MAIN_LOADERS.clear();
+        EXT_LOADERS.clear();
+        PACK_MAIN.clear();
+        PACK_SPEC.clear();
+        SITE_LOADERS.clear();
+        BASE_SPEC = "";
+        try {
+            String txt = DataPaths.read("config.sites.json");
+            if (txt == null || txt.trim().isEmpty()) return;
+            JSONObject cfg = new JSONObject(txt);
+            BASE_SPEC = jvmSpec(cfg);
+            URLClassLoader base = mountMain(BASE_SPEC, "base");
+            JSONObject packs = cfg.optJSONObject("_packs");
+            if (packs != null) {
+                java.util.Iterator<String> it = packs.keys();
+                while (it.hasNext()) {
+                    String id = it.next();
+                    JSONObject p = packs.optJSONObject(id);
+                    if (p == null) continue;
+                    String spec = jvmSpec(p);
+                    PACK_SPEC.put(id, spec);
+                    URLClassLoader l = mountMain(spec, id);
+                    if (l != null) PACK_MAIN.put(id, l);
                 }
-                st.bytes = f.length();
-                st.name = f.getName();
-                st.md5Ok = LAST_MD5_OK;
-                st.md5Expected = LAST_MD5_EXPECTED;
-                st.md5Actual = LAST_MD5_ACTUAL;
-                String enc = detectEncrypted(f);
-                if (!enc.isEmpty()) {
-                    st.encrypted = true;
-                    st.encryptedReason = enc;
+            }
+            JSONArray sites = cfg.optJSONArray("sites");
+            if (sites == null) return;
+            /*
+             * 运行时站点键要跟 ApiServer.loadMultiInstances 的编号一致：
+             * 同类名第 1 个用类名、第 2 个起加 #n。按类名登记会让两个包
+             * 的同名站点互相覆盖（后导入的包顶掉前一个），这里必须用
+             * 完整站点键。
+             */
+            Map<String, Integer> seen = new java.util.LinkedHashMap<>();
+            for (int i = 0; i < sites.length(); i++) {
+                JSONObject s = sites.optJSONObject(i);
+                if (s == null) continue;
+                String api = s.optString("api", "");
+                if (!api.startsWith("csp_")) continue;
+                String cls = api.substring(4);
+                int n = seen.merge(cls, 1, Integer::sum);
+                String siteKey = n == 1 ? cls : cls + "#" + n;
+                String pack = s.optString("_pack", "");
+                String packKey = pack.isEmpty() ? "base" : pack;
+                URLClassLoader main = PACK_MAIN.get(pack);
+                if (main == null) main = base;
+                String mainSpec = pack.isEmpty() ? BASE_SPEC : PACK_SPEC.getOrDefault(pack, BASE_SPEC);
+                String jar = s.optString("jar", "").trim();
+                /*
+                 * 站点 jar 就是包顶层 dex 时，JVM 端优先用包的 spiderJvm
+                 * （class 形态）。否则要现场 dex2jar，工具缺失/慢都会让
+                 * 这些站被误判“缺少 spider 类”。
+                 */
+                JSONObject packObj = null;
+                if (!pack.isEmpty() && packs != null) packObj = packs.optJSONObject(pack);
+                if (packObj != null) {
+                    String sp = packObj.optString("spider", "");
+                    String spj = packObj.optString("spiderJvm", "");
+                    if (!spj.isEmpty() && sameUrl(jar, sp)) jar = spj;
                 }
-                boolean guard = isJvm() && isGuardShell(f);
-                if (guard) {
-                    File payload = materializeGuard(f);
-                    if (payload == null) {
-                        st.error = "加密源包解密失败";
-                        // 失败原因在 guard/decrypt-*.log；这里别把"缺 guard-libs"
-                        // 说成"设备架构不支持"（旧文案的坑，见 detectEncrypted 注释）
-                        st.encryptedReason = "加密源包：解密失败，请重新导入或更新源包";
-                        addStatus(st);
-                        LogBuffer.warn("jar", "加密 Guard 壳解密失败，跳过 " + shortSpec(spec));
-                        continue;
+                URLClassLoader loader = main;
+                if (!jar.isEmpty() && !sameSpec(jar, mainSpec)) {
+                    String key = jar + "|" + packKey;
+                    loader = EXT_LOADERS.get(key);
+                    if (loader == null) {
+                        loader = mount(jar, main == null ? Jars.class.getClassLoader() : main, packKey);
+                        if (loader != null) EXT_LOADERS.put(key, loader);
                     }
-                    /*
-                     * 成功挂载后把 reason 改成事实描述：加密 ≠ 不可用。
-                     * 前端据此区分"已解密但个别站点受限"与"根本没装上"。
-                     */
-                    st.encryptedReason = "加密源包：已解密挂载，个别站点可能仍放不了";
-                    f = payload;
-                } else {
-                    /*
-                     * 站点级 dex jar（实测 Jable 的 spider-ext-dex.jar）在这条路径上
-                     * 不会经过导入流程的 Dex2Jvm.rewrite —— 直接挂 dex 会让
-                     * URLClassLoader 加载失败，表现是「该源在当前构建不可用」。
-                     * 已经是 class jar / 非 JVM / 工具缺失时原样返回。
-                     */
-                    f = Dex2Jvm.convertLocal(f);
+                    if (loader == null) loader = main;
                 }
-                URLClassLoader loader = new URLClassLoader(new URL[]{f.toURI().toURL()}, Jars.class.getClassLoader());
-                LOADERS.add(loader);
-                if (guard) registerGuardLoader(loader, f);
-                st.ok = true;
+                if (loader != null) SITE_LOADERS.put(siteKey, loader);
+            }
+        } catch (Throwable t) {
+            LogBuffer.warn("jar", "多包配置解析失败：" + t);
+        }
+        LogBuffer.info("jar", "多包映射：packs=" + PACK_MAIN.size()
+                + " sites=" + SITE_LOADERS.size() + " base=" + (BASE_SPEC.isEmpty() ? "-" : "ok"));
+    }
+
+    /** 包的“顶层 jar”：JVM 端 spiderJvm 优先，回退 spider。 */
+    private static String jvmSpec(JSONObject o) {
+        String s = o.optString("spiderJvm", "").trim();
+        if (s.isEmpty()) s = o.optString("spider", "").trim();
+        return s;
+    }
+
+    private static boolean sameSpec(String a, String b) {
+        return a != null && b != null && a.trim().equals(b.trim());
+    }
+
+    /** 只比 URL（忽略 ;md5; 后缀）：判断站点 jar 是不是包顶层 dex。 */
+    private static boolean sameUrl(String a, String b) {
+        String ua = a == null ? "" : a.trim();
+        String ub = b == null ? "" : b.trim();
+        int i = ua.indexOf(";md5;");
+        if (i >= 0) ua = ua.substring(0, i);
+        int j = ub.indexOf(";md5;");
+        if (j >= 0) ub = ub.substring(0, j);
+        return !ua.isEmpty() && ua.equals(ub);
+    }
+
+    private static URLClassLoader mountMain(String spec, String packId) {
+        String s = spec == null ? "" : spec.trim();
+        if (s.isEmpty()) return null;
+        URLClassLoader cached = MAIN_LOADERS.get(s);
+        if (cached != null) return cached;
+        URLClassLoader l = mount(s, Jars.class.getClassLoader(), packId);
+        if (l != null) MAIN_LOADERS.put(s, l);
+        return l;
+    }
+
+    /** 挂载一个 jar（含 Guard 解密 / dex 转换），失败返回 null 并记 Status。 */
+    private static URLClassLoader mount(String spec, ClassLoader parent, String packId) {
+        Status st = new Status();
+        st.spec = spec;
+        st.pack = packId == null ? "" : packId;
+        try {
+            File f = prepare(spec);
+            if (f == null) {
+                st.error = "没有本地文件";
                 addStatus(st);
-                LogBuffer.info("jar", (guard ? "已挂载加密源 " : "已挂载 ") + f.getName() + "（" + f.length() + "B）");
-                if (!st.md5Ok) {
-                    LogBuffer.warn("jar", "md5 不匹配但仍挂载（policy.jarStrictMd5=false）："
-                            + shortSpec(spec) + " 期望 " + st.md5Expected + " 实际 " + st.md5Actual);
+                return null;
+            }
+            st.bytes = f.length();
+            st.name = f.getName();
+            st.md5Ok = LAST_MD5_OK;
+            st.md5Expected = LAST_MD5_EXPECTED;
+            st.md5Actual = LAST_MD5_ACTUAL;
+            String enc = detectEncrypted(f);
+            if (!enc.isEmpty()) {
+                st.encrypted = true;
+                st.encryptedReason = enc;
+            }
+            boolean guard = isJvm() && isGuardShell(f);
+            if (guard) {
+                File payload = materializeGuard(f);
+                if (payload == null) {
+                    st.error = "加密源包解密失败";
+                    st.encryptedReason = "加密源包：解密失败，请重新导入或更新源包";
+                    addStatus(st);
+                    LogBuffer.warn("jar", "加密 Guard 壳解密失败，跳过 " + shortSpec(spec));
+                    return null;
                 }
-                if (st.encrypted) LogBuffer.warn("jar", "加密 Guard 壳：" + st.encryptedReason);
-            } catch (Throwable t) {
-                st.error = t.getMessage() == null ? String.valueOf(t) : t.getMessage();
-                addStatus(st);
-                LogBuffer.warn("jar", "准备失败 " + shortSpec(spec) + " → " + t);
+                st.encryptedReason = "加密源包：已解密挂载，个别站点可能仍放不了";
+                f = payload;
+            } else {
+                f = Dex2Jvm.convertLocal(f);
+            }
+            SiteJarLoader loader = new SiteJarLoader(
+                    new URL[]{f.toURI().toURL()}, parent == null ? Jars.class.getClassLoader() : parent);
+            LOADERS.add(loader);
+            if (guard) registerGuardLoader(loader, f);
+            st.ok = true;
+            addStatus(st);
+            LogBuffer.info("jar", (guard ? "已挂载加密源 " : "已挂载 ") + f.getName()
+                    + "（" + f.length() + "B，包 " + st.pack + "）");
+            if (!st.md5Ok) {
+                LogBuffer.warn("jar", "md5 不匹配但仍挂载（policy.jarStrictMd5=false）："
+                        + shortSpec(spec) + " 期望 " + st.md5Expected + " 实际 " + st.md5Actual);
+            }
+            if (st.encrypted) LogBuffer.warn("jar", "加密 Guard 壳：" + st.encryptedReason);
+            return loader;
+        } catch (Throwable t) {
+            st.error = t.getMessage() == null ? String.valueOf(t) : t.getMessage();
+            addStatus(st);
+            LogBuffer.warn("jar", "准备失败 " + shortSpec(spec) + " → " + t);
+            return null;
+        }
+    }
+
+    /**
+     * child-first：`com.github.catvod.spider.*` 先找自己的 jar，找不到再回退
+     * parent。`crawler.Spider` 等 ABI 类仍走宿主父加载器。
+     */
+    static final class SiteJarLoader extends URLClassLoader {
+        SiteJarLoader(URL[] urls, ClassLoader parent) {
+            super(urls, parent);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            // Android 的 ClassLoader 不暴露 getClassLoadingLock，直接锁实例
+            synchronized (this) {
+                Class<?> c = findLoadedClass(name);
+                /*
+                 * spider 和 parser 都要子优先：站点级 jar 里可能同时带
+                 * 自己的 JsonXxx/MixXxx。只对 spider 子优先时，包主 jar
+                 * 有同名 parser 就会把站点 jar 的实现盖掉（实测）。
+                 */
+                if (c == null && name != null
+                        && (name.startsWith("com.github.catvod.spider.")
+                        || name.startsWith("com.github.catvod.parser."))) {
+                    try {
+                        c = findClass(name);
+                    } catch (ClassNotFoundException ignored) {
+                        // 这个包没有：回退 parent（ext -> main -> app）
+                    }
+                }
+                if (c == null) c = super.loadClass(name, false);
+                if (resolve) resolveClass(c);
+                return c;
             }
         }
-        installHook();
+    }
+
+    /** 按站点取类：先精确站点键，再剥 #n 回退，最后全局回退。 */
+    public static Class<?> loadForSite(String site, String fqcn) {
+        String exact = site == null ? "" : site;
+        URLClassLoader l = SITE_LOADERS.get(exact);
+        String base = exact;
+        int hash = base.indexOf('#');
+        if (hash > 0) base = base.substring(0, hash);
+        if (l == null && !base.equals(exact)) l = SITE_LOADERS.get(base);
+        if (l != null) {
+            try {
+                return l.loadClass(fqcn);
+            } catch (Throwable ignored) {
+                // 回退全局：内置类/别名/老配置
+            }
+        }
+        return load(fqcn);
+    }
+
+    /** 当前所有包的 Proxy 类（去重）；/proxy 依次尝试，兼容多包各自的实现。 */
+    public static List<Class<?>> proxyClasses() {
+        List<Class<?>> out = new ArrayList<>();
+        java.util.Set<ClassLoader> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        List<URLClassLoader> all = new ArrayList<>(MAIN_LOADERS.values());
+        all.addAll(EXT_LOADERS.values());
+        for (URLClassLoader l : all) {
+            try {
+                Class<?> c = l.loadClass("com.github.catvod.spider.Proxy");
+                if (c.getClassLoader() != null && seen.add(c.getClassLoader())) out.add(c);
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
     }
 
     private static synchronized void addStatus(Status st) {
@@ -483,6 +682,26 @@ public final class Jars {
     public static void pinProxyPort(int port) {
         if (port > 0) PROXY_PORT = port;
         if (!isJvm() || port <= 0) return;
+        /*
+         * 多包：每个包的主 jar 都可能带自己的 Proxy，全部 pin。
+         * 只 pin 全局第一个会让 B 包的 Bili/Hxq 返回 127.0.0.1:-1。
+         */
+        int pinned = 0;
+        for (Class<?> c : proxyClasses()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField("a");
+                f.setAccessible(true);
+                f.setInt(null, port);
+                pinned++;
+            } catch (Throwable t) {
+                LogBuffer.warn("jar", "Proxy 端口固定失败：" + t);
+            }
+        }
+        if (pinned > 0) {
+            LogBuffer.info("jar", "Proxy 端口固定为 " + port + "（" + pinned + " 个包）");
+            return;
+        }
+        // 兜底：没有走分组（老配置/空壳）时仍按全局类路径找一次
         try {
             Class<?> c;
             try {
@@ -593,7 +812,7 @@ public final class Jars {
         int hash = base.indexOf('#');
         if (hash > 0) base = base.substring(0, hash);
         if (base.isEmpty()) return null;
-        Class<?> c = load("com.github.catvod.spider." + base);
+        Class<?> c = loadForSite(base, "com.github.catvod.spider." + base);
         if (c == null || !isGuardPayloadClass(c)) return null;
         try {
             return (String) g.getMethod("forward", Class.class, String.class, String.class,

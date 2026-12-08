@@ -111,6 +111,39 @@ dex 里合法的 `new-instance C` + `invoke-direct {v}, Object.<init>()V` 会被
 `Bridge.installClassLoaderIfAbsent()` 名字里的 `IfAbsent` 是关键：**已经装过就不再覆盖**。
 TV 端有 DexClassLoader 钩子，重复安装会把钩子顶掉，导致 jar 站全部失效。
 
+### 多包追加：`_packs` 与按站点路由
+
+「并入（追加）」不再要求两边顶层 jar 相同。写入形态：
+
+```json
+{
+  "spider": "基础包 A 的 jar",
+  "sites": [
+    { "key": "A站", "api": "csp_A" },
+    { "key": "B站", "api": "csp_B", "jar": "B 的 jar", "_pack": "pXXXX" }
+  ],
+  "_packs": {
+    "pXXXX": {
+      "url": "B 的配置地址", "order": 1,
+      "spider": "B 的 dex jar", "spiderJvm": "B 的 class jar",
+      "tables": { "parses": [], "doh": [], "hosts": [] },
+      "lives": []
+    }
+  }
+}
+```
+
+- 基础包仍是顶层字段；`_packs` 只存追加包，替换导入会清空它。
+- 新站没有自带 `jar` 时，把包的顶层 `spider` 下放到站点 `jar`；自带 jar 的保留。
+- JVM 端按 `_pack` 建 loader 组（包主 jar 为父、站点 ext jar 为子，
+  `com.github.catvod.spider.*` child-first），站点按自己的 jar 取类；
+  TV 端 `LocalSpiderHost.loadClassForSite` 同理。
+- 表**严格按包隔离**：站点属于包 P 时只看 `_packs[P].tables`，P 没带这张表就是空，
+  不回退基础包——保证“单包能用 → 合并后仍一样”。基础站用顶层表。
+- `/api/parse`、`/api/proxy/stream` 带 `site` 参数；jar 型解析器类也从该包 loader 取。
+- 边界：jar 内部自己发起的网络请求（OkHttp/系统 DNS）不受宿主表控制，单包时也一样；
+  Fongmi 外部壳只认一份全局表，多包导出不保证按包取表。
+
 ## 五、站点分派：四条路，顺序即正确性
 
 配置里每个站点的 `api` 决定走哪条路：

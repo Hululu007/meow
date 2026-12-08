@@ -308,7 +308,10 @@ describe('手选弹幕必须真正生效（2026-11-16 定因）', () => {
   })
 
   it('pick 也要显式收掉 loading（fresh 原本不设）', () => {
-    expect(player).toMatch(/if \(!fresh \|\| pick\) dmLoading\.value = false/)
+    // 现在多一层代次判断：旧请求晚到不能把新请求的 loading 清掉
+    expect(player).toMatch(
+      /if \(\(!fresh \|\| pick\) && \(!foreground \|\| seq === dmLoadSeq\)\) dmLoading\.value = false/,
+    )
     expect(player).toMatch(/if \(\(!fresh && !serverOnly\) \|\| pick\)/)
   })
 })

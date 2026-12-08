@@ -33,6 +33,10 @@ import {
   getHealth,
   getLanSubnets,
   getServerScan,
+  fetchConfigPacks,
+  removeConfigPack,
+  exportConfig,
+  type ConfigPackInfo,
 } from '@/api'
 import type {
   InstalledInfo,
@@ -2935,8 +2939,8 @@ const cfgJars = ref<NonNullable<ConfigImportResult['jars']>>([])
  * 「并入（追加）」是高级用法：保留当前站点与顶层 jar，只把新站点并进来。
  */
 const importMode = ref<ImportMode>('replace')
-/** 追加模式下同 key 冲突：留现有的（保守）/ 用导入的 / 两个都要 */
-const importConflict = ref<ImportConflict>('keep')
+/** 追加模式下同 key 冲突：两个都要（默认，保证并集）/ 用导入的 / 留现有的 */
+const importConflict = ref<ImportConflict>('both')
 /**
  * 导入策略：站点 / jar / 全局表 永远成套，不再作为用户选项（2026-12-04 收敛）。
  *
@@ -2950,9 +2954,17 @@ const importConflict = ref<ImportConflict>('keep')
  */
 /** 给 TileSelect 用（设置页禁止原生 select，深色主题下它会弹白底系统菜单） */
 const conflictOptions = [
-  { value: 'keep', label: '保留现有的', hint: '导入的同名站被忽略' },
-  { value: 'replace', label: '用导入的覆盖', hint: '现有同名站的 api 会被换掉' },
-  { value: 'both', label: '两个都要', hint: '非 csp_ 站另起 key#N；csp_ 天然共存' },
+  { value: 'keep', label: '保留现有的', hint: '保留现在的站；导入里与它冲突的站不加入。' },
+  {
+    value: 'replace',
+    label: '用导入的覆盖',
+    hint: '用导入的站替换现在的冲突站；旧站不再保留。',
+  },
+  {
+    value: 'both',
+    label: '两个都要',
+    hint: '两个都保留；冲突站并存，各自用自己的程序和表。',
+  },
 ]
 /** 预览结果；非 null 时页面上出现确认卡片 */
 const cfgPreview = ref<{
@@ -2969,6 +2981,14 @@ const cfgPreview = ref<{
   importedSpider: string
   localSpider: string
   spiderSame: boolean
+  /** 多包：本包 id/地址/表；追加后只作用于它的站点 */
+  packId?: string
+  packUrl?: string
+  packTables?: string[]
+  packJvmOnly?: boolean
+  packLives?: number
+  stampCount?: number
+  ownJarCount?: number
   skipped: ConfigSkippedSite[]
   /** 读取时的策略那份（老后端可能只有它） */
   diff: ConfigImportDiff
@@ -2990,14 +3010,103 @@ const cfgPreview = ref<{
  * 要导入这份配置只能用「切换」（整份成套换）。
  */
 const mergeBlocked = computed(() => {
-  const p = cfgPreview.value
-  if (!p) return false
-  return !!p.importedSpider && !!p.localSpider && !p.spiderSame
+  /*
+   * 2026-12-08 多包追加：并入不再因顶层 jar 不同而禁用。
+   * 新包的顶层 jar 会下放到它自己的站点（没有自带 jar 的），
+   * 并写入 _packs 快照；它的站点按自己的 jar/表路由，不影响现有站。
+   * 保留这个 computed 只为兼容旧模板/测试的绑定，恒 false。
+   */
+  return false
 })
 /*
  * 并入被 jar 冲突挡住时直接禁用：没有"换一半"的选项了，提示只指向「切换」。
  * 2026-12-04 第三轮收敛：折叠选择区整块删除，用户不再需要理解 jar/表。
  */
+
+// ---------------------------------------------------------------- 多包：清单 / 卸载 / 导出
+
+const packBase = ref<ConfigPackInfo | null>(null)
+const packList = ref<ConfigPackInfo[]>([])
+const packBusy = ref('')
+const packMsg = ref('')
+
+const exportPack = ref('')
+const exportBusy = ref(false)
+const exportMsg = ref('')
+const exportOptions = computed(() => [
+  { value: '', label: '完整多包配置', hint: '只有猫窝自家端能按包取表' },
+  { value: 'base', label: '仅基础包', hint: `${packBase.value?.sites || 0} 站` },
+  ...packList.value.map((p) => ({
+    value: p.id,
+    label: `仅 ${p.name}`,
+    hint: `${p.sites} 站`,
+  })),
+])
+
+async function loadPackList() {
+  try {
+    const r = await fetchConfigPacks()
+    packBase.value = r.base
+    packList.value = r.packs || []
+    if (
+      exportPack.value &&
+      exportPack.value !== 'base' &&
+      !packList.value.some((p) => p.id === exportPack.value)
+    ) {
+      exportPack.value = ''
+    }
+  } catch {
+    /* 老后端没有这个端点：保持空列表 */
+  }
+}
+
+async function removePack(p: ConfigPackInfo) {
+  const ok = await confirmDialog(
+    `卸载源包「${p.name}」？\n\n会删除它并入的 ${p.sites} 个站点；现有其他站点不受影响。`,
+    { danger: true },
+  )
+  if (!ok) return
+  packBusy.value = p.id
+  packMsg.value = ''
+  try {
+    const r = await removeConfigPack(p.id)
+    if (r.ok) {
+      packMsg.value = `已卸载 ${p.name}（${r.removed ?? p.sites} 站）`
+      await loadPackList()
+      await store.refreshSites()
+    } else {
+      packMsg.value = r.msg || '卸载失败'
+    }
+  } catch (e: any) {
+    packMsg.value = '卸载失败：' + (e?.message || e)
+  } finally {
+    packBusy.value = ''
+  }
+}
+
+async function doExport() {
+  exportBusy.value = true
+  exportMsg.value = ''
+  try {
+    const obj = await exportConfig(exportPack.value)
+    const text = JSON.stringify(obj, null, 2)
+    const name = exportPack.value ? `config.${exportPack.value}.json` : 'config.all.json'
+    const copied = await copyText(text)
+    const blob = new Blob([text], { type: 'application/json' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = name
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000)
+    exportMsg.value = copied
+      ? `已复制并下载 ${name}`
+      : `已下载 ${name}（复制失败，请从下载文件取用）`
+  } catch (e: any) {
+    exportMsg.value = '导出失败：' + (e?.message || e)
+  } finally {
+    exportBusy.value = false
+  }
+}
 
 const EMPTY_IMPORT_DIFF: ConfigImportDiff = {
   toAdd: [],
@@ -3037,6 +3146,11 @@ const cfgPlanStale = computed(() => {
   return importMode.value === 'merge' && p.readConflict !== importConflict.value
 })
 
+/** 当前冲突策略的白话说明：按钮行下方只显示选中项，避免三行小字撑高卡片。 */
+const conflictHint = computed(
+  () => conflictOptions.find((o) => o.value === importConflict.value)?.hint || '',
+)
+
 /**
  * 确认按钮上写清楚"这一下会按哪个策略执行"。
  *
@@ -3046,7 +3160,7 @@ const cfgPlanStale = computed(() => {
 const cfgApplyLabel = computed(() => {
   if (importMode.value === 'replace') return '切换到此配置'
   const c = conflictOptions.find((o) => o.value === importConflict.value)
-  return `并入 · ${c?.label ?? '保留现有的'}`
+  return `并入 · ${c?.label ?? '两个都要'}`
 })
 
 // ---------------------------------------------------------------- 直播源
@@ -3379,6 +3493,7 @@ async function loadCfgBackup() {
   cfgBackup.value = r.backup
 }
 void loadCfgBackup()
+void loadPackList()
 
 /**
  * 「可撤回」胶囊只在备份**刚产生**时播一次入场动画（undo-pop），
@@ -3683,6 +3798,13 @@ async function doPreviewImport(urlOverride?: string) {
       importedSpider: r.importedSpider || '',
       localSpider: r.localSpider || '',
       spiderSame: !!r.spiderSame,
+      packId: r.packId || '',
+      packUrl: r.packUrl || '',
+      packTables: r.packTables || [],
+      packJvmOnly: !!r.packJvmOnly,
+      packLives: r.packLives || 0,
+      stampCount: r.stampCount || 0,
+      ownJarCount: r.ownJarCount || 0,
       skipped: r.skipped || [],
       diff: r.diff || {
         toAdd: [],
@@ -3698,7 +3820,7 @@ async function doPreviewImport(urlOverride?: string) {
       readConflict: importConflict.value,
     }
     // 消息只说"读到了什么"，不再提某种策略——策略改成读完再选（见 cfgDiff）
-    cfgMsg.value = `读到了 ${r.sites || 0} 个可用站点，选好并法再确认`
+    cfgMsg.value = `读到了 ${r.sites || 0} 个可用站点，选好导入方式再确认`
   } catch (e: any) {
     cfgMsgOk.value = false
     cfgMsg.value = e?.message || String(e)
@@ -3787,12 +3909,6 @@ async function doImportConfig() {
     cfgMsg.value = '切换策略后数字没重算，请重新点「读取」'
     return
   }
-  // 并入要保留本地 jar，但这份配置的站点依赖它自己的 jar → 导了也播不了
-  if (importMode.value === 'merge' && mergeBlocked.value) {
-    cfgMsgOk.value = false
-    cfgMsg.value = '这个源自带的程序包和当前不同：并入会有站点加载失败，请改选「切换（替换）」'
-    return
-  }
   cfgBusy.value = true
   cfgMsg.value = '正在导入…'
   try {
@@ -3849,6 +3965,7 @@ async function doImportConfig() {
     // 导入的是别的单仓地址 → 后端把仓列表标成"已切走"，本地立刻收起来
     depotDetached.value = r.detached === true
     void loadDepotCache()
+    void loadPackList()
     // 系统通知：导入几十秒，用户可能已经切走（2026-11-25 用户要求）
     iosNotify('导入完成', `已按「${cfgApplyLabel.value}」导入 ${r.sites}/${r.totalSites} 站`)
     cfgMsg.value = `已按「${cfgApplyLabel.value}」导入 ${r.sites}/${r.totalSites} 站${
@@ -8300,7 +8417,13 @@ onBeforeUnmount(() => {
           <template v-if="cfgPreview.importedSpider">
             这个源自带的程序包：
             <span :class="cfgPreview.spiderSame ? 'text-ok' : 'text-warn'">
-              {{ cfgPreview.spiderSame ? '和当前一样' : '和当前不同 —— 选「切换」会一起换过去' }}
+              {{
+                cfgPreview.spiderSame
+                  ? '和当前一样'
+                  : importMode === 'merge'
+                    ? '和当前不同 —— 并入时只作用于新站，不替换当前包'
+                    : '和当前不同 —— 切换会一起换过去'
+              }}
             </span>
           </template>
           <template v-else>这个源没带程序包（继续用现在的）</template>
@@ -8328,7 +8451,7 @@ onBeforeUnmount(() => {
                 class="px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-40"
                 :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
                 :disabled="mergeBlocked"
-                :title="mergeBlocked ? '这个源自带的程序包和当前不同：并入会保留现在的程序包，新站里需要它自己程序包的会加载失败。要用它请选「切换」' : '保留现有站点，只把新站点加进来'"
+                :title="mergeBlocked ? '' : '保留现有站点，只把新站点加进来；新站会使用它自己的程序包和表'"
                 @click="importMode = 'merge'"
               >
                 {{ mergeBlocked ? '并入（程序包不同，部分站会失效）' : '并入（追加）' }}
@@ -8342,13 +8465,19 @@ onBeforeUnmount(() => {
               }}
             </span>
           </div>
-          <!-- 并入被 jar 冲突挡住：并入没有"换一半"的选项，只能改选切换 -->
+          <!-- 多包追加：说明新包自己的程序包/表只作用于它的站点 -->
           <p
-            v-if="mergeBlocked"
-            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
+            v-if="importMode === 'merge' && cfgPreview"
+            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-ink-3"
           >
-            这个源自带的程序包和当前不同：并入会保留现在的程序包，新站里需要它自己程序包的会加载失败。
-            要用它请选「切换（替换）」。
+            新站会使用它自己的程序包和表（{{ cfgPreview.stampCount || 0 }} 站用包内默认 jar，{{
+              cfgPreview.ownJarCount || 0
+            }}
+            站自带 jar）<template v-if="cfgPreview.packJvmOnly"
+              >；该包只有 class 形态，TV 上这些站会未生效</template
+            ><template v-if="cfgPreview.packTables?.length"
+              >；包内表：{{ cfgPreview.packTables.join(' / ') }}（只对其站点生效）</template
+            >
           </p>
           <div
             v-if="importMode === 'merge'"
@@ -8371,8 +8500,13 @@ onBeforeUnmount(() => {
                 {{ o.label }}
               </button>
             </div>
-            <span class="text-[11px] text-ink-3">同一个 key 但 api 不同时怎么处理</span>
           </div>
+          <p
+            v-if="importMode === 'merge'"
+            class="mt-1.5 pl-[4.75rem] text-[11px] leading-relaxed text-ink-3"
+          >
+            同一个 key 但 api 不同时：{{ conflictHint }}
+          </p>
           <!--
             2026-12-04 收敛：不再提供「换不换 jar / 换不换全局表」的选项。
             配置是配套出厂的（站点靠它自己的 jar 实现、靠 parses/rules 解析），
@@ -8388,22 +8522,40 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <!-- ⓷ 这样并会 -->
+        <!-- ⓷ 这样替换 / 这样并会 -->
         <div class="mt-2 border-t border-line pt-2">
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            <span class="font-medium text-ink">这样并会</span>
-            <span class="text-ok">新增 {{ cfgDiff.toAdd.length }}</span>
-            <span class="text-ink-2">更新 {{ cfgDiff.toUpdate.length }}</span>
-            <span v-if="cfgDiff.conflicts.length" class="text-warn">
-              同名冲突 {{ cfgDiff.conflicts.length }}
-            </span>
-            <span class="text-ink-3">不变 {{ cfgDiff.unchanged }}</span>
-            <span v-if="cfgDiff.removed.length" class="text-hot">
-              会消失 {{ cfgDiff.removed.length }}
-            </span>
+            <span class="font-medium text-ink">{{
+              importMode === 'replace' ? '这样替换会' : '这样并会'
+            }}</span>
+            <template v-if="importMode === 'replace'">
+              <span class="text-ink-2">写入 {{ cfgDiff.total }} 条</span>
+              <span v-if="cfgDiff.toUpdate.length" class="text-ink-2">
+                更新 {{ cfgDiff.toUpdate.length }}
+              </span>
+              <span v-if="cfgDiff.conflicts.length" class="text-warn">
+                同名覆盖 {{ cfgDiff.conflicts.length }}
+              </span>
+              <span v-if="cfgDiff.removed.length" class="text-hot">
+                会消失 {{ cfgDiff.removed.length }}
+              </span>
+              <span class="text-ink-3">不变 {{ cfgDiff.unchanged }}</span>
+            </template>
+            <template v-else>
+              <span class="text-ok">新增 {{ cfgDiff.toAdd.length }}</span>
+              <span class="text-ink-2">更新 {{ cfgDiff.toUpdate.length }}</span>
+              <span v-if="cfgDiff.conflicts.length" class="text-warn">
+                同名冲突 {{ cfgDiff.conflicts.length }}
+              </span>
+              <span class="text-ink-3">不变 {{ cfgDiff.unchanged }}</span>
+              <span v-if="cfgDiff.removed.length" class="text-hot">
+                会消失 {{ cfgDiff.removed.length }}
+              </span>
+            </template>
           </div>
           <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
-            写入后站点表共 {{ cfgDiff.total }} 条。
+            {{ importMode === 'replace' ? '替换后' : '写入后' }}站点表共
+            {{ cfgDiff.total }} 条。
           </p>
           <!--
             消失 / 健康失效清单只给前 3 个 + 悬停看全量。
@@ -8433,9 +8585,13 @@ onBeforeUnmount(() => {
             v-if="cfgDiff.conflicts.length"
             class="mt-1 break-all text-[11px] leading-relaxed text-ink-3"
           >
-            同名冲突 {{ cfgDiff.conflicts.length }} 个，例：{{ cfgDiff.conflicts[0].key }}
+            {{ importMode === 'replace' ? '同名站' : '同名冲突' }}
+            {{ cfgDiff.conflicts.length }} 个，例：{{ cfgDiff.conflicts[0].key }}
             （现有 {{ cfgDiff.conflicts[0].existing.api }} / 导入
-            {{ cfgDiff.conflicts[0].incoming.api }}）
+            {{ cfgDiff.conflicts[0].incoming.api }}<template
+              v-if="importMode === 'replace'"
+              >，按导入覆盖</template
+            >）
           </p>
           <!--
             只有旧后端才可能出现：它只回读取时那一份 diff，用户切了策略后数字
@@ -8632,6 +8788,48 @@ onBeforeUnmount(() => {
           撤回上一次导入
         </button>
       </p>
+
+      <!-- ── 已并入的源包 / 导出 ── -->
+      <div class="set-sub mt-3 border-t border-line pt-3">
+        <span class="font-medium text-ink-2">源包与导出</span>
+        <span>追加包各自使用自己的程序包和表；导出单包可给 Fongmi/TVBox 等外部壳</span>
+      </div>
+      <div v-if="packList.length" class="space-y-1.5">
+        <div
+          v-for="p in packList"
+          :key="p.id"
+          class="flex flex-wrap items-center gap-2 rounded-md border border-line bg-field px-2.5 py-2 text-xs"
+        >
+          <span class="font-medium text-ink">{{ p.name }}</span>
+          <span class="text-ink-3">{{ p.sites }} 站 · 第 {{ p.order }} 个追加</span>
+          <span v-if="p.jvmOnly" class="text-warn">仅 JVM</span>
+          <span class="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-3" :title="p.url">
+            {{ p.url }}
+          </span>
+          <button
+            class="rounded-md bg-card px-2.5 py-1 text-xs text-hot transition hover:bg-card-hover disabled:opacity-40"
+            :disabled="!!packBusy"
+            @click="removePack(p)"
+          >
+            {{ packBusy === p.id ? '卸载中…' : '卸载' }}
+          </button>
+        </div>
+        <p v-if="packMsg" class="text-[11px] text-ink-3">{{ packMsg }}</p>
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <TileSelect v-model="exportPack" label="导出范围" :options="exportOptions" />
+        <button
+          class="rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover disabled:opacity-40"
+          :disabled="exportBusy"
+          @click="doExport"
+        >
+          {{ exportBusy ? '导出中…' : '导出配置' }}
+        </button>
+        <span class="text-[11px] text-ink-3">
+          完整多包只有猫窝自家端能按包取表；外部壳请导出单包。
+        </span>
+      </div>
+      <p v-if="exportMsg" class="mt-1 text-[11px] text-ink-3">{{ exportMsg }}</p>
 
       <!-- ── 站点明细与源健康 ── -->
       <div class="set-sub mt-3 border-t border-line pt-3">

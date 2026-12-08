@@ -47,6 +47,20 @@ public final class Bridge {
     }
 
     /**
+     * 按站点取类的钩子（Android/TV 用）。
+     *
+     * <p>为什么不能只靠上面的 {@link ClassLoaderHook}：它只知道类名，不知道
+     * 站点。多包追加后两个包可以有同名类（都叫 AppRJ），只有一个“全局
+     * 先命中”的查找必然让后加载的包顶掉前一个。站点级 jar 也必须按
+     * “这个站属于哪个 jar”取，不能扫全部 jar。
+     *
+     * <p>没装时回退 {@link #loadClass(String)}，JVM/iOS 行为不变。
+     */
+    public interface SiteClassLoaderHook {
+        Class<?> loadClassForSite(String site, String fqcn) throws ClassNotFoundException;
+    }
+
+    /**
      * 大文件下载钩子（目前只有 iOS 装）。
      *
      * <p><b>为什么值得单独开一个口子</b>：源 jar 常是 1~5MB，JVM 走
@@ -97,6 +111,7 @@ public final class Bridge {
     private static volatile ContextProvider context;
     private static volatile Logger logger;
     private static volatile ClassLoaderHook classLoader;
+    private static volatile SiteClassLoaderHook siteClassLoader;
     private static volatile DanmakuHostProvider danmakuHost;
 
     public static void installContext(ContextProvider p) {
@@ -109,6 +124,10 @@ public final class Bridge {
 
     public static void installClassLoader(ClassLoaderHook h) {
         classLoader = h;
+    }
+
+    public static void installSiteClassLoader(SiteClassLoaderHook h) {
+        siteClassLoader = h;
     }
 
     /**
@@ -189,6 +208,18 @@ public final class Bridge {
         ClassLoaderHook h = classLoader;
         if (h == null) return Class.forName(fqcn);
         return h.loadClass(fqcn);
+    }
+
+    /**
+     * 按站点取类；没装站点钩子时回退全局 {@link #loadClass(String)}。
+     *
+     * <p>TV 端装的是 {@code LocalSpiderHost.loadClassForSite}，它会先查
+     * “这个站点属于哪个 jar”，再回退全局。JVM/iOS 不装，行为不变。
+     */
+    public static Class<?> loadClassForSite(String site, String fqcn) throws ClassNotFoundException {
+        SiteClassLoaderHook h = siteClassLoader;
+        if (h == null) return loadClass(fqcn);
+        return h.loadClassForSite(site, fqcn);
     }
 
     /** 取注入的 Context；没装返回 null（JVM 侧会退回 stub 造实例）。 */
