@@ -70,7 +70,6 @@ class Config:
     llm_api_key: str
     llm_timeout: int
     llm_max_tokens: int
-    llm_fallback_model: str
     agent_enabled: bool
     agent_max_steps: int
     admin_openids: frozenset[str]
@@ -80,6 +79,20 @@ class Config:
     embed_model: str
     embed_api_key: str
     embed_timeout: int
+    embed_weight: float
+    embed_top: int
+    max_images: int
+    attach_chars: int
+    asr_url: str
+    asr_key: str
+    asr_model: str
+    asr_timeout: int
+    issue_enabled: bool
+    issue_repo: str
+    issue_token: str
+    issue_label: str
+    issue_daily: int
+    issue_min_chars: int
     site_base: str
     group_allowlist: frozenset[str]
     group_no: str
@@ -112,6 +125,9 @@ class Config:
     notify_at_all: bool
     notify_links: bool
     notify_state: Path
+    state_dir: Path
+    recent_ttl: int
+    recent_max: int
 
     def group_allowed(self, group_openid: str) -> bool:
         return not self.group_allowlist or group_openid in self.group_allowlist
@@ -177,6 +193,12 @@ class Config:
         if not notify_state.is_absolute():
             notify_state = (REPO_ROOT / notify_state).resolve()
 
+        # 引用消息缓存必须落盘：容器里 /app/state 是 bind mount，重启不丢。
+        state_dir_raw = _env("QQBOT_STATE_DIR")
+        state_dir = Path(state_dir_raw) if state_dir_raw else REPO_ROOT / "state"
+        if not state_dir.is_absolute():
+            state_dir = (REPO_ROOT / state_dir).resolve()
+
         return cls(
             appid=appid,
             secret=secret,
@@ -186,7 +208,6 @@ class Config:
             llm_api_key=_env("MEOW_LLM_KEY"),
             llm_timeout=_env_int("MEOW_LLM_TIMEOUT", 60),
             llm_max_tokens=_env_int("MEOW_LLM_MAX_TOKENS", 8000),
-            llm_fallback_model=_env("MEOW_LLM_FALLBACK_MODEL", "deepseek-v4.1-flash"),
             agent_enabled=_env_bool("QQBOT_AGENT_ENABLED", True),
             agent_max_steps=_env_int("QQBOT_AGENT_MAX_STEPS", 3),
             admin_openids=admin_openids,
@@ -196,6 +217,20 @@ class Config:
             embed_model=_env("QQBOT_EMBED_MODEL", "bge-small-zh-v1.5"),
             embed_api_key=_env("QQBOT_EMBED_KEY"),
             embed_timeout=_env_int("QQBOT_EMBED_TIMEOUT", 30),
+            embed_weight=_env_float("QQBOT_EMBED_WEIGHT", 0.7),
+            embed_top=_env_int("QQBOT_EMBED_TOP", 20),
+            max_images=_env_int("QQBOT_MAX_IMAGES", 3),
+            attach_chars=_env_int("QQBOT_ATTACH_CHARS", 6000),
+            asr_url=_env("QQBOT_ASR_URL"),
+            asr_key=_env("QQBOT_ASR_KEY"),
+            asr_model=_env("QQBOT_ASR_MODEL", "whisper-1"),
+            asr_timeout=_env_int("QQBOT_ASR_TIMEOUT", 60),
+            issue_enabled=_env_bool("QQBOT_ISSUE_ENABLED", False),
+            issue_repo=_env("QQBOT_ISSUE_REPO", "upchr/meow"),
+            issue_token=_env("QQBOT_ISSUE_TOKEN"),
+            issue_label=_env("QQBOT_ISSUE_LABEL", "qqbot"),
+            issue_daily=_env_int("QQBOT_ISSUE_DAILY", 5),
+            issue_min_chars=_env_int("QQBOT_ISSUE_MIN_CHARS", 4),
             site_base=_env("QQBOT_SITE_BASE", "https://upchr.github.io/meow/"),
             group_allowlist=frozenset(groups),
             group_no=_env("QQBOT_GROUP_NO", "93217947"),
@@ -228,4 +263,7 @@ class Config:
             notify_at_all=_env_bool("QQBOT_NOTIFY_AT_ALL", True),
             notify_links=_env_bool("QQBOT_NOTIFY_LINKS", False),
             notify_state=notify_state,
+            state_dir=state_dir,
+            recent_ttl=_env_int("QQBOT_RECENT_TTL", 86400),
+            recent_max=_env_int("QQBOT_RECENT_MAX", 5000),
         )

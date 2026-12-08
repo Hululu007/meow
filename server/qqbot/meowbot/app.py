@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import threading
 import time
+from pathlib import Path
 
 import botpy
 from botpy.connection import ConnectionState
@@ -14,16 +16,60 @@ from botpy.gateway import BotWebSocket
 from botpy.message import GroupMessage
 
 from . import log as event_log
-from . import media, view, watchdog
+from . import attachments as attach
+from . import view, watchdog
+from .cache import CachedMessage, RecentMessages
 from .config import Config
+from .embed import Embedder
 from .engine import Engine
 from .facts import Facts
+from .feedback import FeedbackStore, detect_vote
 from .notify import Notifier
+from .payload import msg_idx as payload_msg_idx
+from .payload import normalize_attachments, quoted_from_elements, reference
 from .ratelimit import Limiters
 from .retrieve import DocStore
 from .text import split_reply
+from .unanswered import MissStore
 
 log = logging.getLogger("meowbot.app")
+
+# 排障开关：容器里 `touch /tmp/meowbot-dump-payload` 后逐条打印原始载荷（含用户文本，
+# 只在定位“引用/图片读不到”这类问题时临时打开，查完删掉）。
+DUMP_FLAG = Path("/tmp/meowbot-dump-payload")
+
+
+def _dump_payload(event: str, data) -> None:
+    if not DUMP_FLAG.exists():
+        return
+    try:
+        log.info("原始载荷[%s] %s", event, json.dumps(data, ensure_ascii=False)[:3000])
+    except Exception:
+        keys = sorted(data.keys()) if isinstance(data, dict) else type(data).__name__
+        log.info("原始载荷[%s] keys=%s", event, keys)
+
+
+def _raw_from_message(message: GroupMessage) -> dict:
+    """botpy 的 GROUP_AT_MESSAGE_CREATE 分支只有对象、没有原始载荷，重建最小字段。"""
+    ref = getattr(message, "message_reference", None)
+    return {
+        "id": message.id,
+        "group_openid": message.group_openid,
+        "content": message.content,
+        "author": {"member_openid": getattr(message.author, "member_openid", "")},
+        "attachments": [
+            {
+                "content_type": getattr(a, "content_type", ""),
+                "url": getattr(a, "url", ""),
+                "size": getattr(a, "size", 0),
+                "filename": getattr(a, "filename", ""),
+            }
+            for a in (getattr(message, "attachments", None) or [])
+        ],
+        "message_reference": (
+            {"message_id": getattr(ref, "message_id", "")} if ref else {}
+        ),
+    }
 
 HELP_TEXT = (
     "我在。直接 @ 我问就行，例如：\n"
@@ -57,15 +103,33 @@ class SeenSet:
 
 
 class MeowClient(botpy.Client):
-    def __init__(self, *, config: Config, engine: Engine, limiter: Limiters, status, notifier, **kwargs):
+    def __init__(
+        self,
+        *,
+        config: Config,
+        engine: Engine,
+        limiter: Limiters,
+        status,
+        notifier,
+        feedback=None,
+        misses=None,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
         self.config = config
         self.engine = engine
         self.limiter = limiter
         self.status = status
         self.notifier = notifier
+        self.feedback = feedback
+        self.misses = misses
         self._notify_task = None
         self.seen = SeenSet()
+        self.recent = RecentMessages(
+            config.state_dir / "recent.sqlite3",
+            ttl=config.recent_ttl,
+            max_size=config.recent_max,
+        )
         self._unseen_groups: set[str] = set()
         self._logged_groups: set[str] = set()
 
@@ -93,7 +157,18 @@ class MeowClient(botpy.Client):
 
     async def on_group_message_create(self, data):
         # 全量消息模式：只有 mentions[].is_you 的消息才当 @ 处理，其余忽略。
+        _dump_payload("GROUP_MESSAGE_CREATE", data)
         group_id = str((data or {}).get("group_openid") or "")
+        if self.config.group_allowed(group_id):
+            author = (data or {}).get("author") or {}
+            self.recent.put(
+                group_id,
+                str((data or {}).get("id") or ""),
+                str(author.get("member_openid") or ""),
+                str((data or {}).get("content") or ""),
+                normalize_attachments((data or {}).get("attachments")),
+                payload_msg_idx(data),
+            )
         mentions = (data or {}).get("mentions") or []
         hit = next(
             (m for m in mentions if isinstance(m, dict) and m.get("is_you")),
@@ -109,27 +184,92 @@ class MeowClient(botpy.Client):
         # content 里 @ 会被替换成 <@member_openid>，去掉后再当问题。
         message.content = re.sub(r"<@[^>]+>", "", str(message.content or "")).strip()
         log.info("全量消息中检测到 @bot group=%s len=%s", group_id, len(message.content or ""))
-        await self.on_group_at_message_create(message)
+        await self.on_group_at_message_create(message, data)
 
     async def _send_active(self, group_openid: str, content: str):
         await self.api.post_group_message(group_openid=group_openid, msg_type=0, content=content)
 
-    async def _send(self, message: GroupMessage, text: str):
+    async def _send(self, message: GroupMessage, text: str, question: str = "", status: str = ""):
         segments = split_reply(text, self.config.segment_len, self.config.max_segments)
         for seq, segment in enumerate(segments, 1):
             try:
                 # msg_seq 必须随同一条被动回复递增，否则后续分段会被丢弃
-                await message.reply(content=segment, msg_seq=seq)
+                sent = await message.reply(content=segment, msg_seq=seq)
+                sent_id = getattr(sent, "id", "") or ""
+                if sent_id:
+                    self.recent.put(message.group_openid, sent_id, "bot", segment, 0)
+                    if self.feedback and question:
+                        self.feedback.record_answer(message.group_openid, sent_id, question, status)
             except Exception:
                 log.exception("发送分段失败 group=%s seq=%s", message.group_openid, seq)
                 break
 
-    async def on_group_at_message_create(self, message: GroupMessage):
+    def _resolve_quote(self, group_id: str, data: dict) -> tuple[CachedMessage | None, str]:
+        """按“id → ref_msg_idx → msg_elements”顺序找被引用消息，返回 (消息, 命中方式)。"""
+        ref_id, ref_idx = reference(data)
+        if ref_id:
+            item = self.recent.get(group_id, ref_id)
+            if item:
+                return item, "id"
+        if ref_idx:
+            item = self.recent.get_by_idx(group_id, ref_idx)
+            if item:
+                log.info("按 ref_msg_idx 命中引用 group=%s idx=%s", group_id, ref_idx)
+                return item, "idx"
+        quoted = quoted_from_elements(data)
+        if quoted:
+            return (
+                CachedMessage(
+                    group=group_id,
+                    mid=quoted.mid,
+                    author=quoted.author,
+                    content=quoted.content,
+                    attachments=quoted.attachments,
+                    ts=time.time(),
+                ),
+                "element",
+            )
+        return None, ""
+
+    async def on_group_at_message_create(self, message: GroupMessage, raw: dict | None = None):
         group_id = message.group_openid or ""
         member_id = getattr(message.author, "member_openid", "") or ""
         message_id = message.id or message.event_id or ""
         question = (message.content or "").strip()
-        preview = question[:40] if self.config.log_question else ""
+        user_question = question
+        data = raw if isinstance(raw, dict) and raw else _raw_from_message(message)
+        if raw is None:
+            _dump_payload("GROUP_AT_MESSAGE_CREATE", data)
+        self.recent.put(
+            group_id,
+            message_id,
+            member_id,
+            question,
+            normalize_attachments(getattr(message, "attachments", None) or []),
+            payload_msg_idx(data),
+        )
+        quoted, via = self._resolve_quote(group_id, data)
+        if quoted:
+            text = quoted.content or ("[图片]" if quoted.has_image else "[非文本消息]")
+            label = "我之前的回复" if quoted.is_bot else "群友消息"
+            question = f"（引用{label}：{text[:300]}）\n{question}"
+            log.info("解析引用消息 group=%s via=%s mid=%s len=%s", group_id, via, quoted.mid, len(text))
+            if self.status:
+                self.status.quote_event(True, via)
+        else:
+            ref_id, ref_idx = reference(data)
+            if ref_id or ref_idx:
+                question = (
+                    "（系统提示：用户引用了一条更早的消息，但机器人看不到那条消息的内容，"
+                    "QQ 也不提供按 id 取历史消息的接口。如果当前问题依赖被引用的内容，"
+                    "请让用户把那条消息的文字或截图重发一次。）\n" + question
+                )
+                log.info("引用消息无法解析 group=%s ref=%s idx=%s", group_id, ref_id, ref_idx)
+                if self.status:
+                    self.status.quote_event(False)
+            else:
+                log.info("引用消息未命中缓存 group=%s ref=%s", group_id, ref_id)
+        preview = user_question[:40] if self.config.log_question else ""
         log.info("收到群@ group=%s user=%s mid=%s len=%s", group_id, member_id, message_id, len(question))
 
         try:
@@ -156,8 +296,32 @@ class MeowClient(botpy.Client):
                 event_log.event(event="user_rate_limited", group=group_id, user=member_id)
                 return
 
-            attachments = getattr(message, "attachments", []) or []
-            images = await asyncio.to_thread(media.fetch_image_data_urls, attachments)
+            # 反馈投票：引用机器人回复 + 只发一个 👍/👎，不调模型、不占配额。
+            vote = detect_vote(user_question) if quoted else None
+            if vote and quoted and quoted.is_bot and quoted.mid and self.feedback:
+                recorded = self.feedback.vote(group_id, quoted.mid, member_id, vote)
+                if recorded:
+                    await self._send(message, "已记录反馈，谢谢。")
+                event_log.event(
+                    event="feedback", group=group_id, user=member_id, vote=vote, recorded=bool(recorded)
+                )
+                return
+
+            bundle = await asyncio.to_thread(
+                attach.collect, self.config, getattr(message, "attachments", []) or []
+            )
+            if quoted and quoted.attachments:
+                quoted_bundle = await asyncio.to_thread(
+                    attach.collect, self.config, list(quoted.attachments)
+                )
+                bundle.images = (bundle.images + quoted_bundle.images)[: self.config.max_images]
+                bundle.texts.extend(quoted_bundle.texts)
+                bundle.notes.extend(quoted_bundle.notes)
+                if quoted_bundle.images:
+                    log.info("引用消息图片 group=%s count=%s", group_id, len(quoted_bundle.images))
+            images = bundle.images
+            if bundle.texts or bundle.notes:
+                question = f"{question}\n\n{bundle.prompt_block()}".strip()
             if images:
                 log.info("收到图片附件 group=%s count=%s", group_id, len(images))
             if not question and images:
@@ -171,7 +335,20 @@ class MeowClient(botpy.Client):
             answer = await loop.run_in_executor(
                 None, self.engine.answer, group_id, member_id, question, images
             )
-            await self._send(message, answer.text)
+            status = answer.meta.get("status") or ""
+            await self._send(message, answer.text, user_question or question, status)
+
+            if status == "no_hit" and self.misses:
+                record = self.misses.record(
+                    group_id,
+                    user_question or question,
+                    status,
+                    answer.meta.get("top") or "",
+                    float(answer.meta.get("top_score") or 0),
+                )
+                issue_state = self.misses.maybe_report(record)
+                if issue_state:
+                    event_log.event(event="unanswered", group=group_id, state=issue_state)
 
             event_log.event(
                 event="answer",
@@ -180,10 +357,12 @@ class MeowClient(botpy.Client):
                 q_len=len(question),
                 q=preview,
                 images=len(images),
-                status=answer.meta.get("status"),
+                texts=len(bundle.texts),
+                status=status,
                 reason=answer.meta.get("reason"),
                 hits=answer.meta.get("hits"),
                 top=answer.meta.get("top"),
+                top_score=answer.meta.get("top_score"),
                 llm_ms=answer.meta.get("llm_ms"),
                 total_ms=answer.meta.get("total_ms"),
                 reply_len=len(answer.text),
@@ -222,9 +401,22 @@ def _install_group_message_parser():
     _group_message_parser_installed = True
 
     def parse_group_message_create(self, payload):
-        self._dispatch("group_message_create", payload.get("d", {}))
+        data = payload.get("d", {})
+        _dump_payload("GROUP_MESSAGE_CREATE", data)
+        self._dispatch("group_message_create", data)
 
     ConnectionState.parse_group_message_create = parse_group_message_create
+
+    # GROUP_AT_MESSAGE_CREATE 的原始载荷也打一份（两种模式字段可能不同）。
+    original_at = getattr(ConnectionState, "parse_group_at_message_create", None)
+    if original_at and not getattr(original_at, "_meow_dumped", False):
+
+        def parse_group_at_message_create(self, payload):
+            _dump_payload("GROUP_AT_MESSAGE_CREATE", payload.get("d", {}))
+            return original_at(self, payload)
+
+        parse_group_at_message_create._meow_dumped = True
+        ConnectionState.parse_group_at_message_create = parse_group_at_message_create
 
 
 _gateway_hooked = False
@@ -266,11 +458,23 @@ def main():
     config = Config.from_env(require_credentials=True)
     _setup_logging(config)
 
-    if not config.docs_root.exists():
-        raise SystemExit(f"文档目录不存在：{config.docs_root}")
-    store = DocStore(config.docs_root)
+    docs_root = config.docs_root
+    if not docs_root.exists():
+        # 挂载目录没就绪时不能让 bot 起不来：回退到镜像内置文档。
+        bundled = Path("/app/site/docs")
+        if bundled.exists():
+            log.warning("文档目录不存在：%s，回退到镜像内置 %s", docs_root, bundled)
+            docs_root = bundled
+        else:
+            raise SystemExit(f"文档目录不存在：{docs_root}")
+    store = DocStore(
+        docs_root,
+        embedder=Embedder(config, config.state_dir) if config.embed_enabled else None,
+        weight=config.embed_weight,
+        candidates=config.embed_top,
+    )
     if not store.chunks:
-        raise SystemExit(f"文档目录没有可索引的 .md：{config.docs_root}")
+        raise SystemExit(f"文档目录没有可索引的 .md：{docs_root}")
 
     facts = Facts(config.group_no, config.site_base, config.version)
     engine = Engine(config, store, facts)
@@ -279,6 +483,16 @@ def main():
         group_burst=config.group_burst,
         user_rate=config.user_rate,
         user_burst=config.user_burst,
+    )
+    feedback = FeedbackStore(config.state_dir / "feedback.sqlite3")
+    misses = MissStore(
+        config.state_dir / "unanswered.sqlite3",
+        enabled=config.issue_enabled,
+        repo=config.issue_repo,
+        token=config.issue_token,
+        label=config.issue_label,
+        daily=config.issue_daily,
+        min_chars=config.issue_min_chars,
     )
 
     if not config.group_allowlist:
@@ -291,8 +505,13 @@ def main():
     log.info("日志：%s", config.log_path)
 
     status = view.Status(config, store.docs, len(store.chunks))
+    status.miss_store = misses
+    status.feedback_store = feedback
     view.start(config, status)
     notifier = Notifier(config, status)
+    if misses.enabled and misses.token:
+        # 上次没提成功/没配 token 的问题，启动后补提一次（不阻塞网关连接）。
+        threading.Thread(target=misses.retry_queued, name="issue-retry", daemon=True).start()
 
     watchdog.install(config.watchdog_stale, config.watchdog_grace)
     _install_gateway_hook()
@@ -305,6 +524,8 @@ def main():
         limiter=limiter,
         status=status,
         notifier=notifier,
+        feedback=feedback,
+        misses=misses,
         intents=botpy.Intents(public_messages=True),
     )
     client.run(appid=config.appid, secret=config.secret)

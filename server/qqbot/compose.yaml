@@ -17,6 +17,9 @@ services:
     volumes:
       - ./logs:/app/logs
       - ./state:/app/state
+      # 文档热更新（#9）：把仓库的 site/docs 挂进来，并在 .env 设 QQBOT_DOCS_ROOT=/docs。
+      # 不挂就用镜像内置文档；挂载目录缺失时启动会回退到 /app/site/docs，不会起不来。
+      # - ../../site/docs:/docs:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/healthz', timeout=3)"]
       interval: 30s

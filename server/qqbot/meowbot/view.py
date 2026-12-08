@@ -40,6 +40,9 @@ class Status:
         self.last_notified = ""
         self.last_error = ""
         self.log_path = config.log_path
+        self.quote = {"hit": 0, "miss": 0, "id": 0, "idx": 0, "element": 0}
+        self.miss_store = None
+        self.feedback_store = None
         self._lock = threading.Lock()
 
     def gateway(self, ready: bool) -> None:
@@ -69,10 +72,19 @@ class Status:
         with self._lock:
             self.last_error = message
 
+    def quote_event(self, hit: bool, via: str = "") -> None:
+        with self._lock:
+            if hit:
+                self.quote["hit"] += 1
+                if via in ("id", "idx", "element"):
+                    self.quote[via] += 1
+            else:
+                self.quote["miss"] += 1
+
     def snapshot(self) -> dict:
         with self._lock:
             now = time.time()
-            return {
+            snap = {
                 "appid": self.appid,
                 "version": self.version,
                 "uptime_sec": int(now - self.started),
@@ -87,7 +99,13 @@ class Status:
                 "last_notified": self.last_notified,
                 "last_poll_age_sec": int(now - self.last_poll_at) if self.last_poll_at else None,
                 "last_error": self.last_error,
+                "quote": dict(self.quote),
             }
+        if self.miss_store is not None:
+            snap["unanswered"] = self.miss_store.stats()
+        if self.feedback_store is not None:
+            snap["feedback"] = self.feedback_store.stats()
+        return snap
 
 
 def _tail(path: Path, lines: int, max_bytes: int = 160 * 1024) -> list[str]:
@@ -140,6 +158,7 @@ def _page(status: Status) -> str:
             )
         )
     log_lines = _tail(status.log_path.with_suffix(".log"), 80)
+    quote = snap.get("quote") or {}
     cards = [
         ("网关", "在线" if snap["gateway_ready"] else "离线"),
         ("运行时长", _uptime(snap["uptime_sec"])),
@@ -151,10 +170,67 @@ def _page(status: Status) -> str:
         ("已通知版本", snap["last_notified"] or snap["last_release"] or "-"),
         ("最近轮询", f"{snap['last_poll_age_sec']}s 前" if snap["last_poll_age_sec"] is not None else "-"),
         ("最近事件", f"{snap['last_event']} / {snap['last_event_age_sec']}s 前" if snap["last_event"] else "-"),
+        (
+            "引用解析",
+            f"命中 {quote.get('hit', 0)} / 未命中 {quote.get('miss', 0)}"
+            f"（id {quote.get('id', 0)} · idx {quote.get('idx', 0)} · element {quote.get('element', 0)}）",
+        ),
     ]
+    feedback = snap.get("feedback")
+    if feedback:
+        rate = "-" if feedback.get("rate") is None else f"{feedback['rate']:.0%}"
+        cards.append(("回答反馈", f"👍 {feedback.get('up', 0)} / 👎 {feedback.get('down', 0)}（好评率 {rate}）"))
+    unanswered = snap.get("unanswered")
+    if unanswered:
+        cards.append(
+            ("未命中问题", f"共 {unanswered.get('total', 0)}，待提 {unanswered.get('queued', 0)}，已提 {unanswered.get('reported', 0)}")
+        )
     card_html = "".join(f"<div class=card><div class=k>{k}</div><div class=v>{html.escape(v)}</div></div>" for k, v in cards)
     count_html = "".join(f"<span class=tag>{html.escape(k)}: {v}</span>" for k, v in sorted(counts.items()))
     error_html = f"<p class=err>{html.escape(snap['last_error'])}</p>" if snap["last_error"] else ""
+
+    miss_html = ""
+    if status.miss_store is not None:
+        miss_rows = []
+        for item in status.miss_store.recent(20):
+            when = time.strftime("%m-%d %H:%M", time.localtime(item["ts"]))
+            state = {"queued": "待提", "reported": "已提", "failed": "失败"}.get(item["state"], item["state"])
+            if item.get("issue_url"):
+                state = f'<a href="{html.escape(item["issue_url"])}">#{item.get("issue_no") or ""}</a>'
+            miss_rows.append(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                    when,
+                    html.escape(item["question"][:120]),
+                    html.escape(item["status"]),
+                    item["count"],
+                    state,
+                )
+            )
+        miss_html = (
+            "<h3>未命中问题（文档没答上）</h3>"
+            "<table><tr><th>时间</th><th>问题</th><th>状态</th><th>次数</th><th>issue</th></tr>"
+            + ("".join(miss_rows) or "<tr><td colspan=5 class=muted>暂无</td></tr>")
+            + "</table>"
+        )
+
+    feedback_html = ""
+    if status.feedback_store is not None:
+        vote_rows = []
+        for item in status.feedback_store.recent(10):
+            when = time.strftime("%m-%d %H:%M", time.localtime(item["ts"]))
+            vote_rows.append(
+                "<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                    when,
+                    "👍" if item["vote"] == "up" else "👎",
+                    html.escape((item["question"] or "")[:120]),
+                )
+            )
+        feedback_html = (
+            "<h3>最近反馈（引用机器人回复 + 👍/👎）</h3>"
+            "<table><tr><th>时间</th><th>票</th><th>问题</th></tr>"
+            + ("".join(vote_rows) or "<tr><td colspan=3 class=muted>暂无</td></tr>")
+            + "</table>"
+        )
     return f"""<!doctype html><meta charset="utf-8"><title>MeowBot</title>
 <style>
 body{{font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;background:#0f1419;color:#d9e1e8;margin:24px}}
@@ -173,6 +249,8 @@ th{{color:#8fa3b8}} pre{{background:#0a0f14;border:1px solid #263340;padding:12p
 <h3>今日事件统计</h3><div>{count_html or '<span class=muted>暂无</span>'}</div>
 <h3>最近事件</h3>
 <table><tr><th>时间</th><th>事件</th><th>状态</th><th>原因</th><th>命中</th><th>文档</th></tr>{''.join(event_rows) or '<tr><td colspan=6 class=muted>暂无</td></tr>'}</table>
+{miss_html}
+{feedback_html}
 <h3>日志尾部</h3><pre>{html.escape(chr(10).join(log_lines) or '暂无日志')}</pre>
 <p class=muted>只读页面；重启/改配置请用 docker compose。日志文件：{html.escape(str(status.log_path))}</p>
 """
@@ -254,6 +332,12 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
                 return
             if parsed.path == "/api/status":
                 self._send(200, json.dumps(status.snapshot(), ensure_ascii=False, indent=2), "application/json; charset=utf-8")
+            elif parsed.path == "/api/misses":
+                items = status.miss_store.recent(50) if status.miss_store is not None else []
+                self._send(200, json.dumps(items, ensure_ascii=False, indent=2), "application/json; charset=utf-8")
+            elif parsed.path == "/api/feedback":
+                items = status.feedback_store.recent(50) if status.feedback_store is not None else []
+                self._send(200, json.dumps(items, ensure_ascii=False, indent=2), "application/json; charset=utf-8")
             elif parsed.path == "/logs":
                 lines = max(1, min(1000, int(query.get("lines", ["200"])[0] or 200)))
                 text = "\n".join(_tail(status.log_path.with_suffix(".log"), lines))

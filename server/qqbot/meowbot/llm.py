@@ -54,14 +54,10 @@ def chat(
     """原始 chat 调用：保留 tool_calls，供 agent 循环使用。"""
     if not config.llm_api_key:
         return None
-    models = []
-    for name in (model or config.llm_model, config.llm_fallback_model):
-        if name and name not in models:
-            models.append(name)
-    base = {
-        "messages": messages,
-        "temperature": 0.3,
-    }
+    models = [model or config.llm_model]
+    if not models[0]:
+        return None
+    base = {"messages": messages, "temperature": 0.3}
     if tools:
         base["tools"] = tools
     if tool_choice is not None:

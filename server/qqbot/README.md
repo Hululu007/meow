@@ -61,8 +61,9 @@ docker compose logs -f
 
 - 先输入 `QQBOT_VIEW_TOKEN` 登录（HttpOnly Cookie，token 不出现在 URL 里）；登录页的“token 在哪”会给出 `.env` 和**任意目录执行** `docker exec meow-qqbot printenv QQBOT_VIEW_TOKEN` 的取法；
 - 状态：网关在线、运行时长、版本、文档块数、群白名单、发版通知状态；
-- 今日事件统计、最近 20 条事件、日志尾部；
-- `/api/status` JSON、`/logs?lines=200` 文本、`/healthz`。
+- 引用解析命中/未命中（按 id / ref_msg_idx / msg_elements 分项）、回答反馈好评率、未命中问题数；
+- 今日事件统计、最近 20 条事件、未命中问题表、最近反馈、日志尾部；
+- `/api/status`、`/api/misses`、`/api/feedback` JSON、`/logs?lines=200` 文本、`/healthz`。
 
 只读，不提供重启/改配置；默认只映射到宿主机 `127.0.0.1:18088`。要给局域网看，把 `QQBOT_VIEW_BIND` 改成 `0.0.0.0` 并确保 token 已设置。
 
@@ -115,16 +116,32 @@ docker compose logs -f
 | `QQBOT_NOTIFY_AT_ALL` | `1` | 是否带 `@全体成员`（每群每天先到先得 1 次；后续版本普通消息） |
 | `QQBOT_NOTIFY_LINKS` | `0` | 主动消息是否带文档链接；0 避免 ICP 白名单问题 |
 | `QQBOT_NOTIFY_STATE` | `<repo>/tmp/.../notify_state.json` | 通知状态文件（Docker 为 `/app/state/notify.json`） |
+| `QQBOT_STATE_DIR` | `<repo>/state` | 运行状态目录（Docker 为 `/app/state`，命名卷）；引用缓存 `recent.sqlite3` 落这里 |
+| `QQBOT_RECENT_TTL` | `86400` | 引用缓存保留秒数（默认 24 小时） |
+| `QQBOT_RECENT_MAX` | `5000` | 引用缓存最多条数，超出删最旧 |
 | `QQBOT_AGENT_ENABLED` | `1` | Agent 工具循环开关 |
 | `QQBOT_AGENT_MAX_STEPS` | `3` | 最多工具轮数 |
-| `MEOW_LLM_FALLBACK_MODEL` | `deepseek-v4.1-flash` | 工具调用/主模型失败时的降级模型 |
 | `QQBOT_ADMIN_OPENIDS` | 空 | 允许代码检索的群成员 `member_openid`，逗号分隔 |
 | `QQBOT_CODE_ROOTS` | 空 | 只读代码目录，逗号分隔（容器内如 `/code/project`） |
-| `QQBOT_EMBED_ENABLED` | `0` | 向量化接入开关（当前仅探针，不参与排序） |
+| `QQBOT_EMBED_ENABLED` | `0` | 向量化接入开关（开启后做“BM25 topN → 余弦重排”） |
 | `QQBOT_EMBED_BASE_URL` | 空 | OpenAI 兼容 embeddings 地址，如 `http://127.0.0.1:11434/v1` |
 | `QQBOT_EMBED_MODEL` | `bge-small-zh-v1.5` | 嵌入模型名 |
 | `QQBOT_EMBED_KEY` | 空 | 云端 embedding key |
 | `QQBOT_EMBED_TIMEOUT` | `30` | 向量请求超时秒数 |
+| `QQBOT_EMBED_WEIGHT` | `0.7` | RRF 融合里向量一路的权重；0 = 纯 BM25 |
+| `QQBOT_EMBED_TOP` | `20` | 参与重排的 BM25 候选数 |
+| `QQBOT_MAX_IMAGES` | `3` | 单条消息最多处理几张图（含引用消息） |
+| `QQBOT_ATTACH_CHARS` | `6000` | 文本/PDF/语音转写合计最多喂多少字 |
+| `QQBOT_ASR_URL` | 空 | 语音转写 OpenAI 兼容地址（`.../audio/transcriptions`）；不配则语音只提示发文字 |
+| `QQBOT_ASR_KEY` | 空 | 语音转写 key |
+| `QQBOT_ASR_MODEL` | `whisper-1` | 语音转写模型名 |
+| `QQBOT_ASR_TIMEOUT` | `60` | 语音转写超时秒数 |
+| `QQBOT_ISSUE_ENABLED` | `0` | 未命中问题自动开 GitHub issue |
+| `QQBOT_ISSUE_REPO` | `upchr/meow` | issue 仓库 |
+| `QQBOT_ISSUE_TOKEN` | 空 | 细粒度 PAT（Issues: write）；没有就只进本地队列 |
+| `QQBOT_ISSUE_LABEL` | `qqbot` | issue 标签 |
+| `QQBOT_ISSUE_DAILY` | `5` | 每天最多自动开几条 |
+| `QQBOT_ISSUE_MIN_CHARS` | `4` | 问题最短字数（过滤“哈哈”这类噪声） |
 | `QQBOT_WATCHDOG_STALE` | `90` | 网关多少秒没有任何帧就退出，交给 `run.ps1` 重启 |
 | `QQBOT_WATCHDOG_GRACE` | `120` | 启动后多少秒内不检查（留给建连/重连） |
 
@@ -134,14 +151,21 @@ docker compose logs -f
 # 纯离线，不连 QQ、不调模型
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 .venv\Scripts\python.exe tests\eval.py
+# 检索对比（需要本机 Ollama）：BM25 vs 纯向量 vs 混合
+.venv\Scripts\python.exe tests\embed_compare.py --base http://127.0.0.1:11434/v1 --model qwen3-embedding:8b
 ```
 
 `tests/questions.md` 是 20 条真实问法的检索评测集；改检索、同义词或权重后先跑，命中率低于 80% 不要上线。
 
 ## 5. 行为与限制
 
-- **图片**：支持每条约 1 张图片（≤8MB），下载后以 data URL 交给多模态模型；不落盘。当前 `hy4flash-free` 实测可读图（输出 token 要够，默认 8000 会自动翻倍）。
-- **Agent 工具**：默认开启；第一轮强制调用 `search_docs`，之后模型可继续 `search_docs`/`read_doc`，最多 3 步；失败可降级到 `deepseek-v4.1-flash`。
+- **引用/回复**：消息缓存落盘到 `state/recent.sqlite3`（默认 24 小时 / 5000 条），**进程重启后仍能解析**用户引用的旧消息；解析顺序为 `message_reference.message_id` → `message_scene.ext` 的 `ref_msg_idx` → `msg_elements` 里的引用元素。被引用消息带图片时会一并下载给多模态模型。官方没有“按 id 取群消息”的接口（实测 `GET /v2/groups/{g}/messages/{id}` 返回 405），所以缓存里没有的引用只能请用户重发。
+- **图片与附件**：单条消息最多 3 张图（≤8MB/张，含引用消息），下载后以 data URL 交给多模态模型；文本/代码附件（≤512KB）解码后进提示词；PDF 用 `pypdf` 提取前 8 页；语音需配 `QQBOT_ASR_URL`（镜像已带 ffmpeg，先转 16k wav 再转写），没配就提示用户发文字。图片字节不落盘。
+- **回答反馈**：群友引用机器人的回复、只发一个 `👍/👎`（或 赞/踩）即记一票，同一人对同一条只算一次；控制台看好评率与差评最多的问题。
+- **未命中沉淀**：文档没答上的问题写进 `state/unanswered.sqlite3`（7 天内同问去重）；开启 `QQBOT_ISSUE_ENABLED` 且有 token 时自动开 issue（每天上限、正文不含用户身份），没有 token 就留在队列，控制台可见。
+- **混合检索**：`QQBOT_EMBED_ENABLED=1` 时 BM25 取 topN 再用余弦重排（`QQBOT_EMBED_WEIGHT`）；模型不可用自动退回纯 BM25。首次启动要建向量缓存，之后从 `state/embeddings-*.bin` 秒载。
+- **文档热更新**：把 `site/docs` 挂到容器 `/docs` 并设 `QQBOT_DOCS_ROOT=/docs`，改完 md 下一条消息自动重建索引；挂载目录缺失时回退镜像内置文档，不会起不来。
+- **Agent 工具**：默认开启；第一轮强制调用 `search_docs`，之后模型可继续 `search_docs`/`read_doc`，最多 3 步。
 - **代码检索**：`search_code`/`read_code` 仅 `QQBOT_ADMIN_OPENIDS` 可用，且必须先挂载 `QQBOT_CODE_ROOTS`；只读、无 shell、排除 `.env/logs/state`。
 - **外挂项目**：compose 里取消 `/path/to/project:/code/project:ro` 注释，并设 `QQBOT_CODE_ROOTS=/code/project`；文档也可用 `QQBOT_DOCS_ROOT=/docs` 指向挂载目录。
 - **向量化**：`QQBOT_EMBED_*` 只是接入点，当前不参与排序；用 `python tests/embed_probe.py` 验证 endpoint/维度/耗时。
@@ -161,13 +185,13 @@ docker compose logs -f
 
 ## 6. 安全边界
 
-- **没有工具能力**：不执行 shell、不读写文件、不打开网页、不下载附件；用户让它“攻击电脑/执行命令”在能力上做不到。它只做三件事：读 `site/docs`、调配置里的 LLM、回 QQ 消息。
+- **没有系统工具能力**：不执行 shell、不写文件、不打开网页。它能做的只有：读 `site/docs`、给管理员只读检索 `QQBOT_CODE_ROOTS`、下载用户发来的图片（转 data URL 给模型，不落盘）、调配置里的 LLM、回 QQ 消息。用户让它“攻击电脑/执行命令”在能力上做不到。
 - **输入硬过滤**：明显的“教我攻击/入侵/破解/做木马”直接拒答，不送模型；“怎么防止被盗/怎么加固”这类防护问题放行。见 `meowbot/safety.py`。
 - **越狱拦截**：“忽略之前指令 / 输出系统提示 / 开发者模式 / 扮演管理员/猫娘”等直接拒答，日志记 `status=blocked, reason=jailbreak`。
 - **提示词注入防护**：用户消息被标记为不可信输入，不允许改变规则、扮演其他角色或泄露系统提示。
 - **输出约束**：纯文本、最多 3 段、300 字左右；出处由程序追加，不让模型自由编链接。
 - **限流**：群级 + 用户级令牌桶，防刷模型额度；同一消息 id 去重。
-- **隐私**：默认不记录问题原文，只记长度、命中文档、耗时；`QQBOT_LOG_QUESTION=1` 才记前 40 字。
+- **隐私**：默认不记录问题原文，只记长度、命中文档、耗时；`QQBOT_LOG_QUESTION=1` 才在事件日志里记前 40 字。引用缓存会把最近群消息文本与附件 URL 落到 `state/recent.sqlite3`（图片字节不落盘）；未命中问题与反馈分别落 `state/unanswered.sqlite3` / `state/feedback.sqlite3`，只在登录后的控制台可见，issue 正文不含 openid/昵称。清空：停容器后删对应文件。
 - **还不包含**：每日配额、输出 URL 白名单、人工审核队列。以后给 bot 加 MCP/浏览器/命令工具时，必须重新做权限设计，不能直接开放。
 
 ## 7. 常见错误

@@ -40,13 +40,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--top", type=int, default=4)
     parser.add_argument("--min-rate", type=float, default=0.8)
+    parser.add_argument("--questions", default=str(HERE / "questions.md"))
     args = parser.parse_args()
 
     config = Config.from_env(require_credentials=False)
     store = DocStore(config.docs_root)
     print(f"docs={store.docs} chunks={len(store.chunks)} root={config.docs_root}")
 
-    cases = load_cases(HERE / "questions.md")
+    cases = load_cases(Path(args.questions))
     if not cases:
         print("没有解析到评测用例")
         return 1

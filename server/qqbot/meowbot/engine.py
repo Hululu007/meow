@@ -57,7 +57,8 @@ class Engine:
     def _citations(self, contexts) -> str:
         seen = set()
         lines = []
-        top_score = contexts[0].score if contexts else 0.0
+        # 混合检索会按 rank 重排，阈值仍看 BM25 原始分，所以取最大值而不是首条。
+        top_score = max((c.score for c in contexts), default=0.0)
         for c in contexts:
             if c.source in seen:
                 continue
@@ -193,8 +194,10 @@ class Engine:
         contexts = self.store.search(search_query, top_k=self.config.top_k)
         meta["hits"] = len(contexts)
         meta["top"] = contexts[0].source if contexts else ""
+        top_score = max((c.score for c in contexts), default=0.0)
+        meta["top_score"] = round(top_score, 2)
 
-        has_context = bool(contexts) and contexts[0].score >= self.config.min_score
+        has_context = bool(contexts) and top_score >= self.config.min_score
         if not has_context and not images:
             meta["status"] = "no_hit"
             meta["total_ms"] = int((time.monotonic() - started) * 1000)
