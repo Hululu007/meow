@@ -136,6 +136,34 @@ body {
   display: none;
 }
 
+/*
+ * 平板竖屏（768–1023）：VitePress 默认 768 起就摊开整排菜单，
+ * 实测 834 宽时「菜单 + 星标胶囊 + 版本 + 主题开关」会溢出到视口外
+ * （胶囊右缘 835 > 834）。这一段沿用手机布局：汉堡 + 抽屉，
+ * 星标数在抽屉首行（NavGithub 的 menu 变体）。
+ */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .VPNavBar .VPNavBarHamburger {
+    display: flex;
+  }
+
+  .VPNavBar .VPNavBarMenu {
+    display: none;
+  }
+
+  /* VitePress 在 ≥768 给抽屉根节点写了 display:none（scoped，特异度 0,2,0），
+     单类选择器压不住；用 id 提权，否则汉堡能点开但抽屉是空的（实测宽度 0）。 */
+  #VPNavScreen {
+    display: block;
+  }
+
+  /* 抽屉内容列默认 max-width:288px（按手机宽度设计的），平板整屏时偏窄，
+     居中留白过多；这一段是自定义布局，放宽到 480。 */
+  #VPNavScreen .container {
+    max-width: 480px;
+  }
+}
+
 /* 正文里的表格与代码块圆角化 */
 .vp-doc table {
   display: table;

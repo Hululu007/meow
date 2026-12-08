@@ -38,7 +38,8 @@ const version = __MEOW_VERSION__
   border-color: var(--mw-cyan);
 }
 
-@media (max-width: 768px) {
+/* 小于 1024 时右联让位给星标（窄屏没有胶囊，星标在抽屉里），版本徽标一并收起 */
+@media (max-width: 1023px) {
   .mw-nav-version {
     display: none;
   }

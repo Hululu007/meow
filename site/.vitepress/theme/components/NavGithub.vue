@@ -4,6 +4,9 @@
 // 运行时 api.github.com 常被网关拦截或限流，只靠 fetch 会导致整块消失。
 import { computed, onMounted, ref } from 'vue'
 
+// menu=true 时渲染成移动菜单里的一整行（竖屏没有顶栏胶囊，星标数不能只在桌面可见）
+const props = withDefaults(defineProps<{ menu?: boolean }>(), { menu: false })
+
 declare const __MEOW_STARS__: number | null
 
 const REPO_URL = 'https://github.com/upchr/meow'
@@ -71,6 +74,7 @@ onMounted(async () => {
 <template>
   <a
     class="mw-nav-github"
+    :class="{ 'is-menu': props.menu }"
     :href="REPO_URL"
     target="_blank"
     rel="noreferrer"
@@ -82,8 +86,16 @@ onMounted(async () => {
         d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
       />
     </svg>
-    <span class="mw-nav-github-label">{{ label }}</span>
-    <b v-if="text" class="mw-nav-github-count">{{ text }}</b>
+    <template v-if="!props.menu">
+      <span class="mw-nav-github-label">{{ label }}</span>
+      <b v-if="text" class="mw-nav-github-count">{{ text }}</b>
+    </template>
+    <template v-else>
+      <span class="mw-nav-github-label">GitHub 仓库</span>
+      <span class="mw-nav-github-spacer"></span>
+      <b class="mw-nav-github-count">{{ text ? `星标 ${text}` : '去星标' }}</b>
+      <span class="mw-nav-github-arrow" aria-hidden="true">→</span>
+    </template>
   </a>
 </template>
 
@@ -109,11 +121,48 @@ onMounted(async () => {
     background-color 0.2s ease;
 }
 
-/* 与参考站一致：1280 以下让位给菜单和搜索，GitHub 入口仍在「...」菜单里 */
+/* 1024–1279：保留紧凑胶囊（图标 + 数字），文字标签让位；更窄交给抽屉里的整行 */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .mw-nav-github:not(.is-menu) {
+    display: inline-flex;
+    padding: 0 10px;
+  }
+
+  .mw-nav-github:not(.is-menu) .mw-nav-github-label {
+    display: none;
+  }
+}
+
+/* 与参考站一致：1280 起完整胶囊（文字 + 数字） */
 @media (min-width: 1280px) {
   .mw-nav-github {
     display: inline-flex;
   }
+}
+
+/* 移动菜单里的一整行：<768 顶栏放不下胶囊，星标数收进「...」菜单 */
+.mw-nav-github.is-menu {
+  display: flex;
+  width: 100%;
+  height: 44px;
+  margin: 4px 0 14px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background-color: var(--mw-panel);
+  font-size: 13.5px;
+}
+
+.mw-nav-github-spacer {
+  flex: 1;
+}
+
+.mw-nav-github-arrow {
+  color: var(--mw-text-3);
+  transition: transform 0.2s ease;
+}
+
+.mw-nav-github.is-menu:hover .mw-nav-github-arrow {
+  transform: translateX(3px);
 }
 
 .mw-nav-github:hover {
