@@ -1,6 +1,7 @@
 // 模拟器包（MeowSim）不带 VLCKit（framework 只有 arm64 真机切片），
 // 用 canImport 而不是 targetEnvironment：无 VLCKit 的构建同样走 stub。
 #if canImport(MobileVLCKit)
+import AVFoundation
 import MediaPlayer
 import UIKit
 import WebKit
@@ -84,6 +85,10 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
      * 否则切回来又自己播起来（WebKit 那边踩过同类问题）。
      */
     private var userPaused = false
+    /// 系统音量 → 控制层（物理音量键不经过 WKWebView，只能原生观察后推）
+    private var volumeObservation: NSKeyValueObservation?
+    private var volumePollTimer: Timer?
+    private var lastPushedVolume = -1
     /// 起播看门狗：VLC 打不开流时 state 会长期停在 opening，界面就是黑屏 00:00
     private var startedAt = Date()
     private var readyOnce = false
@@ -393,6 +398,8 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
                 let v = SystemVolume.current()
                 controlWebView?.evaluateJavaScript(
                     "if(window.meowIos)window.meowIos.volume=\(v)", completionHandler: nil)
+                // 进播放页先对齐一次图标/滑块（系统可能已被物理键改过）
+                pushVolumeToControl(v, force: true)
             } else {
                 SystemVolume.detach()
             }
@@ -627,6 +634,52 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         scheduleHideControls()
+        startVolumeSync()
+    }
+
+    // MARK: - 系统音量 → 控制层
+
+    /**
+     * 物理音量键改的是系统音量，控制层（独立 WKWebView）收不到任何事件。
+     * KVO `outputVolume` 在音频会话不活跃时可能不回调，所以再加 1s 轮询
+     * `SystemVolume.current()` 兜底（此时 MPVolumeView 已挂载，读数准确）。
+     * 只在原生播放器打开期间运行，退出即停。
+     */
+    private func startVolumeSync() {
+        guard volumePollTimer == nil else { return }
+        volumeObservation = AVAudioSession.sharedInstance().observe(
+            \.outputVolume, options: [.new]
+        ) { [weak self] _, change in
+            guard let self, let v = change.newValue else { return }
+            self.pushVolumeToControl(Int((v * 100).rounded()))
+        }
+        volumePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
+            [weak self] _ in
+            self?.pushVolumeToControl()
+        }
+        pushVolumeToControl(force: true)
+    }
+
+    private func stopVolumeSync() {
+        volumeObservation?.invalidate()
+        volumeObservation = nil
+        volumePollTimer?.invalidate()
+        volumePollTimer = nil
+    }
+
+    private func pushVolumeToControl(_ pct: Int? = nil, force: Bool = false) {
+        guard let web = controlWebView else { return }
+        let v = pct ?? SystemVolume.current()
+        guard v >= 0 else { return }
+        let muted = v == 0
+        let key = v * 2 + (muted ? 1 : 0)
+        if !force && key == lastPushedVolume { return }
+        lastPushedVolume = key
+        let js = "window.__meowVolumeChanged&&window.__meowVolumeChanged("
+            + "\(v),\(muted ? "true" : "false"))"
+        DispatchQueue.main.async {
+            web.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -642,6 +695,7 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stopVolumeSync()
         tickTimer?.invalidate()
         tickTimer = nil
         // 兜底：不是走 finish 的消失路径也要停掉进度回传（否则 runloop 里留一个死定时器）
@@ -1223,6 +1277,7 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         guard !didFinish else { return }
         didFinish = true
         if Self.activePlayer === self { Self.activePlayer = nil }
+        stopVolumeSync()
         tickTimer?.invalidate()
         tickTimer = nil
         hideControlsWork?.cancel()

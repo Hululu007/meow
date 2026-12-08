@@ -1,16 +1,33 @@
 {
-  "images" : [
+  "images": [
     {
-      "filename" : "splash-port.jpg",
-      "idiom" : "iphone"
+      "filename": "splash-iphone-1x.jpg",
+      "idiom": "iphone",
+      "scale": "1x"
     },
     {
-      "filename" : "splash-land.jpg",
-      "idiom" : "ipad"
+      "filename": "splash-iphone-2x.jpg",
+      "idiom": "iphone",
+      "scale": "2x"
+    },
+    {
+      "filename": "splash-iphone-3x.jpg",
+      "idiom": "iphone",
+      "scale": "3x"
+    },
+    {
+      "filename": "splash-ipad-1x.jpg",
+      "idiom": "ipad",
+      "scale": "1x"
+    },
+    {
+      "filename": "splash-ipad-2x.jpg",
+      "idiom": "ipad",
+      "scale": "2x"
     }
   ],
-  "info" : {
-    "author" : "xcode",
-    "version" : 1
+  "info": {
+    "author": "xcode",
+    "version": 1
   }
 }
