@@ -78,6 +78,13 @@ struct WebView: UIViewRepresentable {
         /// 只更新 UI，页面不回写系统，避免和硬件键互相打架。
         private var volumeObservation: NSKeyValueObservation?
         private weak var observedWebView: WKWebView?
+        /*
+         * KVO 在真机上偶发不回调（2026-11 实报"侧键按了底栏不动"），
+         * 加 1s 轮询兜底。只在页面报告"正在播"时读：会话不活跃时
+         * outputVolume 恒为 0，会把播放器的音量 UI 误刷成静音。
+         */
+        private var volumePollTimer: Timer?
+        private var lastPushedVolume = -1
 
         init(_ parent: WebView) {
             self.parent = parent
@@ -89,17 +96,34 @@ struct WebView: UIViewRepresentable {
                 \.outputVolume, options: [.new]
             ) { [weak self] _, change in
                 guard let self, let v = change.newValue else { return }
-                let pct = Int((v * 100).rounded())
-                DispatchQueue.main.async {
-                    self.observedWebView?.evaluateJavaScript(
-                        "window.__meowVolumeChanged&&window.__meowVolumeChanged(\(pct),\(pct == 0 ? "true" : "false"))",
-                        completionHandler: nil)
-                }
+                self.pushVolume(Int((v * 100).rounded()))
+            }
+            volumePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
+                [weak self] _ in
+                self?.pollVolume()
+            }
+        }
+
+        /// 轮询兜底：KVO 没触发时也能把侧键改的音量推上去（1s 内到位）。
+        private func pollVolume() {
+            guard observedWebView != nil, AudioSession.wantsPlayback else { return }
+            pushVolume(Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded()))
+        }
+
+        /// 去重后推给页面：同一音量不重复 eval（轮询 1Hz，不去重会每秒打一次 JS）。
+        private func pushVolume(_ pct: Int) {
+            guard pct != lastPushedVolume else { return }
+            lastPushedVolume = pct
+            DispatchQueue.main.async { [weak self] in
+                self?.observedWebView?.evaluateJavaScript(
+                    "window.__meowVolumeChanged&&window.__meowVolumeChanged(\(pct),\(pct == 0 ? "true" : "false"))",
+                    completionHandler: nil)
             }
         }
 
         deinit {
             volumeObservation?.invalidate()
+            volumePollTimer?.invalidate()
         }
 
         /// 页面通过 `window.webkit.messageHandlers.*.postMessage(...)` 调原生。
@@ -133,9 +157,7 @@ struct WebView: UIViewRepresentable {
                                 "if(window.meowIos)window.meowIos.volume=\(v)",
                                 completionHandler: nil)
                             // 同时对齐播放器图标/滑块（进播放页时系统可能已被侧键改过）
-                            message.webView?.evaluateJavaScript(
-                                "window.__meowVolumeChanged&&window.__meowVolumeChanged(\(v),\(v == 0 ? "true" : "false"))",
-                                completionHandler: nil)
+                            pushVolume(v)
                         } else {
                             SystemVolume.detach()
                         }

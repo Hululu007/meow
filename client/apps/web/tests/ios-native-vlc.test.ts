@@ -361,6 +361,25 @@ describe('控制层：切集 / 静音 / 弹幕（第三轮）', () => {
     expect(PLAYER).toContain('(dm["offset"] as? NSNumber)?.doubleValue ?? 0) * 1000')
   })
 
+  it('系统桥模式不 mute 元素，侧键拉回音量必须有声', () => {
+    // 元素 muted 是"粘住"的：回推丢失时会一直没声（2026-12-08 真机实报）
+    expect(LAYER).toContain('v.muted = sys ? false : p === 0')
+    // 回推落地时也只对齐 UI，不再动元素 muted
+    expect(LAYER).toContain('v.muted = false')
+  })
+
+  it('本地写入窗口内不丢回推，延后落地（否则静音后立刻按侧键会卡在 0）', () => {
+    expect(LAYER).toContain('pendingSystemVolume')
+    expect(LAYER).toContain('applySystemVolume')
+    expect(LAYER).not.toContain('lastLocalVolumeAt < 800) return')
+  })
+
+  it('主 WebView 也挂 1s 轮询（KVO 偶发不回调时侧键仍能推上去）', () => {
+    expect(WEBVIEW).toContain('volumePollTimer')
+    expect(WEBVIEW).toContain('AudioSession.wantsPlayback')
+    expect(BOOTSTRAP).toContain("op:'playing'")
+  })
+
   it('弹幕：换集要换弹幕源（否则第 2 集还在飞第 1 集的弹幕）', () => {
     expect(BRIDGE).toContain("| 'dmUrl'")
     expect(PLAYER).toContain('case "dmUrl":')

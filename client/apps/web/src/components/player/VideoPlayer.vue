@@ -779,6 +779,14 @@ const lastAudiblePct = ref(0)
  * "右侧滑动音量时底栏跟着滚"）。本地写入后 800ms 内忽略回推。
  */
 let lastLocalVolumeAt = 0
+/**
+ * 本地写入窗口内被延后的系统音量回推。
+ *
+ * <p>窗口内直接丢回推会让"拖到静音后立刻按侧键"永久停在 0：壳侧按值去重，
+ * 同一个音量不会再发第二次。这里只延后到窗口结束再落地，期间本地又写就继续等。
+ */
+let pendingSystemVolume: { pct: number; muted: boolean } | null = null
+let pendingSystemVolumeTimer: number | undefined
 const dmOn = ref(getPrefs().danmaku)
 const dmCount = ref(0)
 /** 原始解析条数（含超出片长的部分）——「可用/共 N」里的 N */
@@ -5403,10 +5411,14 @@ function applyVolumePct(pct: number, opts: { save?: boolean } = {}) {
     /*
      * 有系统音量桥时元素音量固定 1：TV 的 AudioManager 音量与元素音量是**相乘**的，
      * 两边都写 pct 会让实际响度变成 pct²（50% 听着像 25%）。iOS 的元素音量本来
-     * 就被系统忽略，写 1 也无害。浏览器没有系统桥，仍然用元素音量。
+     * 就被系统忽略，写 1 也无害。
+     *
+     * ★ 系统桥模式也不要 muted 元素（2026-12-08 真机实报）：静音已经由系统音量 0
+     * 实现，元素 muted 是"粘住"的 —— 侧键把系统音量拉回来时，如果回推没到
+     * （KVO 在真机上偶发不触发），元素一直 muted → 有音量但没声音。
      */
     v.volume = sys ? 1 : volume.value
-    v.muted = p === 0
+    v.muted = sys ? false : p === 0
   }
   muted.value = p === 0
   if (sys) setSystemVolume(p)
@@ -5449,26 +5461,53 @@ function rememberSystemVolume(): number | null {
 }
 
 /**
- * 壳推来的系统音量变化（TV 的 ContentObserver / iOS 的 outputVolume KVO）。
+ * 壳推来的系统音量变化（TV 的 ContentObserver / iOS 的 outputVolume KVO+轮询）。
  * 只更新图标/滑块，不回写系统 —— 硬件键和手势各管各的，避免互相打架。
  */
 function onSystemVolumeChanged(pct: number, mutedFlag: boolean): void {
   if (!hasSystemVolume()) return
-  /*
-   * 本地刚写过音量（滑块/手势/静音按钮）的 800ms 内忽略原生回推：
-   * 原生读数可能滞后一两拍，回推会把正在拖的底栏拽回去（真机实报"跟着滚"）。
-   * 硬件键不受影响——下一次轮询/KVO 在 1s 内就会把真实值推上来。
-   */
-  if (Date.now() - lastLocalVolumeAt < 800) return
   const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)))
+  /*
+   * 本地刚写过音量（滑块/手势/静音按钮）的 800ms 内**不丢**回推，只延后：
+   * 直接丢会让"拖到静音后立刻按侧键"永久卡在 0（壳侧已去重，不会重发）。
+   * 延迟期间又有本地写入就继续等，始终本地优先。
+   */
+  const remain = 800 - (Date.now() - lastLocalVolumeAt)
+  if (remain > 0) {
+    pendingSystemVolume = { pct: p, muted: !!mutedFlag || p === 0 }
+    if (!pendingSystemVolumeTimer) {
+      pendingSystemVolumeTimer = window.setTimeout(() => {
+        pendingSystemVolumeTimer = undefined
+        const pend = pendingSystemVolume
+        pendingSystemVolume = null
+        if (!pend) return
+        // 期间又拖过：重新排队，等本地手势停下
+        if (Date.now() - lastLocalVolumeAt < 800) {
+          onSystemVolumeChanged(pend.pct, pend.muted)
+          return
+        }
+        applySystemVolume(pend.pct, pend.muted)
+      }, remain + 30)
+    }
+    return
+  }
+  applySystemVolume(p, !!mutedFlag)
+}
+
+/** 把系统音量落到 UI（不写回系统）。 */
+function applySystemVolume(p: number, mutedFlag: boolean): void {
   if (p > 0) lastAudiblePct.value = p
   volume.value = p / 100
-  muted.value = !!mutedFlag || p === 0
+  muted.value = mutedFlag || p === 0
   const v = video.value
   if (v) {
-    // 系统桥模式：元素音量固定 1，静音跟系统走（否则图标和声音会打架）
+    /*
+     * 系统桥模式：元素音量固定 1，静音跟系统走。
+     * 元素 muted 恒 false —— 系统音量 0 已经是静音；元素 muted 一旦置真，
+     * 回推丢失时会"有音量但没声音"（见 applyVolumePct 同段注释）。
+     */
     v.volume = 1
-    v.muted = muted.value
+    v.muted = false
   }
 }
 
@@ -8858,6 +8897,12 @@ onBeforeUnmount(() => {
    * 新页面已经渲染出新的 `<video>` —— 两路音轨叠加。
    */
   stopMedia()
+  // 延后的系统音量回推跟着组件走，别在卸载后再写 ref
+  if (pendingSystemVolumeTimer) {
+    clearTimeout(pendingSystemVolumeTimer)
+    pendingSystemVolumeTimer = undefined
+    pendingSystemVolume = null
+  }
   dm.value?.destroy()
   dm.value = null
   // 片头片尾提示的定时器
