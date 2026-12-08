@@ -27,7 +27,8 @@
   "proxy": [],
   "hosts": [],
   "doh": [],
-  "headers": []
+  "headers": [],
+  "parkSources": "https://example.com/packs/18no/park-sources/"
 }
 ```
 
@@ -44,6 +45,7 @@
 | `hosts` | | DNS 改写 |
 | `doh` | | DNS over HTTPS |
 | `headers` | | 按 host 注入请求头 |
+| `parkSources` | 否 | 猫窝自定义：Park 源脚本目录（源服务的 `park-sources/`），导入时按目录里的 `index.json` 下载到本地；`park:` 开头的站点靠它取脚本 |
 
 ## `spider`
 
@@ -78,7 +80,7 @@
 |---|---|
 | `key` | **必须唯一**；同一个 jar 多个 ext 时要起不同 key（如 `Bili`、`Bili#2`） |
 | `name` | 展示名 |
-| `api` | `csp_XXX` 走 jar；脚本地址（`.js` / `.mjs`，可带 `?v=3`）走 drpy；其余 http(s) 当 CMS 直连 |
+| `api` | `csp_XXX` 走 jar；脚本地址（`.js` / `.mjs`，可带 `?v=3`）走 drpy；`park:<key>` 走内置 Park 引擎（脚本由顶层 `parkSources` 提供）；其余 http(s) 当 CMS 直连 |
 | `type` | CatVod 约定；`1` 表示 CMS 直连，`3` 表示 jar |
 | `ext` | 传给 spider 的扩展参数；drpy 的 `./json/xxx.json` 会按配置文件地址补成绝对 URL |
 | `searchable` | 是否参与聚合搜索 |
@@ -244,7 +246,7 @@ TV/Fongmi 在站点没有 `jar` 时会回退到顶层 `spider`；JVM 则优先 `
 
 ```text
 sources/
-├── config.all.json       # 唯一入口
+├── config.all.json       # 唯一入口（单仓）或多仓索引 {"urls":[…]}
 ├── source-pack.json      # 产物清单 / hash / profile
 ├── spider-dex.jar        # 主爬虫（dex）
 ├── spider.jar            # 主爬虫 class 版（旧 JVM 兼容，可选）
@@ -252,6 +254,11 @@ sources/
 ├── spider-ext.jar        # 站点级扩展 class 版（旧 JVM 兼容，可选）
 ├── config.jvm.json       # 旧 JVM 兼容 profile（可选）
 ├── config.tv.json        # 旧 TV 兼容 profile（可选）
+├── packs/                # 多仓：每仓一套配置 + jar（可选）
+│   └── <仓名>/
+│       ├── config.all.json
+│       ├── spider-ext-dex.jar
+│       └── park-sources/     # Park 源脚本（index.json + <key>.js）
 └── SHA256SUMS.txt
 ```
 
@@ -277,6 +284,23 @@ sources/
 
 `api: "csp_AppRJ"` 映射到 `com.github.catvod.spider.AppRJ`。  
 `key` / `name` 只用于展示和唯一标识，**不参与选类**。
+
+### `park-sources/`（Park 源脚本）
+
+`parkSources` 指向的目录，**必须带 `index.json`**（文件名数组），客户端导入时按它逐个下载：
+
+```json
+["huangdou.js", "xhamster.js", "sources.json"]
+```
+
+| 规则 | 要求 |
+|---|---|
+| 文件名 | 只接受 `<key>.js`（`[a-z0-9_-]+`）与 `sources.json`，其余忽略（防路径穿越） |
+| 内容 | `.js` 必须含 `Park.register`，否则不落盘 |
+| 落点 | 导入后存到客户端 `{appData}/park-sources`，Park 引擎按 `PARKRT_SOURCES` 读 |
+| 更新 | 重导即更新（与 jar 同一套语义，单个文件失败跳过、不阻断导入） |
+
+`park:` 站点的脚本 key 就是文件名去掉 `.js`：`api: "park:huangdou"` → `huangdou.js`。
 
 ### `source-pack.json`
 

@@ -78,6 +78,7 @@ TV 首启会自动装几个内置兜底站——**看到站点不等于导入成
 |---|---|---|
 | CatVod 爬虫包（`csp_`） | 站点 `api` 写 `csp_XXX` | 电脑后端 / TV 本机 |
 | drpy `.js` | 站点 `api` 以 `.js` 结尾 | drpy 运行时 |
+| Park 源 | 站点 `api` 写 `park:<key>`，脚本由配置顶层 `parkSources` 提供 | drpy 内置 Park 引擎 |
 | 苹果CMS 直连 | `type: 1`，`api` 是 CMS 接口 | 后端按 CMS 协议直接拉 |
 | 多仓索引 | `{"urls": [...]}` | 读取时选一个仓 |
 | CatVod 出口配置 | 标准 `config.all.json` 九字段 | 站点 / 直播 / 解析表 |

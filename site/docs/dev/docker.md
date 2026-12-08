@@ -47,6 +47,13 @@
 “不可用”（`apiserver` 通过 `MEOW_JS_RUNTIME` 指向它）。`DRPY_STRIP_REMOTE=1` 默认开：
 drpy2 会纯副作用地 import 第三方 CDN 脚本，直接执行等于引入供应链风险。
 
+**`drpy` 的 Park 源（`park:` 站点 / 18no 仓）**：Park 引擎已内置进 drpy 进程
+（`park:` 前缀的源由它执行）。源脚本由 apiserver 导入时下到 `data/park-sources`，
+drpy 通过**只读挂载** `data/park-sources:/data/park-sources:ro` +
+`PARKRT_SOURCES=/data/park-sources` 读取（与 pyrt 的 `/data/py-scripts` 同一模式）；
+本地没有时回落 `PARKRT_SOURCE_BASE`（镜像默认指向源服务的 `packs/18no/park-sources`）。
+三个主体 compose 都已带这段挂载；不挂时 `park:` 源静默不可用（源脚本找不到）。
+
 **`pyrt` 为什么存在**：`.py` 源由它执行。1.3.0 起分层路由：`.js` → `MEOW_JS_RUNTIME`
 （drpy），`.py` → `MEOW_PY_RUNTIME`（pyrt；未配回落 jsRuntime，兼容老的单地址部署）。
 pyrt 在全部四个主体 compose（含 `standalone` / `with-sources`）里都有。

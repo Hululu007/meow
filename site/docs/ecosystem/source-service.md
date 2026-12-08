@@ -120,7 +120,8 @@ default-sources/
     └── mine/              # 你自己的仓
         ├── config.all.json
         ├── source-pack.json
-        └── spider-dex.jar
+        ├── spider-dex.jar
+        └── park-sources/  # 可选：Park 源脚本（index.json + <key>.js）
 ```
 
 - `packs/<id>/config.all.json` 是一个完整仓：`sites`、`lives`、`parses`、`rules` 等。
