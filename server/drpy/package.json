@@ -2,7 +2,7 @@
   "name": "meow-drpy-runtime",
   "version": "0.1.0",
   "private": true,
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "GPL-3.0-only",
   "description": "drpy (.js) 源的外部运行时；由 meow 后端按 api 后缀路由过来",
   "main": "server.js",
   "dependencies": {
