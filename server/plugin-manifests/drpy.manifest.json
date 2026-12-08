@@ -18,7 +18,9 @@
   "autostart": true,
   "env": {
     "DRPY_PORT": "{port}",
-    "DRPY_STRIP_REMOTE": "1"
+    "DRPY_STRIP_REMOTE": "1",
+    "_parkrt_why": "Park 源脚本目录：导入源包时 ApiServer.syncParkSources 下到 {dataDir}/park-sources（{dataDir} = {appData}/data）。不传这个环境变量时 park-engine 只能去远程 PARKRT_SOURCE_BASE 拉（Docker 形态），PC/fpk 插件会静默报「源脚本找不到」。",
+    "PARKRT_SOURCES": "{appData}/data/park-sources"
   },
   "inject": {
     "target": "{appData}/data/policy.json",

@@ -121,6 +121,15 @@ enum NodeBridge {
             setenv("DRPY_PORT", "\(drpyPort)", 1)
             setenv("DRPY_BIND", "127.0.0.1", 1)
         }
+        /*
+         * Park 源脚本：ApiServer 导入源包时下到 Documents/gateway/park-sources
+         * （DataPaths.file("park-sources")，iOS 的 --data-dir = Documents/gateway）。
+         * 不传这个变量时 park-engine 只认远程 PARKRT_SOURCE_BASE（Docker 形态），
+         * iOS 上没有设置 → park: 源静默报「源脚本找不到」（1.5.6 发版核对发现）。
+         */
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            setenv("PARKRT_SOURCES", docs.appendingPathComponent("gateway/park-sources").path, 1)
+        }
         let script = dir.appendingPathComponent("danmu_api/server.js").path
         guard FileManager.default.fileExists(atPath: script) else {
             LaunchLog.write("[node] server.js missing")

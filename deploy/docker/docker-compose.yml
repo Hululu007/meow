@@ -116,9 +116,16 @@ services:
     container_name: meow-drpy
     ports:
       - "127.0.0.1:${DRPY_PORT:-30013}:9330"
+    # Park 源脚本：与 apiserver 的 data 卷同源（导入源包时 ApiServer.syncParkSources
+    # 下到 data/park-sources）。不挂时 drpy 只能去远程 PARKRT_SOURCE_BASE 拉源 ——
+    # 没部署源镜像/源镜像没带 park-sources 时 park: 源静默不可用（1.5.6 核对发现）。
+    # 与 pyrt 的 /data/py-scripts 同一模式；:ro 只读（缓存落容器 /tmp）。
+    volumes:
+      - ../../data/park-sources:/data/park-sources:ro
     environment:
       DRPY_PORT: "9330"
       DRPY_STRIP_REMOTE: "1"
+      PARKRT_SOURCES: /data/park-sources
       # 容器间互信：apiserver / pyrt 从 docker 网桥（172.x）过来，源地址永远不是回环。
       # ★ 安全性依赖上面的端口只绑 127.0.0.1 —— 否则 DNAT 会让局域网请求也显示成
       #   网桥地址（172.x.0.1），私有网段判定就变成"谁都能执行脚本"。
