@@ -300,7 +300,7 @@ export default defineConfig({
     footer: {
       message:
         '本项目不提供任何内容源。影视内容、站点配置与弹幕数据均来自第三方，由用户自行导入并承担合规责任。',
-      copyright: '猫窝 Meow 非商业许可 1.0 · source-available',
+      copyright: '猫窝 Meow · GPL-3.0',
     },
   },
 

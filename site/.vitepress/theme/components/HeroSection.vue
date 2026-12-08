@@ -72,7 +72,7 @@ onMounted(() => {
           <li><a :href="withBase('/guide/pc.html')">PC · Windows / macOS</a></li>
           <li><a :href="withBase('/guide/quick-start.html')">移动端 · 安卓 / 苹果</a></li>
           <li><a :href="withBase('/guide/tv.html')">TV · Android TV</a></li>
-          <li class="mw-tag-muted">source-available</li>
+          <li class="mw-tag-muted">GPL-3.0</li>
         </ul>
       </div>
 
