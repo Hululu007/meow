@@ -19215,6 +19215,14 @@ public class ApiServer {
             if (!spj.isEmpty()) p.put("spiderJvm", spj);
             if (sp.isEmpty() && !spj.isEmpty()) p.put("jvmOnly", true);
             String name = doc.optString("name", "").trim();
+            if (name.isEmpty()) {
+                // 包自己没写 name 时用配置地址的 host，避免下拉里显示 pXXXX
+                try {
+                    String h = new URL(url).getHost();
+                    if (h != null) name = h;
+                } catch (Throwable ignored) {
+                }
+            }
             if (!name.isEmpty()) p.put("name", name);
             JSONObject tables = new JSONObject();
             for (String table : CONFIG_TABLES_TO_REPLACE_ON_SWITCH) {
