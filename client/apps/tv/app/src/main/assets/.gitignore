@@ -11,6 +11,10 @@
 !node-payload/
 !node-payload/**
 !node-payload-danmu.zip
+# Park 载荷（park-server/engine/host + linkedom 0.16.11，build-park-payload.ps1 生成）。
+# 必须入库：CI 的 TV job 直接 gradle assembleRelease，不跑打包脚本 ——
+# 不入库时 APK 里没有它，TV 端 park: 源静默不可用（弹幕不受影响）。
+!node-payload-park.zip
 
 # ★ 公开壳：spider.jar / spider-ext.jar 仍不入库。
 #   node-payload-danmu.zip 按原仓库对齐，重新入库（tv_plugins 构建需要）。

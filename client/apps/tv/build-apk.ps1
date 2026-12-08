@@ -183,6 +183,7 @@ if (-not (Test-Path $apk)) { throw "产物不存在：$apk" }
 $apkZip = [IO.Compression.ZipFile]::OpenRead($apk)
 try {
     $inApk = @($apkZip.Entries | Where-Object { $_.FullName -eq 'assets/spider.jar' }).Count -gt 0
+    $parkInApk = @($apkZip.Entries | Where-Object { $_.FullName -eq 'assets/node-payload-park.zip' }).Count -gt 0
 } finally { $apkZip.Dispose() }
 if ($hasBundledJar -and -not $inApk) {
     throw "APK 自检失败：源目录有 assets/spider.jar，但包内没有（gradle 合并丢了）"
@@ -191,6 +192,17 @@ if ($hasBundledJar) {
     Write-Host 'APK 自检：assets/spider.jar 在包内'
 } else {
     Write-Host 'APK 自检：纯壳（无内置 jar）' -ForegroundColor Yellow
+}
+# Park 载荷：缺了不阻断构建（弹幕照常），但 TV 端 park: 源会静默不可用 ——
+# 必须喊出来，否则又是「CI 全绿、功能没有」。
+$parkSrc = Join-Path $tvDir 'app\src\main\assets\node-payload-park.zip'
+if ((Test-Path $parkSrc) -and -not $parkInApk) {
+    throw "APK 自检失败：源目录有 node-payload-park.zip，但包内没有（gradle 合并丢了）"
+}
+if ($parkInApk) {
+    Write-Host 'APK 自检：assets/node-payload-park.zip 在包内'
+} else {
+    Write-Host 'APK 自检：缺 node-payload-park.zip —— TV 端 park: 源不可用（先跑 build-park-payload.ps1）' -ForegroundColor Yellow
 }
 $sw.Stop()
 $sizeMb = [math]::Round((Get-Item $apk).Length / 1MB, 1)
