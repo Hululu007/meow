@@ -711,7 +711,16 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         guard v >= 0 else { return }
         let muted = v == 0
         let key = v * 2 + (muted ? 1 : 0)
-        if !force && key == lastPushedVolume { return }
+        if !force, lastPushedVolume >= 0 {
+            let lastPct = lastPushedVolume / 2
+            let lastMuted = lastPushedVolume % 2 == 1
+            /*
+             * outputVolume 是 1/16 量化值：手势把音量写成 47% 后，轮询可能
+             * 读回 44%。差 ≤3 个点视为同一次写入，否则松手后底栏会"回跳"
+             * 一下（真机手势抖动的一部分）。硬件键一档是 6.25%，不受影响。
+             */
+            if muted == lastMuted && abs(v - lastPct) <= 3 { return }
+        }
         lastPushedVolume = key
         LaunchLog.write("[vlc] volume -> \(v)%\(muted ? " (muted)" : "")")
         /*
