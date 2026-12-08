@@ -1,0 +1,239 @@
+"""BM25 文档检索：按二级标题切块，标题命中加权，文档改动自动热重建。
+
+纯标准库实现，不引向量库。60 篇文档、约 500 块的规模下，bigram BM25 +
+口语同义词已经能覆盖“播不了/连不上/没弹幕”这类真实问法。
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import re
+import threading
+from collections import Counter
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from .text import expand_query, term_weight, tokenize
+
+log = logging.getLogger(__name__)
+
+MAX_CHUNK_BODY = 900
+MIN_CHUNK_BODY = 20
+
+
+@dataclass(frozen=True)
+class Chunk:
+    source: str
+    title: str
+    body: str
+    tokens: tuple[str, ...]
+    tf: dict[str, int]
+    title_tf: dict[str, int]
+    score: float = 0.0
+    doc_title: str = ""
+
+
+_HTML_TAG = re.compile(
+    r"</?(?:div|span|p|br|img|a|strong|em|code|pre|table|thead|tbody|tr|td|th|"
+    r"ul|ol|li|h[1-6]|video|source|figure|figcaption)\b[^>]*>",
+    re.I,
+)
+
+
+def _clean_markdown(text: str) -> str:
+    text = re.sub(r"^---\s*\n.*?\n---\s*\n", "", text, count=1, flags=re.S)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)  # 图片
+    text = re.sub(r"^import\s+.*$", "", text, flags=re.M)  # MDX import
+    text = re.sub(r"(?m)^:::+.*$", "", text)  # ::: tip 标记行
+    # 只删已知 HTML 标签：`<后端 IP>` `<版本>` 这类占位符必须保留，
+    # 否则 iOS 文档会变成“Safari 打开 http://:30010”（实测）。
+    text = _HTML_TAG.sub("", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def _split_body(body: str, limit: int = MAX_CHUNK_BODY) -> list[str]:
+    """长章节按段落切成多块，避免截断丢内容，也避免单块过长稀释 BM25。"""
+    paras = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
+    if not paras:
+        return []
+    pieces: list[str] = []
+    buf = ""
+    for para in paras:
+        while len(para) > limit:
+            if buf:
+                pieces.append(buf)
+                buf = ""
+            pieces.append(para[:limit])
+            para = para[limit:]
+        candidate = f"{buf}\n\n{para}".strip() if buf else para
+        if len(candidate) > limit:
+            pieces.append(buf)
+            buf = para
+        else:
+            buf = candidate
+    if buf:
+        pieces.append(buf)
+    return pieces
+
+
+def _make_chunk(source: str, title: str, body: str, doc_title: str = "") -> Chunk | None:
+    body = body.strip()
+    if len(body) < MIN_CHUNK_BODY:
+        return None
+    body = body[:MAX_CHUNK_BODY]
+    # 文件名本身是强信号：“ios.md / web-docker.md”里的 ios/docker 要能命中，
+    # 否则“iOS 怎么安装”会被 FAQ 的“安装与启动”抢走（实测）。
+    stem = " ".join(tokenize(Path(source).stem))
+    tokens = tuple(tokenize(f"{title} {body} {stem}"))
+    if not tokens:
+        return None
+    return Chunk(
+        source=source,
+        title=title.strip() or source,
+        body=body,
+        tokens=tokens,
+        tf=dict(Counter(tokens)),
+        title_tf=dict(Counter(tokenize(f"{title} {stem}"))),
+        doc_title=doc_title.strip(),
+    )
+
+
+def _add_chunks(chunks: list[Chunk], source: str, title: str, body: str, doc_title: str) -> None:
+    for piece in _split_body(body):
+        chunk = _make_chunk(source, title, piece, doc_title)
+        if chunk:
+            chunks.append(chunk)
+
+
+def build_index(docs_root: Path) -> tuple[list[Chunk], Counter, float, int]:
+    chunks: list[Chunk] = []
+    docs = 0
+    for md in sorted(docs_root.rglob("*.md")):
+        try:
+            raw = md.read_text(encoding="utf-8", errors="ignore")
+        except OSError as exc:
+            log.warning("读取文档失败 %s: %s", md, exc)
+            continue
+        docs += 1
+        text = _clean_markdown(raw)
+        rel = str(md.relative_to(docs_root)).replace("\\", "/")
+
+        parts = re.split(r"(?m)^##\s+", text)
+        head = parts[0].strip()
+        h1 = re.search(r"(?m)^#\s+(.+)$", head)
+        doc_title = h1.group(1).strip() if h1 else md.stem
+
+        _add_chunks(chunks, rel, doc_title, head, doc_title)
+
+        for part in parts[1:]:
+            lines = part.splitlines()
+            title = lines[0].strip() if lines else doc_title
+            _add_chunks(chunks, rel, title, part, doc_title)
+
+    df: Counter = Counter()
+    for c in chunks:
+        df.update(set(c.tokens))
+    avg = sum(len(c.tokens) for c in chunks) / max(len(chunks), 1)
+    return chunks, df, avg, docs
+
+
+def bm25_search(
+    query: str,
+    chunks: list[Chunk],
+    df: Counter,
+    avg_len: float,
+    top_k: int = 4,
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> list[Chunk]:
+    if not chunks:
+        return []
+    terms = tokenize(expand_query(query))
+    if not terms:
+        return []
+    n = len(chunks)
+    avg_len = avg_len or 1.0
+    scored: list[Chunk] = []
+    for c in chunks:
+        length = len(c.tokens) or 1
+        score = 0.0
+        for term in terms:
+            tf = c.tf.get(term, 0)
+            if not tf:
+                continue
+            freq = df.get(term, 0)
+            idf = math.log(1 + (n - freq + 0.5) / (freq + 0.5))
+            tw = term_weight(term)
+            score += tw * idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * length / avg_len))
+            if term in c.title_tf:
+                score += tw * idf * 2
+        if score <= 0:
+            continue
+        src = c.source
+        if src == "reference/changelog.md":
+            weight = 0.35  # 更新日志词量大、重复多，答疑时几乎都是噪声
+        elif src == "reference/roadmap.md":
+            weight = 0.8
+        elif src.startswith(("guide/", "reference/")):
+            weight = 1.6
+        elif src.startswith("dev/"):
+            weight = 0.5
+        else:
+            weight = 1.0
+        scored.append(replace(c, score=score * weight))
+    scored.sort(key=lambda c: -c.score)
+    return scored[: max(1, top_k)]
+
+
+class DocStore:
+    """线程安全的索引容器；mtime/大小变化时在下一条消息前自动重建。"""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.lock = threading.RLock()
+        self.chunks: list[Chunk] = []
+        self.df: Counter = Counter()
+        self.avg_len = 0.0
+        self.docs = 0
+        self.sig: tuple | None = None
+        self.rebuild(force=True)
+
+    def _signature(self) -> tuple:
+        if not self.root.exists():
+            return (0, 0.0, 0)
+        files = list(self.root.rglob("*.md"))
+        if not files:
+            return (0, 0.0, 0)
+        return (
+            len(files),
+            max(f.stat().st_mtime for f in files),
+            sum(f.stat().st_size for f in files),
+        )
+
+    def rebuild(self, force: bool = False) -> bool:
+        with self.lock:
+            sig = self._signature()
+            if not force and sig == self.sig:
+                return False
+            self.chunks, self.df, self.avg_len, self.docs = build_index(self.root)
+            self.sig = sig
+            log.info("索引重建：%d 篇 / %d 块 / 平均 %.0f token", self.docs, len(self.chunks), self.avg_len)
+            return True
+
+    def maybe_refresh(self) -> bool:
+        try:
+            if self._signature() != self.sig:
+                return self.rebuild()
+        except OSError as exc:
+            log.warning("索引热更新失败：%s", exc)
+        return False
+
+    def search(self, query: str, top_k: int = 4) -> list[Chunk]:
+        with self.lock:
+            return bm25_search(query, self.chunks, self.df, self.avg_len, top_k=top_k)
+
+    def stats(self) -> dict:
+        with self.lock:
+            return {"docs": self.docs, "chunks": len(self.chunks)}

@@ -87,3 +87,11 @@ docs/
 .tmp/
 *.md
 !README.md
+
+# QQ bot 镜像：需要 site/docs 的 md（上面的 *.md 会一起排除）
+!site/docs/**/*.md
+server/qqbot/.venv/
+server/qqbot/logs/
+server/qqbot/state/
+server/qqbot/.env
+server/qqbot/tests/

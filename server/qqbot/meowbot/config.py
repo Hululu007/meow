@@ -1,0 +1,199 @@
+"""运行配置：一切从环境变量读，密钥不落盘。
+
+配置项与默认值见 README。这里只做两件事：
+  1. 解析环境变量并给出可直接运行的默认值；
+  2. 把仓库内路径（site/docs、日志目录）解析成绝对路径。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+_HERE = Path(__file__).resolve()
+# 仓库里是 <repo>/server/qqbot/meowbot/config.py；容器里是 /app/meowbot/config.py，
+# 后者没有第 4 层父目录，回退到 /app。
+REPO_ROOT = _HERE.parents[3] if len(_HERE.parents) > 3 else _HERE.parents[1]
+WEB_PACKAGE_JSON = REPO_ROOT / "client" / "apps" / "web" / "package.json"
+DEFAULT_LOG_PATH = REPO_ROOT / "tmp" / "2026-12-08-qqbot-p0" / "events.jsonl"
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.environ.get(name, default).strip()
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise SystemExit(f"{name} 需要是数字，当前值：{raw!r}")
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise SystemExit(f"{name} 需要是整数，当前值：{raw!r}")
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = _env(name).lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+def read_version() -> str:
+    """版本号唯一真源是 web 的 package.json，机器人不单独维护一份。"""
+    try:
+        data = json.loads(WEB_PACKAGE_JSON.read_text(encoding="utf-8"))
+        return str(data.get("version", "unknown"))
+    except Exception:
+        return "unknown"
+
+
+@dataclass(frozen=True)
+class Config:
+    appid: str
+    secret: str
+    docs_root: Path
+    llm_base_url: str
+    llm_model: str
+    llm_api_key: str
+    llm_timeout: int
+    llm_max_tokens: int
+    site_base: str
+    group_allowlist: frozenset[str]
+    group_no: str
+    version: str
+    top_k: int
+    min_score: float
+    daily_group_limit: int
+    daily_user_limit: int
+    max_turns: int
+    max_chars: int
+    segment_len: int
+    max_segments: int
+    group_rate: float
+    group_burst: float
+    user_rate: float
+    user_burst: float
+    log_path: Path
+    log_question: bool
+    watchdog_stale: float
+    watchdog_grace: float
+    view_host: str
+    view_port: int
+    view_token: str
+    notify_enabled: bool
+    notify_repo: str
+    notify_groups: frozenset[str]
+    notify_baseline: str
+    notify_poll: int
+    notify_at_all: bool
+    notify_links: bool
+    notify_state: Path
+
+    def group_allowed(self, group_openid: str) -> bool:
+        return not self.group_allowlist or group_openid in self.group_allowlist
+
+    def doc_url(self, source: str) -> str:
+        """把 site/docs 相对路径转成文档站 URL。
+
+        VitePress 站点是 cleanUrls=false：`/guide/playback/` 会 404，
+        正确形式是 `/guide/playback.html` 或省略斜杠的 `/guide/playback`。
+        """
+        rel = source.replace("\\", "/")
+        if rel == "index.md":
+            return self.site_base
+        if rel.endswith(".md"):
+            rel = rel[:-3] + ".html"
+        return self.site_base.rstrip("/") + "/" + rel.lstrip("/")
+
+    @classmethod
+    def from_env(cls, require_credentials: bool = True) -> "Config":
+        appid = _env("QQ_APPID")
+        secret = _env("QQ_APP_SECRET")
+        if require_credentials and (not appid or not secret):
+            raise SystemExit(
+                "缺少 QQ_APPID / QQ_APP_SECRET。\n"
+                "在 QQ 开放平台 -> 开发 -> 开发设置 里获取，然后：\n"
+                '  PowerShell:  $env:QQ_APPID="..."; $env:QQ_APP_SECRET="..."\n'
+                "Secret 只在创建时展示一次，丢失只能重置。"
+            )
+
+        docs_raw = _env("QQBOT_DOCS_ROOT")
+        docs_root = Path(docs_raw) if docs_raw else REPO_ROOT / "site" / "docs"
+        if not docs_root.is_absolute():
+            docs_root = (REPO_ROOT / docs_root).resolve()
+
+        groups = {
+            item.strip()
+            for item in _env("QQBOT_GROUPS").replace("，", ",").split(",")
+            if item.strip()
+        }
+        notify_groups = {
+            item.strip()
+            for item in _env("QQBOT_NOTIFY_GROUPS").replace("，", ",").split(",")
+            if item.strip()
+        }
+
+        log_raw = _env("QQBOT_LOG")
+        log_path = Path(log_raw) if log_raw else DEFAULT_LOG_PATH
+        if not log_path.is_absolute():
+            log_path = (REPO_ROOT / log_path).resolve()
+
+        state_raw = _env("QQBOT_NOTIFY_STATE")
+        notify_state = Path(state_raw) if state_raw else REPO_ROOT / "tmp" / "2026-12-08-qqbot-p0" / "notify_state.json"
+        if not notify_state.is_absolute():
+            notify_state = (REPO_ROOT / notify_state).resolve()
+
+        return cls(
+            appid=appid,
+            secret=secret,
+            docs_root=docs_root,
+            llm_base_url=_env("MEOW_LLM_BASE_URL", "http://127.0.0.1:8788/v1").rstrip("/"),
+            llm_model=_env("MEOW_LLM_MODEL", "hy4flash-free"),
+            llm_api_key=_env("MEOW_LLM_KEY"),
+            llm_timeout=_env_int("MEOW_LLM_TIMEOUT", 60),
+            llm_max_tokens=_env_int("MEOW_LLM_MAX_TOKENS", 8000),
+            site_base=_env("QQBOT_SITE_BASE", "https://upchr.github.io/meow/"),
+            group_allowlist=frozenset(groups),
+            group_no=_env("QQBOT_GROUP_NO", "93217947"),
+            version=read_version(),
+            top_k=_env_int("QQBOT_TOP_K", 4),
+            min_score=_env_float("QQBOT_MIN_SCORE", 8.0),
+            daily_group_limit=_env_int("QQBOT_DAILY_GROUP", 300),
+            daily_user_limit=_env_int("QQBOT_DAILY_USER", 30),
+            max_turns=_env_int("QQBOT_MAX_TURNS", 4),
+            max_chars=_env_int("QQBOT_MAX_CHARS", 1200),
+            segment_len=_env_int("QQBOT_SEGMENT_LEN", 500),
+            max_segments=_env_int("QQBOT_MAX_SEGMENTS", 3),
+            group_rate=_env_float("QQBOT_GROUP_RATE", 1.0),
+            group_burst=_env_float("QQBOT_GROUP_BURST", 3.0),
+            user_rate=_env_float("QQBOT_USER_RATE", 0.34),
+            user_burst=_env_float("QQBOT_USER_BURST", 2.0),
+            log_path=log_path,
+            log_question=_env_bool("QQBOT_LOG_QUESTION", False),
+            watchdog_stale=_env_float("QQBOT_WATCHDOG_STALE", 90.0),
+            watchdog_grace=_env_float("QQBOT_WATCHDOG_GRACE", 120.0),
+            view_host=_env("QQBOT_VIEW_HOST", "127.0.0.1"),
+            view_port=_env_int("QQBOT_VIEW_PORT", 8088),
+            view_token=_env("QQBOT_VIEW_TOKEN"),
+            notify_enabled=_env_bool("QQBOT_NOTIFY_ENABLED", False),
+            notify_repo=_env("QQBOT_NOTIFY_REPO", "upchr/meow"),
+            notify_groups=frozenset(notify_groups),
+            notify_baseline=_env("QQBOT_NOTIFY_BASELINE", "1.5.5").lstrip("vV"),
+            notify_poll=max(60, _env_int("QQBOT_NOTIFY_POLL", 300)),
+            notify_at_all=_env_bool("QQBOT_NOTIFY_AT_ALL", True),
+            notify_links=_env_bool("QQBOT_NOTIFY_LINKS", False),
+            notify_state=notify_state,
+        )

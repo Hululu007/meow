@@ -1,0 +1,195 @@
+# 猫窝 QQ 群答疑机器人
+
+官方 QQ 机器人 WebSocket 通道 + BM25 文档检索 + OpenAI 兼容模型。  
+**不需要公网 IP、域名、隧道或端口映射**：进程主动外连 QQ 网关，LLM 走局域网。
+
+```
+群友 @bot
+  -> QQ 官方网关（WSS）
+  -> bot.py（本目录，单进程）
+       ├ 固定事实直答（群号/官网/下载/版本/许可）
+       ├ BM25 检索 site/docs（按 ## 切块，改文档自动重建）
+       ├ 模型生成（只依据检索片段）
+       └ 回复（最多 3 段，带出处）
+```
+
+## 1. 平台准备
+
+1. 打开 <https://q.qq.com>，创建机器人，完成安全校验。
+2. 在「沙箱配置」里添加测试群（群成员 ≤ 20），先把机器人加到群（手机 QQ 里机器人资料页「添加到群聊」，**目前只能加自己是群主的群**）。
+3. 在「开发 → 开发设置」拿 `AppID` 和 `AppSecret`。**Secret 只展示一次**，丢了只能重置。
+4. 本机器人只响应 **@ 消息**，不需要开启「获取群内全部消息」，也不需要主动发言权限。
+
+## 2. 安装与运行
+
+```powershell
+cd server/qqbot
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+$env:QQ_APPID = "..."
+$env:QQ_APP_SECRET = "..."
+$env:MEOW_LLM_KEY = "..."                      # 网关 key，不写进文件
+$env:MEOW_LLM_BASE_URL = "http://192.168.1.20:8788/v1"
+$env:MEOW_LLM_MODEL = "hy4flash-free"
+$env:QQBOT_GROUPS = "群A的group_openid,群B的group_openid"
+
+.venv\Scripts\python.exe bot.py
+# 或： .\run.ps1
+```
+
+首次上线建议 `QQBOT_GROUPS` 先留空，用沙箱群 @ 一次，日志会打印 `group_openid`，再填进白名单。  
+**同一个 AppID 只能跑一个实例**，否则两个网关连接会互相挤下线。
+
+### Docker 运行
+
+```powershell
+cd server/qqbot
+copy .env.example .env      # 填 AppID/Secret/LLM key/群白名单
+docker compose up -d --build
+docker compose logs -f
+```
+
+- 镜像非 root、无端口、丢弃全部 capabilities；只读文档打进镜像，日志挂 `./logs`。
+- 想用宿主机文档热更新：在 `compose.yaml` 取消 `../../site/docs:/app/site/docs:ro` 的注释再启动（之后改文档不用重建镜像）。
+- Docker 隔离的是依赖和文件系统，**不能阻止提示词注入**；这个 bot 的防线仍是无工具能力 + 输入过滤。
+- 换设备只需要仓库 + `.env`，不用装 Python/依赖。
+
+### 只读控制台
+
+容器启动后打开 <http://127.0.0.1:18088/>：
+
+- 先输入 `QQBOT_VIEW_TOKEN` 登录（HttpOnly Cookie，token 不出现在 URL 里）；登录页的“token 在哪”会给出 `.env` 和**任意目录执行** `docker exec meow-qqbot printenv QQBOT_VIEW_TOKEN` 的取法；
+- 状态：网关在线、运行时长、版本、文档块数、群白名单、发版通知状态；
+- 今日事件统计、最近 20 条事件、日志尾部；
+- `/api/status` JSON、`/logs?lines=200` 文本、`/healthz`。
+
+只读，不提供重启/改配置；默认只映射到宿主机 `127.0.0.1:18088`。要给局域网看，把 `QQBOT_VIEW_BIND` 改成 `0.0.0.0` 并确保 token 已设置。
+
+### 发版通知
+
+- **触发**：每 `QQBOT_NOTIFY_POLL` 秒拉一次 `releases.atom`，找最新的 `release-v*`，再检查该 Release 的 `packages.json` 资产；资产存在（Publish + sync-packages 完成）才通知。
+- **不依赖 GitHub API**：容器出口的未认证 API 额度容易被共享 IP 打满；Atom + 资产直链没有这个限制，也不需要 token。
+- **基线**：`QQBOT_NOTIFY_BASELINE=1.5.5`；低于/等于它的版本不通知，所以当前 1.5.5 不会补发。
+- **频率**：每轮只发**最新一个已就绪版本**；掉线重连/离线期间漏掉的多个版本不逐个补发，只发最高版本。多次发布间隔跨轮询时，各自会发一条普通消息。平台上限每群 20 条/分钟、1000 条/天。
+- **@全体成员**：`QQBOT_NOTIFY_AT_ALL=1`（默认）时每群每天**先到先得只发 1 次**；当天后续版本自动发普通消息。要求 bot 是群管理员，且群主打开主动发言开关。
+- **群内授权不是平台勾选**：开放平台「服务范围 → 群管理能力」勾选 `@全体成员` 只是能力声明；群主仍需在群聊里单独授权，并且主动消息要在手机 QQ 的机器人资料卡打开「机器人主动在群聊内发言」，否则发送返回 `40034105`。
+- **URL**：`QQBOT_NOTIFY_LINKS=0`（默认）时主动消息不带链接，避免 `upchr.github.io` 过不了 QQ 的 ICP 域名白名单；被动回复里的文档链接不受影响。要用自有已备案域名再设 1。
+- 状态文件：`/app/state/notify.json`（宿主机 `server/qqbot/state/`），记录已通知到的最高版本和每群 @all 日期；离线期间有多个新版本时只补最新一个。
+
+## 3. 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `QQ_APPID` / `QQ_APP_SECRET` | 无 | 必填 |
+| `MEOW_LLM_BASE_URL` | `http://127.0.0.1:8788/v1` | OpenAI 兼容地址（不带 `/chat/completions`） |
+| `MEOW_LLM_MODEL` | `hy4flash-free` | 模型名 |
+| `MEOW_LLM_KEY` | 空 | 为空时只回固定事实和文档原文兜底 |
+| `MEOW_LLM_TIMEOUT` | `60` | 秒 |
+| `MEOW_LLM_MAX_TOKENS` | `8000` | 输出上限（不是上下文）；推理模型先花思考 token，content 为空自动翻倍重试 |
+| `QQBOT_GROUPS` | 空 | 群 `group_openid` 白名单，逗号分隔；空 = 所有群 |
+| `QQBOT_DOCS_ROOT` | `<repo>/site/docs` | 文档根目录 |
+| `QQBOT_SITE_BASE` | `https://upchr.github.io/meow/` | 出处链接前缀 |
+| `QQBOT_GROUP_NO` | `93217947` | 固定事实里的群号 |
+| `QQBOT_TOP_K` | `4` | 检索片段数 |
+| `QQBOT_MIN_SCORE` | `8` | 检索首条低于该分数按“没找到”处理，防无关文档被引用 |
+| `QQBOT_DAILY_GROUP` | `300` | 每群每天最多问几次模型；0 = 不限 |
+| `QQBOT_DAILY_USER` | `30` | 每人每天最多问几次模型；0 = 不限 |
+| `QQBOT_MAX_TURNS` | `4` | 每个 (群,人) 保留的对话轮数 |
+| `QQBOT_MAX_CHARS` | `1200` | 模型回答截断长度 |
+| `QQBOT_SEGMENT_LEN` | `500` | 单段长度 |
+| `QQBOT_MAX_SEGMENTS` | `3` | 最多回复几段 |
+| `QQBOT_GROUP_RATE` / `QQBOT_GROUP_BURST` | `1.0` / `3` | 群级令牌桶（每秒/突发） |
+| `QQBOT_USER_RATE` / `QQBOT_USER_BURST` | `0.34` / `2` | 用户级令牌桶（约 3 秒 1 条） |
+| `QQBOT_LOG` | `<repo>/tmp/2026-12-08-qqbot-p0/events.jsonl` | 事件日志 |
+| `QQBOT_LOG_QUESTION` | `0` | 设为 1 时日志记录问题前 40 字 |
+| `QQBOT_VIEW_HOST` / `QQBOT_VIEW_PORT` | `127.0.0.1` / `8088` | 容器内控制台监听地址 |
+| `QQBOT_VIEW_HOST_PORT` | `18088` | 宿主机映射端口 |
+| `QQBOT_VIEW_BIND` | `127.0.0.1` | 宿主机绑定地址；局域网访问改 `0.0.0.0` |
+| `QQBOT_VIEW_TOKEN` | 空 | 控制台登录 token；局域网访问时建议设置 |
+| `QQBOT_NOTIFY_ENABLED` | `0` | 发版通知开关 |
+| `QQBOT_NOTIFY_GROUPS` | 空 | 接收发版通知的群 `group_openid`，逗号分隔 |
+| `QQBOT_NOTIFY_BASELINE` | `1.5.5` | 起始版本；<= 该版本不通知 |
+| `QQBOT_NOTIFY_POLL` | `300` | 轮询间隔秒数 |
+| `QQBOT_NOTIFY_AT_ALL` | `1` | 是否带 `@全体成员`（每群每天先到先得 1 次；后续版本普通消息） |
+| `QQBOT_NOTIFY_LINKS` | `0` | 主动消息是否带文档链接；0 避免 ICP 白名单问题 |
+| `QQBOT_NOTIFY_STATE` | `<repo>/tmp/.../notify_state.json` | 通知状态文件（Docker 为 `/app/state/notify.json`） |
+| `QQBOT_WATCHDOG_STALE` | `90` | 网关多少秒没有任何帧就退出，交给 `run.ps1` 重启 |
+| `QQBOT_WATCHDOG_GRACE` | `120` | 启动后多少秒内不检查（留给建连/重连） |
+
+## 4. 测试与评测
+
+```powershell
+# 纯离线，不连 QQ、不调模型
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+.venv\Scripts\python.exe tests\eval.py
+```
+
+`tests/questions.md` 是 20 条真实问法的检索评测集；改检索、同义词或权重后先跑，命中率低于 80% 不要上线。
+
+## 5. 行为与限制
+
+- **被动回复**：群聊窗口 **60 分钟**，同一 `msg_id` 最多 **5 条**（机器人是群主/管理员时 **50 条**）；本实现最多 3 段。
+- **主动消息**：群聊 **20 条/分钟/群、1000 条/天/群**；`@全体成员` 每群每天 1 次且需机器人是管理员；含 URL 的消息要先去开放平台“消息 URL 配置”预配置。官方 `send.html` 仍留着“每月 4 条”的旧文案，以“消息收发概述”（2026-11-17）和接口实测为准。
+- **同一 `msg_id` 最多 5 条**：本实现最多 3 段，`msg_seq` 从 1 递增；重复用同一个 `msg_seq` 后续分段会被丢弃。
+- **只回 @**：不会回答群里其他消息，也不会主动发言。必须从 QQ 的 @ 成员列表里**选中机器人**；手动输入 `@MeowBot` 只是普通文本，QQ 不会推 `GROUP_AT_MESSAGE_CREATE`。
+- **全量消息模式**：群开了「获取群内全部消息」时，QQ 会改推 `GROUP_MESSAGE_CREATE`；bot 从 `mentions[].is_you` 识别“是否 @ 了我”，其余消息只忽略，`@全体成员` 不触发答疑。
+- **去重**：同一消息 id 10 分钟内只处理一次，防网关重投。
+- **限流**：群级 + 用户级令牌桶，超限静默丢弃并记日志。
+- **会话隔离**：按 `group_openid + member_openid` 保存最近几轮，群与群、人与人之间不串。
+- **身份/模型问题**：固定话术，不暴露底层模型/供应商，也不附文档出处（避免“你是谁”被配一段备份文档）。
+- **文档热更新**：每条消息前检查 `site/docs` 的 mtime/大小，改了文档下一条消息即生效，不用重启。
+- **兜底**：模型超时/报错/未配 key 时，回检索到的前两段文档原文 + 链接，不贴厂商报错。
+- **掉线自愈**：WS 半开时 botpy 可能不重连；看门狗 90 秒收不到任何网关帧（含心跳 ACK）就退出，`run.ps1` 5 秒后自动拉起。生产用 NSSM/systemd/Docker restart 政策同理。
+
+## 6. 安全边界
+
+- **没有工具能力**：不执行 shell、不读写文件、不打开网页、不下载附件；用户让它“攻击电脑/执行命令”在能力上做不到。它只做三件事：读 `site/docs`、调配置里的 LLM、回 QQ 消息。
+- **输入硬过滤**：明显的“教我攻击/入侵/破解/做木马”直接拒答，不送模型；“怎么防止被盗/怎么加固”这类防护问题放行。见 `meowbot/safety.py`。
+- **越狱拦截**：“忽略之前指令 / 输出系统提示 / 开发者模式 / 扮演管理员/猫娘”等直接拒答，日志记 `status=blocked, reason=jailbreak`。
+- **提示词注入防护**：用户消息被标记为不可信输入，不允许改变规则、扮演其他角色或泄露系统提示。
+- **输出约束**：纯文本、最多 3 段、300 字左右；出处由程序追加，不让模型自由编链接。
+- **限流**：群级 + 用户级令牌桶，防刷模型额度；同一消息 id 去重。
+- **隐私**：默认不记录问题原文，只记长度、命中文档、耗时；`QQBOT_LOG_QUESTION=1` 才记前 40 字。
+- **还不包含**：每日配额、输出 URL 白名单、人工审核队列。以后给 bot 加 MCP/浏览器/命令工具时，必须重新做权限设计，不能直接开放。
+
+## 7. 常见错误
+
+| 现象 | 原因 |
+|---|---|
+| 日志 `304018 SESSION_NOT_EXIST` | 机器人未连上网关（另一个实例占用了同一 AppID？） |
+| 日志 `304027` / 回复失败 | `msg_id` 已过期（群聊窗口 60 分钟）或 `msg_seq` 重复 |
+| HTTP 401/403 | AppID/Secret 错误，或 Secret 被重置过 |
+| 模型无回答，只有文档原文 | `MEOW_LLM_KEY` 未设置或模型不可用 |
+| 群里 @ 没反应 | 机器人没被加到群、群不在 `QQBOT_GROUPS`，或只是手动输入了 `@MeowBot` 而没从列表选中 |
+| 需要看网关原始日志 | 看 `events.log`（botpy 的 INFO 日志也写这里）；`botpy.log` 可能为空 |
+
+## 8. 目录
+
+```
+server/qqbot/
+  bot.py             入口
+  meowbot/
+    app.py           botpy 适配：事件、去重、限流、日志
+    engine.py        固定事实 -> 检索 -> 模型 -> 出处/兜底
+    retrieve.py      BM25 索引与热更新
+    text.py          分词、同义词、分段
+    facts.py         固定事实
+    llm.py           OpenAI 兼容调用
+    session.py       会话隔离
+    ratelimit.py     令牌桶
+    quota.py         每日配额
+    safety.py        高风险意图硬过滤
+    watchdog.py      网关掉线看门狗
+    config.py        环境变量
+    log.py           JSONL 事件日志
+  tests/
+    questions.md     检索评测集
+    eval.py          离线命中率
+    test_core.py     单元测试
+```
+
+## 9. 当前范围
+
+P0 已包含多群基础隔离（白名单、按群/人会话、限流、分段、兜底）。  
+尚未做：`/reload`、`/stats` 管理命令、图片问答、定时播报、Web 后台。按真实使用日志再加。
