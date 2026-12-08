@@ -5439,6 +5439,24 @@ function rememberSystemVolume(): number | null {
   return pct
 }
 
+/**
+ * 壳推来的系统音量变化（TV 的 ContentObserver / iOS 的 outputVolume KVO）。
+ * 只更新图标/滑块，不回写系统 —— 硬件键和手势各管各的，避免互相打架。
+ */
+function onSystemVolumeChanged(pct: number, mutedFlag: boolean): void {
+  if (!hasSystemVolume()) return
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)))
+  if (p > 0) lastAudiblePct.value = p
+  volume.value = p / 100
+  muted.value = !!mutedFlag || p === 0
+  const v = video.value
+  if (v) {
+    // 系统桥模式：元素音量固定 1，静音跟系统走（否则图标和声音会打架）
+    v.volume = 1
+    v.muted = muted.value
+  }
+}
+
 function toggleMute() {
   /*
    * 端内原生渲染（2026-11-27 真机实报"静音按钮无效"）：
@@ -5454,9 +5472,24 @@ function toggleMute() {
   }
   const v = video.value
   if (!v) return
-  const sysPct = rememberSystemVolume()
-  const systemSilent = sysPct === 0
-  if (v.muted || v.volume === 0 || systemSilent) {
+  /*
+   * 有系统音量桥（TV）：静音统一走系统音量。
+   * 这样遥控器音量键（系统）、播放器静音按钮、喇叭图标三者是同一个状态；
+   * 否则「元素静音」和「系统静音」会各说各话（图标亮着但没声音 / 系统 0 但图标正常）。
+   */
+  if (hasSystemVolume()) {
+    const sysPct = rememberSystemVolume()
+    const cur = sysPct != null ? sysPct : Math.round(volume.value * 100)
+    if (cur > 0 && !muted.value) {
+      lastAudiblePct.value = cur
+      applyVolumePct(0)
+    } else {
+      const restore = lastAudiblePct.value > 0 ? lastAudiblePct.value : cur > 0 ? cur : 50
+      applyVolumePct(restore)
+    }
+    return
+  }
+  if (v.muted || v.volume === 0) {
     /*
      * 取消静音：优先恢复"最近可听音量"。
      * 硬件静音时系统音量是 0、volume.value 可能是默认的 1（100%）——
@@ -5470,8 +5503,7 @@ function toggleMute() {
           : 50
     applyVolumePct(restore)
   } else {
-    const cur = sysPct != null && sysPct > 0 ? sysPct : Math.round(volume.value * 100)
-    lastAudiblePct.value = cur
+    lastAudiblePct.value = Math.round(volume.value * 100)
     v.muted = true
     muted.value = true
     savePrefs({ muted: muted.value, volume: volume.value }, { silent: true })
@@ -8133,6 +8165,10 @@ onMounted(() => {
   // 系统音量才是 TV 的真值（遥控器音量键直接改它）：进播放页先对齐一次，
   // 否则滑块停在偏好里的旧值，静音/恢复会拿错基线
   rememberSystemVolume()
+  // 壳推来的系统音量（TV ContentObserver / iOS outputVolume KVO）：
+  // 让图标/滑块跟随遥控器音量键，只更新 UI、不回写系统
+  ;(window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }).__meowVolumeChanged =
+    onSystemVolumeChanged
   /*
    * 锁屏/控制中心（2026-11-28）：网页路径把标题与播放动作交给 Media Session；
    * 端内原生播放由壳的 MPNowPlayingInfoCenter 负责（这两个函数内部已跳过）。
@@ -8741,6 +8777,9 @@ watch(prefs, (p) => {
 
 onBeforeUnmount(() => {
   if (dropGuardTimer) clearInterval(dropGuardTimer)
+  // 只摘自己挂的：播放页可能和直播页交接，别把别人的处理器删了
+  const win = window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }
+  if (win.__meowVolumeChanged === onSystemVolumeChanged) delete win.__meowVolumeChanged
   // 卸载后 onFullscreenChange 可能已经收不到（监听已摘），先按住这个标志，
   // 避免浏览器在元素移除时触发的 fullscreenchange 再把状态写乱。
   unmounting = true

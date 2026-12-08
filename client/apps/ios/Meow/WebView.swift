@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import WebKit
 
@@ -42,6 +43,7 @@ struct WebView: UIViewRepresentable {
         WebViewRegistry.view = view
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
+        context.coordinator.attachVolumeObserver(view)
         view.isOpaque = false
         view.backgroundColor = .black
         view.scrollView.backgroundColor = .black
@@ -72,9 +74,32 @@ struct WebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private let parent: WebView
+        /// 系统音量 KVO：侧键/控制中心改音量时推给页面，让播放器图标/滑块跟随。
+        /// 只更新 UI，页面不回写系统，避免和硬件键互相打架。
+        private var volumeObservation: NSKeyValueObservation?
+        private weak var observedWebView: WKWebView?
 
         init(_ parent: WebView) {
             self.parent = parent
+        }
+
+        func attachVolumeObserver(_ view: WKWebView) {
+            observedWebView = view
+            volumeObservation = AVAudioSession.sharedInstance().observe(
+                \.outputVolume, options: [.new]
+            ) { [weak self] _, change in
+                guard let self, let v = change.newValue else { return }
+                let pct = Int((v * 100).rounded())
+                DispatchQueue.main.async {
+                    self.observedWebView?.evaluateJavaScript(
+                        "window.__meowVolumeChanged&&window.__meowVolumeChanged(\(pct),\(pct == 0 ? "true" : "false"))",
+                        completionHandler: nil)
+                }
+            }
+        }
+
+        deinit {
+            volumeObservation?.invalidate()
         }
 
         /// 页面通过 `window.webkit.messageHandlers.*.postMessage(...)` 调原生。
@@ -106,6 +131,10 @@ struct WebView: UIViewRepresentable {
                             let v = SystemVolume.current()
                             message.webView?.evaluateJavaScript(
                                 "if(window.meowIos)window.meowIos.volume=\(v)",
+                                completionHandler: nil)
+                            // 同时对齐播放器图标/滑块（进播放页时系统可能已被侧键改过）
+                            message.webView?.evaluateJavaScript(
+                                "window.__meowVolumeChanged&&window.__meowVolumeChanged(\(v),\(v == 0 ? "true" : "false"))",
                                 completionHandler: nil)
                         } else {
                             SystemVolume.detach()
