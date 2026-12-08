@@ -15,6 +15,7 @@ import CapabilityGrid from './components/CapabilityGrid.vue'
 import DownloadsPanel from './components/DownloadsPanel.vue'
 import DownloadTable from './components/DownloadTable.vue'
 import NavVersion from './components/NavVersion.vue'
+import NavGithub from './components/NavGithub.vue'
 import SearchTips from './components/SearchTips.vue'
 import ChangelogTools from './components/ChangelogTools.vue'
 import TableScroll from './components/TableScroll.vue'
@@ -36,8 +37,10 @@ export default {
           h(SearchTips),
           h(TableScroll),
         ],
-      // 导航栏右侧版本徽标（点它直达对应 Release）
-      'nav-bar-content-after': () => h(NavVersion),
+      // 导航栏右侧：GitHub 星标胶囊 + 版本徽标（点版本直达对应 Release）
+      'nav-bar-content-after': () => [h(NavGithub), h(NavVersion)],
+      // 竖屏顶栏放不下胶囊：星标数放在抽屉底部（替代默认的 GitHub 社交图标）
+      'nav-screen-content-after': () => h(NavGithub, { menu: true }),
       'not-found': () => h(NotFoundPage),
     }),
   enhanceApp({ app }) {

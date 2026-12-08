@@ -110,8 +110,8 @@ const license = withBase('/reference/license.html')
             <li>
               <span class="mw-mark is-no">✕</span>
               <div>
-                <b>不允许商业使用</b>
-                <em>自定义非商业许可，属于 source-available</em>
+                <b>不是“免义务”分发</b>
+                <em>GPL-3.0 允许商用，但分发需开源并保留声明</em>
               </div>
             </li>
           </ul>

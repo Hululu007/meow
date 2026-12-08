@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import WebKit
 
@@ -42,6 +43,7 @@ struct WebView: UIViewRepresentable {
         WebViewRegistry.view = view
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
+        context.coordinator.attachVolumeObserver(view)
         view.isOpaque = false
         view.backgroundColor = .black
         view.scrollView.backgroundColor = .black
@@ -72,9 +74,103 @@ struct WebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private let parent: WebView
+        /// 系统音量 KVO：侧键/控制中心改音量时推给页面，让播放器图标/滑块跟随。
+        /// 只更新 UI，页面不回写系统，避免和硬件键互相打架。
+        private var volumeObservation: NSKeyValueObservation?
+        private weak var observedWebView: WKWebView?
+        /*
+         * KVO 在真机上偶发不回调（2026-11 实报"侧键按了底栏不动"），
+         * 加 1s 轮询兜底。不按"是否在播"做门槛：真机上会话是否激活不可靠，
+         * 门槛一旦判错就完全收不到侧键；0 值另行过滤（见 pollVolume）。
+         */
+        private var volumePollTimer: Timer?
+        private var lastPushedVolume = -1
+        /*
+         * MPVolumeView 内部 slider 的 KVO：侧键会驱动它，比 outputVolume 可靠
+         * （outputVolume 在会话不活跃时恒 0，真机上 KVO 也偶发不回调）。
+         * 只在播放页要求接管音量 UI（volumeHud=true）期间挂着。
+         */
+        private var sliderObservation: NSKeyValueObservation?
+        private var sliderRetry = 0
 
         init(_ parent: WebView) {
             self.parent = parent
+        }
+
+        func attachVolumeObserver(_ view: WKWebView) {
+            observedWebView = view
+            volumeObservation = AVAudioSession.sharedInstance().observe(
+                \.outputVolume, options: [.new]
+            ) { [weak self] _, change in
+                guard let self, let v = change.newValue else { return }
+                // KVO 回调线程不保证是主线程：去重/计时都放主线程，避免和轮询打架
+                DispatchQueue.main.async {
+                    // 自己写 slider 引起的回声不推（拖动中间值晚到会拽回底栏）
+                    guard !SystemVolume.recentlyWrote else { return }
+                    self.pushVolume(Int((v * 100).rounded()))
+                }
+            }
+            volumePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
+                [weak self] _ in
+                self?.pollVolume()
+            }
+        }
+
+        /// 挂 MPVolumeView 的 slider KVO（窗口/控件没就绪时有限次重试）。
+        private func attachSliderObserver() {
+            guard sliderObservation == nil else { return }
+            SystemVolume.attach()
+            if let ob = SystemVolume.observeSlider({ [weak self] pct in
+                // slider 的 KVO 线程不保证：统一回主线程去重/推送
+                DispatchQueue.main.async { self?.pushVolume(pct) }
+            }) {
+                sliderObservation = ob
+                LaunchLog.write("[web] volume slider observer attached")
+                return
+            }
+            guard sliderRetry < 8 else { return }
+            sliderRetry += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.attachSliderObserver()
+            }
+        }
+
+        /// 轮询兜底：KVO 没触发时也能把侧键改的音量推上去（1s 内到位）。
+        private func pollVolume() {
+            guard observedWebView != nil else { return }
+            // 刚写过 slider：读到的可能是写入前的旧值，跳过这一拍
+            guard !SystemVolume.recentlyWrote else { return }
+            let pct = Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded())
+            /*
+             * 0 不推：会话不活跃时 outputVolume 恒为 0，推上去会把播放器的音量
+             * UI 误刷成静音（真实静音由 App 自己的滑块/静音按钮维护）。
+             * >0 的值只可能是真实系统音量。
+             */
+            guard pct > 0 else { return }
+            pushVolume(pct)
+        }
+
+        /// 去重后推给页面：同一音量不重复 eval（轮询 1Hz，不去重会每秒打一次 JS）。
+        private func pushVolume(_ pct: Int) {
+            guard pct != lastPushedVolume else { return }
+            lastPushedVolume = pct
+            LaunchLog.write("[web] volume -> \(pct)%")
+            DispatchQueue.main.async { [weak self] in
+                /*
+                 * 同时刷新 `meowIos.volume` 快照：网页的 `systemVolume()`
+                 * （静音基线/手势起点）读的就是它，只推回调不刷新会拿到旧值。
+                 */
+                self?.observedWebView?.evaluateJavaScript(
+                    "if(window.meowIos)window.meowIos.volume=\(pct);"
+                    + "window.__meowVolumeChanged&&window.__meowVolumeChanged(\(pct),\(pct == 0 ? "true" : "false"))",
+                    completionHandler: nil)
+            }
+        }
+
+        deinit {
+            volumeObservation?.invalidate()
+            volumePollTimer?.invalidate()
+            sliderObservation?.invalidate()
         }
 
         /// 页面通过 `window.webkit.messageHandlers.*.postMessage(...)` 调原生。
@@ -84,6 +180,13 @@ struct WebView: UIViewRepresentable {
             case "meowLog":
                 LaunchLog.write("[web] \(message.body)")
             case "meowIos":
+                /*
+                 * ★ 以发消息的 WebView 为准（2026-12-08 真机定案）：
+                 * `makeUIView` 里存下的实例可能已被 SwiftUI 换掉（回退/重建），
+                 * 音量推送全打到旧实例上 —— 网页那边"回推 0 次"，底栏永远不动。
+                 * 页面每次 postMessage 都刷新一次，保证推的是真正在跑页面的那个。
+                 */
+                if let wv = message.webView { observedWebView = wv }
                 if let dict = message.body as? [String: Any],
                    let op = dict["op"] as? String {
                     switch op {
@@ -102,12 +205,18 @@ struct WebView: UIViewRepresentable {
                         // true = 播放页接管音量 UI（挂 MPVolumeView，抑制系统 HUD）
                         if dict["value"] as? Bool ?? false {
                             SystemVolume.attach()
+                            // slider 跟随侧键，是最可靠的音量变化源
+                            attachSliderObserver()
                             // 挂上后立刻把真实音量回填快照：启动快照可能读到 0
                             let v = SystemVolume.current()
                             message.webView?.evaluateJavaScript(
                                 "if(window.meowIos)window.meowIos.volume=\(v)",
                                 completionHandler: nil)
+                            // 同时对齐播放器图标/滑块（进播放页时系统可能已被侧键改过）
+                            pushVolume(v)
                         } else {
+                            sliderObservation?.invalidate()
+                            sliderObservation = nil
                             SystemVolume.detach()
                         }
                     case "brightness":

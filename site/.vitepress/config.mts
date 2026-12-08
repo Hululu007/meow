@@ -189,6 +189,41 @@ const referenceSidebar = [
   },
 ]
 
+/**
+ * 顶栏 Star 数的构建期快照。
+ * 运行时 api.github.com 可能被网关拦截或限流（本机实测会整块消失），
+ * 这里先取一次；GitHub API 不可用时退到 shields，仍失败则交给组件在浏览器里重试。
+ */
+async function fetchStars(): Promise<number | null> {
+  try {
+    const res = await fetch('https://api.github.com/repos/upchr/meow', {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(3000),
+    })
+    if (res.ok) {
+      const n = (await res.json()).stargazers_count
+      if (typeof n === 'number') return n
+    }
+  } catch {
+    // 落到 shields
+  }
+  try {
+    const res = await fetch('https://img.shields.io/github/stars/upchr/meow.json', {
+      signal: AbortSignal.timeout(3000),
+    })
+    if (!res.ok) return null
+    const raw = String((await res.json())?.message ?? '')
+    const m = raw.match(/^([\d.]+)(k?)$/i)
+    if (!m) return null
+    const n = Number(m[1]) * (m[2] ? 1000 : 1)
+    return Number.isFinite(n) ? Math.round(n) : null
+  } catch {
+    return null
+  }
+}
+
+const meowStars = await fetchStars()
+
 export default defineConfig({
   lang: 'zh-CN',
   title: '猫窝 Meow',
@@ -300,13 +335,14 @@ export default defineConfig({
     footer: {
       message:
         '本项目不提供任何内容源。影视内容、站点配置与弹幕数据均来自第三方，由用户自行导入并承担合规责任。',
-      copyright: '猫窝 Meow 非商业许可 1.0 · source-available',
+      copyright: '猫窝 Meow · GPL-3.0',
     },
   },
 
   vite: {
     define: {
       __MEOW_VERSION__: JSON.stringify(appVersion),
+      __MEOW_STARS__: JSON.stringify(meowStars),
     },
   },
 })

@@ -107,8 +107,65 @@ body {
   -webkit-backdrop-filter: blur(14px) saturate(150%);
 }
 
+/*
+ * 文档页（has-sidebar）的深色底默认只画在 content-body 上：VitePress 把
+ * content 从 sidebar 宽度处起算，于是深色底只出现在"中间一段"，左侧栏和
+ * 右留白露底（实测 1600 宽时底从 x=352 才开始）。滚动前(.top)也一样。
+ * 这里改成整行铺满、content-body 透明，底部分隔线也拉通到左边缘。
+ * 注：VitePress 自身规则是 scoped 的（含 [data-v] 属性，特异度到 0,5,0），
+ * 普通类名覆盖不动，用 #app 前缀提权。
+ */
+@media (min-width: 960px) {
+  #app .VPNavBar.has-sidebar {
+    background-color: var(--vp-nav-bg-color);
+  }
+
+  #app .VPNavBar.has-sidebar .content-body {
+    background-color: transparent;
+  }
+
+  #app .VPNavBar.has-sidebar .divider {
+    padding-left: 0;
+  }
+}
+
 .VPNavBar .divider {
   background-color: var(--mw-line);
+}
+
+/* GitHub 入口已合并进 NavGithub 的「星标」胶囊；默认图标让位，
+   竖屏抽屉里的社交图标也由底部星标行替代（只保留一个 GitHub 入口） */
+.VPNavBar .VPNavBarSocialLinks,
+.VPNavScreen .VPNavScreenSocialLinks {
+  display: none;
+}
+
+/*
+ * 平板竖屏（768–1023）：VitePress 默认 768 起就摊开整排菜单，
+ * 实测 834 宽时「菜单 + 星标胶囊 + 版本 + 主题开关」会溢出到视口外
+ * （胶囊右缘 835 > 834）。这一段沿用手机布局：汉堡 + 抽屉，
+ * 星标数在抽屉底部（NavGithub 的 menu 变体，替代社交图标）。
+ */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .VPNavBar .VPNavBarHamburger {
+    display: flex;
+  }
+
+  .VPNavBar .VPNavBarMenu {
+    display: none;
+  }
+
+  /* VitePress 在 ≥768 给抽屉根节点写了 display:none（scoped，特异度 0,2,0），
+     单类选择器压不住；用 id 提权，否则汉堡能点开但抽屉是空的（实测宽度 0）。 */
+  #VPNavScreen {
+    display: block;
+  }
+
+  /* 抽屉内容列默认 max-width:288px（按手机宽度设计的），平板整屏时偏窄，
+     居中留白过多；这一段是自定义布局，放宽到 480。 */
+  #VPNavScreen .container {
+    max-width: 480px;
+  }
 }
 
 /* 正文里的表格与代码块圆角化 */

@@ -32,35 +32,52 @@ struct RootView: View {
                 /*
                  * 开屏页盖住整个启动过程（2026-11-24 用户要求）。
                  *
-                 * 之前这里是一圈转圈 + 「正在启动 Java 宿主…」这类工程化文案：
-                 * 用户看到的是"程序在装什么东西"，而不是"App 在开机"。
-                 * 现在只留品牌图标（TV 开屏同款：深绿底 + 居中图标），
-                 * 后台照常起 JVM / 静态服务，就绪后整块让位给网页。
+                 * 2026-12-08：从「深绿底 + 大图标」换成与网页品牌层同一张背景图
+                 * + 白猫 + 应用名。之前图一（大图标）要一直停到 WebView 首帧，
+                 * 和后面网页的品牌开屏不是同一张脸，用户会觉得"两个开屏"。
+                 * 现在原生这层和网页层同图，过渡看不出切换。
                  * 只有**真的起不来**（缺 web 资源 / 静态服务失败 / 网页加载失败）
                  * 才显示一行原因 + 重试。
                  */
-                VStack(spacing: 22) {
-                    SplashLogo()
+                ZStack {
+                    Image("SplashBg")
+                        .resizable()
+                        .scaledToFill()
+                        .ignoresSafeArea()
 
-                    if boot.failed {
-                        VStack(spacing: 12) {
-                            Text(boot.failText)
-                                .font(.footnote)
-                                .foregroundColor(.white.opacity(0.72))
-                                .multilineTextAlignment(.center)
-                                .textSelection(.enabled)
-                                .padding(.horizontal, 28)
-                            Button {
-                                boot.retry()
-                            } label: {
-                                Text("重试")
-                                    .font(.footnote.weight(.semibold))
-                                    .padding(.horizontal, 22)
-                                    .padding(.vertical, 9)
-                                    .background(Color.white.opacity(0.12))
-                                    .clipShape(Capsule())
-                                    .foregroundColor(.white)
+                    VStack(spacing: 16) {
+                        SplashLogo()
+
+                        Text("猫窝")
+                            .font(.system(size: 30, weight: .bold))
+                            .tracking(2)
+                            .foregroundColor(.white)
+                        Text("MEOW")
+                            .font(.system(size: 12))
+                            .tracking(6)
+                            .foregroundColor(.white.opacity(0.62))
+
+                        if boot.failed {
+                            VStack(spacing: 12) {
+                                Text(boot.failText)
+                                    .font(.footnote)
+                                    .foregroundColor(.white.opacity(0.72))
+                                    .multilineTextAlignment(.center)
+                                    .textSelection(.enabled)
+                                    .padding(.horizontal, 28)
+                                Button {
+                                    boot.retry()
+                                } label: {
+                                    Text("重试")
+                                        .font(.footnote.weight(.semibold))
+                                        .padding(.horizontal, 22)
+                                        .padding(.vertical, 9)
+                                        .background(Color.white.opacity(0.12))
+                                        .clipShape(Capsule())
+                                        .foregroundColor(.white)
+                                }
                             }
+                            .padding(.top, 8)
                         }
                     }
                 }
@@ -74,12 +91,12 @@ private struct SplashLogo: View {
     @State private var pulse = false
 
     var body: some View {
-        Image("BrandLogo")
+        // 白猫透明图（与网页品牌层同一枚符号）；不再用带底的方形图标
+        Image("SplashCat")
             .resizable()
             .interpolation(.high)
-            .frame(width: 112, height: 112)
-            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+            .scaledToFit()
+            .frame(width: 112)
             .scaleEffect(pulse ? 1.03 : 1.0)
             .animation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true), value: pulse)
             .onAppear { pulse = true }

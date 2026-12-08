@@ -2,7 +2,7 @@
   "name": "@meow/desktop",
   "private": true,
   "version": "1.5.5",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "tauri": "tauri",

@@ -763,6 +763,35 @@ const shownDur = computed(() => {
 const buffered = ref(0)
 const volume = ref(getPrefs().volume ?? 1)
 const muted = ref(getPrefs().muted ?? false)
+/**
+ * 最近一次"可听"音量（0–100）。
+ *
+ * TV 上元素音量固定为 1（系统音量与元素音量相乘），遥控器音量键只改系统音量，
+ * volume.value 不会跟着变。取消静音必须恢复到它，否则会拿默认的 100% 去写系统
+ * （2026-12-08 实报：音量键静音后再恢复，宿主音量直接 100%）。
+ */
+const lastAudiblePct = ref(0)
+/**
+ * 最近一次"本地写音量"的时间（滑块/手势/静音按钮）。
+ *
+ * 原生端（TV ContentObserver / iOS KVO+轮询）会把系统音量回推过来；它读到的值
+ * 可能比本地刚写的晚一两拍，回推会把正在拖的底栏拽回去（2026-12-08 真机实报
+ * "右侧滑动音量时底栏跟着滚"）。本地写入后 800ms 内忽略回推。
+ */
+let lastLocalVolumeAt = 0
+/**
+ * 本地写入窗口内被延后的系统音量回推。
+ *
+ * <p>窗口内直接丢回推会让"拖到静音后立刻按侧键"永久停在 0：壳侧按值去重，
+ * 同一个音量不会再发第二次。这里只延后到窗口结束再落地，期间本地又写就继续等。
+ */
+let pendingSystemVolume: { pct: number; muted: boolean } | null = null
+let pendingSystemVolumeTimer: number | undefined
+/**
+ * 诊断计数：壳推来的系统音量（播放信息面板展示）。
+ * 排查"侧键改了音量、底栏不动"时用来区分「壳没推」和「网页没落地」。
+ */
+const sysVolStat = { calls: 0, applied: 0, lastPct: -1, lastAt: 0 }
 const dmOn = ref(getPrefs().danmaku)
 const dmCount = ref(0)
 /** 原始解析条数（含超出片长的部分）——「可用/共 N」里的 N */
@@ -4237,11 +4266,12 @@ function scheduleSwipeHintHide(ms = 900) {
 
 /** 把当前手势值写进系统（拿不到系统接口时退回元素音量 / 只提示） */
 /**
- * 音量手势期间临时接管音量 UI。
+ * 音量手势期间临时接管音量 UI（挂 MPVolumeView 写系统音量）。
  *
- * ★ 2026-11-26 真机第二轮：常驻挂 MPVolumeView 会连播放页的系统音量条也压掉，
- *   而 KVO 回传在真机上没触发（按侧键依然什么都没有）。改成只在竖滑/底栏滑条
- *   操作时挂 1.2s，随手势结束摘掉 —— 侧键/控制中心走系统原生 HUD，不再被抑制。
+ * ★ 2026-12-08 真机定案：常驻挂 MPVolumeView 会压掉系统音量条，而侧键
+ *   并不会驱动它的 slider（面板实证「回推 0 次」）。改回手势期间挂 1.2s，
+ *   侧键的音量改由「播放页激活 App 音频会话 + outputVolume 轮询」读取，
+ *   系统音量条也能正常出现。
  */
 let volHudTimer: number | undefined
 function pulseVolumeHud() {
@@ -5378,17 +5408,23 @@ function onHeatClick(e: MouseEvent) {
  */
 function applyVolumePct(pct: number, opts: { save?: boolean } = {}) {
   const p = Math.max(0, Math.min(100, Math.round(pct)))
+  lastLocalVolumeAt = Date.now()
   volume.value = p / 100
+  if (p > 0) lastAudiblePct.value = p
   const v = video.value
   const sys = hasSystemVolume()
   if (v) {
     /*
      * 有系统音量桥时元素音量固定 1：TV 的 AudioManager 音量与元素音量是**相乘**的，
      * 两边都写 pct 会让实际响度变成 pct²（50% 听着像 25%）。iOS 的元素音量本来
-     * 就被系统忽略，写 1 也无害。浏览器没有系统桥，仍然用元素音量。
+     * 就被系统忽略，写 1 也无害。
+     *
+     * ★ 系统桥模式也不要 muted 元素（2026-12-08 真机实报）：静音已经由系统音量 0
+     * 实现，元素 muted 是"粘住"的 —— 侧键把系统音量拉回来时，如果回推没到
+     * （KVO 在真机上偶发不触发），元素一直 muted → 有音量但没声音。
      */
     v.volume = sys ? 1 : volume.value
-    v.muted = p === 0
+    v.muted = sys ? false : p === 0
   }
   muted.value = p === 0
   if (sys) setSystemVolume(p)
@@ -5411,6 +5447,90 @@ function onVolumeInput(e: Event) {
   applyVolumePct(Number((e.target as HTMLInputElement).value))
 }
 
+/**
+ * 把系统音量读进"最近可听音量"。
+ *
+ * 遥控器音量键由 Android 直接改 STREAM_MUSIC，页面收不到事件；TV 的元素音量
+ * 又固定为 1，所以 volume.value 不能代表用户听到的音量。取消静音前先读一次
+ * 系统真值，避免拿 100% 兜底。
+ */
+function rememberSystemVolume(): number | null {
+  if (!hasSystemVolume()) return null
+  const pct = systemVolume()
+  if (pct == null) return null
+  if (pct > 0) {
+    lastAudiblePct.value = pct
+    // TV 上系统音量才是真值：把 UI 对齐过去（不写回系统）
+    volume.value = pct / 100
+  }
+  return pct
+}
+
+/**
+ * 壳推来的系统音量变化（TV 的 ContentObserver / iOS 的 outputVolume KVO+轮询）。
+ * 只更新图标/滑块，不回写系统 —— 硬件键和手势各管各的，避免互相打架。
+ */
+function onSystemVolumeChanged(pct: number, mutedFlag: boolean): void {
+  // 诊断计数放在最前面：壳推了但被早退/延后，也要能在面板里看到
+  sysVolStat.calls++
+  sysVolStat.lastPct = Math.round(Number(pct) || 0)
+  sysVolStat.lastAt = Date.now()
+  if (!hasSystemVolume()) return
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)))
+  /*
+   * 本地刚写过音量（滑块/手势/静音按钮）的 800ms 内**不丢**回推，只延后：
+   * 直接丢会让"拖到静音后立刻按侧键"永久卡在 0（壳侧已去重，不会重发）。
+   * 延迟期间又有本地写入就继续等，始终本地优先。
+   */
+  const remain = 800 - (Date.now() - lastLocalVolumeAt)
+  if (remain > 0) {
+    pendingSystemVolume = { pct: p, muted: !!mutedFlag || p === 0 }
+    if (!pendingSystemVolumeTimer) {
+      pendingSystemVolumeTimer = window.setTimeout(() => {
+        pendingSystemVolumeTimer = undefined
+        const pend = pendingSystemVolume
+        pendingSystemVolume = null
+        if (!pend) return
+        // 期间又拖过：重新排队，等本地手势停下
+        if (Date.now() - lastLocalVolumeAt < 800) {
+          onSystemVolumeChanged(pend.pct, pend.muted)
+          return
+        }
+        applySystemVolume(pend.pct, pend.muted)
+      }, remain + 30)
+    }
+    return
+  }
+  applySystemVolume(p, !!mutedFlag)
+}
+
+/** 把系统音量落到 UI（不写回系统）。 */
+function applySystemVolume(p: number, mutedFlag: boolean): void {
+  sysVolStat.applied++
+  if (p > 0) lastAudiblePct.value = p
+  volume.value = p / 100
+  muted.value = mutedFlag || p === 0
+  /*
+   * 侧键改音量时给可见反馈：播放页常驻 MPVolumeView 会把系统音量 HUD 压掉，
+   * 没有这条的话按侧键屏幕上什么都不会出现（2026-12-08 实报）。
+   * 首次对齐（进页面那一次）不弹，避免一进播放页就闪一下。
+   */
+  if (isIosShell() && sysVolStat.calls > 1) {
+    swipeHint.value = { kind: 'volume', pct: p, system: true }
+    scheduleSwipeHintHide(900)
+  }
+  const v = video.value
+  if (v) {
+    /*
+     * 系统桥模式：元素音量固定 1，静音跟系统走。
+     * 元素 muted 恒 false —— 系统音量 0 已经是静音；元素 muted 一旦置真，
+     * 回推丢失时会"有音量但没声音"（见 applyVolumePct 同段注释）。
+     */
+    v.volume = 1
+    v.muted = false
+  }
+}
+
 function toggleMute() {
   /*
    * 端内原生渲染（2026-11-27 真机实报"静音按钮无效"）：
@@ -5419,17 +5539,55 @@ function toggleMute() {
    * **不动 volume.value**，否则"取消静音"就找不回原来的音量。
    */
   if (iosNative) {
-    muted.value = !muted.value
-    iosNativeCmd('mute', muted.value ? 1 : 0)
+    const next = !muted.value
+    muted.value = next
+    iosNativeCmd('mute', next ? 1 : 0)
+    /*
+     * 物理键静音（系统音量被侧键压到 0）时，原生侧没经过 mute 指令、
+     * 没记到 lastUnmutedVolume —— 只发 mute=0 恢复不了声音。用本地记的
+     * "最近可听音量"显式写回系统（有历史就用历史，没有才退 50%）。
+     */
+    if (!next) {
+      const restore = lastAudiblePct.value > 0 ? lastAudiblePct.value : 50
+      applyVolumePct(restore)
+    }
     savePrefs({ muted: muted.value, volume: volume.value }, { silent: true })
     return
   }
   const v = video.value
   if (!v) return
+  /*
+   * 有系统音量桥（TV）：静音统一走系统音量。
+   * 这样遥控器音量键（系统）、播放器静音按钮、喇叭图标三者是同一个状态；
+   * 否则「元素静音」和「系统静音」会各说各话（图标亮着但没声音 / 系统 0 但图标正常）。
+   */
+  if (hasSystemVolume()) {
+    const sysPct = rememberSystemVolume()
+    const cur = sysPct != null ? sysPct : Math.round(volume.value * 100)
+    if (cur > 0 && !muted.value) {
+      lastAudiblePct.value = cur
+      applyVolumePct(0)
+    } else {
+      const restore = lastAudiblePct.value > 0 ? lastAudiblePct.value : cur > 0 ? cur : 50
+      applyVolumePct(restore)
+    }
+    return
+  }
   if (v.muted || v.volume === 0) {
-    // 取消静音：恢复原音量；原来就是 0 则给 50%
-    applyVolumePct(volume.value > 0 ? volume.value * 100 : 50)
+    /*
+     * 取消静音：优先恢复"最近可听音量"。
+     * 硬件静音时系统音量是 0、volume.value 可能是默认的 1（100%）——
+     * 直接拿后者恢复会把宿主音量一把拉到 100%（2026-12-08 实报）。
+     */
+    const restore =
+      lastAudiblePct.value > 0
+        ? lastAudiblePct.value
+        : volume.value > 0
+          ? Math.round(volume.value * 100)
+          : 50
+    applyVolumePct(restore)
   } else {
+    lastAudiblePct.value = Math.round(volume.value * 100)
     v.muted = true
     muted.value = true
     savePrefs({ muted: muted.value, volume: volume.value }, { silent: true })
@@ -8226,6 +8384,13 @@ function checkVideoDrops() {
 onMounted(() => {
   // 换集后恢复上一次的全屏状态（伪全屏，不需要用户手势）
   void restoreFsIntent()
+  // 系统音量才是 TV 的真值（遥控器音量键直接改它）：进播放页先对齐一次，
+  // 否则滑块停在偏好里的旧值，静音/恢复会拿错基线
+  rememberSystemVolume()
+  // 壳推来的系统音量（TV ContentObserver / iOS outputVolume KVO）：
+  // 让图标/滑块跟随遥控器音量键，只更新 UI、不回写系统
+  ;(window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }).__meowVolumeChanged =
+    onSystemVolumeChanged
   /*
    * 锁屏/控制中心（2026-11-28）：网页路径把标题与播放动作交给 Media Session；
    * 端内原生播放由壳的 MPNowPlayingInfoCenter 负责（这两个函数内部已跳过）。
@@ -8842,10 +9007,10 @@ watch(prefs, (p) => {
 }, { deep: true })
 
 onBeforeUnmount(() => {
-  if (dropGuardTimer) clearInterval(dropGuardTimer)
-  // 卸载后 onFullscreenChange 可能已经收不到（监听已摘），先按住这个标志，
-  // 避免浏览器在元素移除时触发的 fullscreenchange 再把状态写乱。
   unmounting = true
+  // 卸载后 onFullscreenChange 可能已经收不到（监听已摘）：先按住这个标志，
+  // 避免浏览器在元素移除时触发的 fullscreenchange 再把状态写乱。
+  if (dropGuardTimer) clearInterval(dropGuardTimer)
   if (iosNativePoll) {
     window.clearInterval(iosNativePoll)
     iosNativePoll = 0
@@ -8854,6 +9019,9 @@ onBeforeUnmount(() => {
   // 移除时自动退出，这里只处理我们通过 desktop_set_fullscreen 设置的那层。
   // 换集不再卸载本组件（见 PlayView 的 src 注释），所以不会误退。
   void setWindowFullscreen(false)
+  // 只摘自己挂的：播放页可能和直播页交接，别把别人的处理器删了
+  const win = window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }
+  if (win.__meowVolumeChanged === onSystemVolumeChanged) delete win.__meowVolumeChanged
   // 走到卸载就是真的离开播放页（或进了错误页）——换集已经不会重建了。
   // 清掉「想全屏」的意图，否则下次进播放页会莫名自动全屏；错误页本身
   // 就是整页重来，重试时保持窗口态也更符合直觉。
@@ -8896,6 +9064,12 @@ onBeforeUnmount(() => {
    * 新页面已经渲染出新的 `<video>` —— 两路音轨叠加。
    */
   stopMedia()
+  // 延后的系统音量回推跟着组件走，别在卸载后再写 ref
+  if (pendingSystemVolumeTimer) {
+    clearTimeout(pendingSystemVolumeTimer)
+    pendingSystemVolumeTimer = undefined
+    pendingSystemVolume = null
+  }
   dm.value?.destroy()
   dm.value = null
   // 片头片尾提示的定时器
@@ -8975,7 +9149,7 @@ onBeforeUnmount(() => {
   restoreSystemBrightness()
   // 恢复原生边缘返回手势（播放页里是关掉的）
   setIosNavGesture(true)
-  // 摘掉 MPVolumeView：把系统音量 HUD 还给其它页面
+  // 摘掉 MPVolumeView，把系统音量 HUD 还给其它页面
   if (volHudTimer) clearTimeout(volHudTimer)
   setIosVolumeHud(false)
   {
@@ -10152,11 +10326,11 @@ defineExpose({
       -->
       <div
         v-if="debugOn && debugSnapshot"
-        class="pointer-events-none fixed inset-0 z-[60] flex justify-center"
+        class="pointer-events-none fixed inset-0 z-[60] flex justify-center pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]"
       >
       <div
         data-tv-scope
-        class="pointer-events-auto mt-14 mb-2 w-full max-w-4xl max-h-[calc(100%-4rem)] select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:mt-16 sm:mb-0 sm:max-h-[58vh] sm:max-w-5xl sm:p-3"
+        class="pointer-events-auto mt-14 mb-2 w-full max-w-4xl max-h-[calc(100%_-_4rem)] select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:mt-16 sm:mb-0 sm:max-h-[60vh] sm:max-w-5xl sm:p-3"
       >
         <div class="mb-1.5 flex items-center justify-between">
           <span class="font-sans text-[length:var(--fs-mini)] font-medium text-player">播放信息</span>

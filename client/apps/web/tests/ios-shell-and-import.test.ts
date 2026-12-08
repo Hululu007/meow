@@ -138,9 +138,11 @@ describe('导入后「像挂了」：类查找缓存 + base 只认桥', () => { 
 })
 
 describe('开屏：品牌页盖住启动过程（不写工程化文案）', () => {
-  it('开屏用品牌图标，进度不再往界面上写文字', () => {
-    expect(rootView).toContain('Image("BrandLogo")')
-    expect(rootView).toContain('0x0B / 255.0')
+  it('开屏用品牌背景图 + 白猫，进度不再往界面上写文字', () => {
+    // 2026-12-08：开屏从「图标 + 纯色底」换成生成的全屏品牌背景 + 白猫 + 品牌名
+    expect(rootView).toContain('Image("SplashBg")')
+    expect(rootView).toContain('Image("SplashCat")')
+    expect(rootView).toContain('Text("猫窝")')
     // 「正在启动 Java 宿主」「等待 API 就绪」这类用户不该看到
     expect(bootstrapSwift).not.toContain('正在启动 Java 宿主')
     expect(bootstrapSwift).not.toContain('等待 API 就绪')

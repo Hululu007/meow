@@ -1,6 +1,7 @@
 // 模拟器包（MeowSim）不带 VLCKit（framework 只有 arm64 真机切片），
 // 用 canImport 而不是 targetEnvironment：无 VLCKit 的构建同样走 stub。
 #if canImport(MobileVLCKit)
+import AVFoundation
 import MediaPlayer
 import UIKit
 import WebKit
@@ -84,6 +85,12 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
      * 否则切回来又自己播起来（WebKit 那边踩过同类问题）。
      */
     private var userPaused = false
+    /// 系统音量 → 控制层（物理音量键不经过 WKWebView，只能原生观察后推）
+    private var volumeObservation: NSKeyValueObservation?
+    /// MPVolumeView 内部 slider 的 KVO：侧键会驱动它，比 outputVolume 可靠
+    private var sliderObservation: NSKeyValueObservation?
+    private var volumePollTimer: Timer?
+    private var lastPushedVolume = -1
     /// 起播看门狗：VLC 打不开流时 state 会长期停在 opening，界面就是黑屏 00:00
     private var startedAt = Date()
     private var readyOnce = false
@@ -390,12 +397,17 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         case "volumeHud":
             if (value as? NSNumber)?.boolValue ?? false {
                 SystemVolume.attach()
-                let v = SystemVolume.current()
+                let v = systemVolumePct()
                 controlWebView?.evaluateJavaScript(
                     "if(window.meowIos)window.meowIos.volume=\(v)", completionHandler: nil)
-            } else {
-                SystemVolume.detach()
+                // 进播放页先对齐一次图标/滑块（系统可能已被物理键改过）
+                pushVolumeToControl(v, force: true)
             }
+            /*
+             * false 不摘：原生播放器整场保持挂载 —— 控制层是脉冲式开关，
+             * 摘掉后 SystemVolume.current() 在会话不活跃时读不到系统音量，
+             * 硬件音量键就同步不到 UI（2026-12-08 真机实报）。退出时统一 detach。
+             */
         case "brightness":
             // 负数 = 还原进页前的亮度
             SystemBrightness.set((value as? NSNumber)?.intValue ?? -1)
@@ -434,10 +446,10 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
              */
             let on = (value as? NSNumber)?.boolValue ?? false
             if on {
-                let curVol = SystemVolume.current()
+                let curVol = systemVolumePct()
                 if curVol > 0 { lastUnmutedVolume = curVol }
                 SystemVolume.set(0)
-            } else if SystemVolume.current() == 0, lastUnmutedVolume > 0 {
+            } else if systemVolumePct() == 0, lastUnmutedVolume > 0 {
                 SystemVolume.set(lastUnmutedVolume)
             }
         case "nav":
@@ -627,6 +639,118 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         scheduleHideControls()
+        startVolumeSync()
+    }
+
+    // MARK: - 系统音量 → 控制层
+
+    /**
+     * 物理音量键改的是系统音量，控制层（独立 WKWebView）收不到任何事件。
+     *
+     * 读数用 `AVAudioSession.outputVolume`（原生播放器期间会话已激活）：
+     * MPVolumeView 的 slider 在硬件键改音量时可能滞后，之前拿它当读数是
+     * "物理键不更新底栏"的直接原因。MPVolumeView 仍挂载，但只负责抑制系统
+     * 音量 HUD 和写音量（setVolume），不再负责读。
+     * 只在原生播放器打开期间运行，退出即停并释放会话。
+     */
+    private func startVolumeSync() {
+        guard volumePollTimer == nil else { return }
+        SystemVolume.attach()
+        // slider 跟随侧键：整场挂载期间它是最可靠的音量变化源
+        sliderObservation = SystemVolume.observeSlider { [weak self] pct in
+            DispatchQueue.main.async { self?.pushVolumeToControl(pct) }
+        }
+        // 原生播放器在出声：激活会话，outputVolume 才有效（退出时释放）
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            LaunchLog.write("[vlc] volume session activate failed: \(error.localizedDescription)")
+        }
+        volumeObservation = AVAudioSession.sharedInstance().observe(
+            \.outputVolume, options: [.new]
+        ) { [weak self] _, change in
+            guard let self, let v = change.newValue else { return }
+            // KVO 回调线程不保证是主线程：去重/计时都放主线程，避免和轮询打架
+            DispatchQueue.main.async {
+                // 自己写 slider 引起的回声不推（拖动中间值晚到会拽回底栏）
+                guard !SystemVolume.recentlyWrote else { return }
+                /*
+                 * 0 可能是会话被系统/VLC 解激活读不到，不一定是真静音：
+                 * 用整场挂着的 MPVolumeView slider 交叉验证。
+                 */
+                let pct = v > 0
+                    ? Int((v * 100).rounded())
+                    : (SystemVolume.sliderPct ?? 0)
+                self.pushVolumeToControl(pct)
+            }
+        }
+        volumePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
+            [weak self] _ in
+            guard let self, !SystemVolume.recentlyWrote else { return }
+            self.pushVolumeToControl()
+        }
+        pushVolumeToControl(force: true)
+    }
+
+    private func stopVolumeSync() {
+        // finish() 与 viewWillDisappear 都会调到这里：只让第一次真正释放会话，
+        // 否则第二次 setActive(false) 会抛"会话已不活跃"的噪音日志
+        let wasRunning = volumeObservation != nil || volumePollTimer != nil
+        volumeObservation?.invalidate()
+        volumeObservation = nil
+        sliderObservation?.invalidate()
+        sliderObservation = nil
+        volumePollTimer?.invalidate()
+        volumePollTimer = nil
+        guard wasRunning else { return }
+        // 会话只在原生播放器期间激活，退出释放（不压着别的 App）
+        do {
+            try AVAudioSession.sharedInstance().setActive(
+                false, options: [.notifyOthersOnDeactivation])
+        } catch {
+            LaunchLog.write("[vlc] volume session release failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// 系统音量（0–100）。`outputVolume` 优先；为 0 时用已挂载的 MPVolumeView
+    /// slider 交叉验证 —— 会话被解激活时 outputVolume 恒 0，但 slider 仍是真值
+    /// （2026-12-08 真机实报：侧键能听到声音、底栏一直停在 0）。
+    private func systemVolumePct() -> Int {
+        let out = AVAudioSession.sharedInstance().outputVolume
+        if out > 0 { return Int((out * 100).rounded()) }
+        if let s = SystemVolume.sliderPct { return s }
+        return 0
+    }
+
+    private func pushVolumeToControl(_ pct: Int? = nil, force: Bool = false) {
+        guard let web = controlWebView else { return }
+        let v = pct ?? systemVolumePct()
+        guard v >= 0 else { return }
+        let muted = v == 0
+        let key = v * 2 + (muted ? 1 : 0)
+        if !force, lastPushedVolume >= 0 {
+            let lastPct = lastPushedVolume / 2
+            let lastMuted = lastPushedVolume % 2 == 1
+            /*
+             * outputVolume 是 1/16 量化值：手势把音量写成 47% 后，轮询可能
+             * 读回 44%。差 ≤3 个点视为同一次写入，否则松手后底栏会"回跳"
+             * 一下（真机手势抖动的一部分）。硬件键一档是 6.25%，不受影响。
+             */
+            if muted == lastMuted && abs(v - lastPct) <= 3 { return }
+        }
+        lastPushedVolume = key
+        LaunchLog.write("[vlc] volume -> \(v)%\(muted ? " (muted)" : "")")
+        /*
+         * 同时刷新 `meowIos.volume`：注入时那份是启动快照，网页的
+         * `systemVolume()`（静音基线、手势起点）读的就是它。只推回调不刷新
+         * 快照的话，静音/恢复会拿到进页面那一刻的旧值。
+         */
+        let js = "if(window.meowIos)window.meowIos.volume=\(v);"
+            + "window.__meowVolumeChanged&&window.__meowVolumeChanged("
+            + "\(v),\(muted ? "true" : "false"))"
+        DispatchQueue.main.async {
+            web.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -642,6 +766,9 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stopVolumeSync()
+        // 播放器整场挂着的 MPVolumeView 在这里摘掉，系统音量 HUD 恢复
+        SystemVolume.detach()
         tickTimer?.invalidate()
         tickTimer = nil
         // 兜底：不是走 finish 的消失路径也要停掉进度回传（否则 runloop 里留一个死定时器）
@@ -1223,6 +1350,8 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         guard !didFinish else { return }
         didFinish = true
         if Self.activePlayer === self { Self.activePlayer = nil }
+        stopVolumeSync()
+        SystemVolume.detach()
         tickTimer?.invalidate()
         tickTimer = nil
         hideControlsWork?.cancel()
