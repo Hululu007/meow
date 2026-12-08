@@ -630,13 +630,16 @@ public final class GatewayServer {
                 LocalSites.load(appCtx);
                 // 替换模式先清空：否则被新配置删掉的 jar 站会永远留在端上表里
                 if (replace) LocalSites.clearAll(appCtx);
-                LocalSites.ImportResult r = LocalSites.importFrom(appCtx, raw, base);
                 /*
                  * 清掉旧 loader：jar 地址可能换了（同 key 不同 jar），
                  * 不清就是"导入成功但跑的还是旧实现"，而且每次换配置都会
                  * 在非移动区多叠一份类对象（32 位 ART 的 MarkNonMoving 最敏感）。
+                 *
+                 * ★ 必须在 importFrom **之前**清：importFrom 会登记 SITE_JAR
+                 *   （站点类 → 所属 jar），清在后面会把刚登记的多包映射抹掉。
                  */
                 LocalSpiderHost.clear(appCtx);
+                LocalSites.ImportResult r = LocalSites.importFrom(appCtx, raw, base);
                 /*
                  * 端上 jar 表刚换过 → 作废 host 的类名缓存。
                  *
@@ -953,7 +956,7 @@ public final class GatewayServer {
                         // 多实例站（Bili#2）没有独立类，按基名加载
                         String base = key == null ? "" : key.replaceAll("#.*$", "");
                         if (base.isEmpty()) continue;
-                        LocalSpiderHost.loadClassFromJars("com.github.catvod.spider." + base);
+                        LocalSpiderHost.loadClassForSite(key, "com.github.catvod.spider." + base);
                         ok++;
                     } catch (Throwable t) {
                         fail++;

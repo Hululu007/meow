@@ -58,6 +58,13 @@ public final class LocalSpiderHost {
     private static final Map<String, DexClassLoader> LOADERS = new ConcurrentHashMap<>();
     /** 内容 md5 → loader：同内容的 jar 换个 URL 不再建第二份（类对象翻倍）。 */
     private static final Map<String, DexClassLoader> BY_HASH = new ConcurrentHashMap<>();
+    /**
+     * 站点类名 → {jarUrl, md5}：多包追加后按站点所属包取 loader。
+     *
+     * <p>没有这张表时 {@link #loadClassFromJars} 是全局先命中，两个包有同名类
+     * 会用错实现。由 {@code LocalSites.importFrom} 在导入时登记。
+     */
+    private static final Map<String, String[]> SITE_JAR = new ConcurrentHashMap<>();
     /*
      * jar 失败负缓存：key = jarUrl，value = 失败时刻（elapsedRealtime）。
      *
@@ -364,6 +371,35 @@ public final class LocalSpiderHost {
         throw new ClassNotFoundException(fqcn + "（已查 app 类路径与 " + tried + " 个已加载 jar）");
     }
 
+    /** 导入时登记站点类 → 所属 jar；cls 不含 csp_ 前缀。 */
+    static void registerSiteJar(String cls, String jarUrl, String md5) {
+        if (cls == null || cls.isEmpty() || jarUrl == null || jarUrl.isEmpty()) return;
+        SITE_JAR.put(cls, new String[]{jarUrl, md5 == null ? "" : md5});
+    }
+
+    /**
+     * 按站点取类：先该站点所属 jar 的 loader，再回退全局。
+     * 多包追加后同名类（Bili 等）必须走各自包的实现。
+     */
+    static Class<?> loadClassForSite(String site, String fqcn) throws ClassNotFoundException {
+        String base = site == null ? "" : site;
+        int h = base.indexOf('#');
+        if (h > 0) base = base.substring(0, h);
+        String[] jm = SITE_JAR.get(base);
+        Context ctx = GatewayServer.appContext();
+        if (jm != null && ctx != null && prepare(ctx, jm[0], jm[1])) {
+            DexClassLoader l = LOADERS.get(jm[0]);
+            if (l != null) {
+                try {
+                    return l.loadClass(fqcn);
+                } catch (ClassNotFoundException ignored) {
+                    // 这个包没有：回退全局（内置类/别名）
+                }
+            }
+        }
+        return loadClassFromJars(fqcn);
+    }
+
     /**
      * 启动时预注入 Application（见 {@link #seedJarInit} 的崩溃堆栈）。
      *
@@ -550,6 +586,7 @@ public final class LocalSpiderHost {
         INSTANCES.clear();
         LOADERS.clear();
         BY_HASH.clear();
+        SITE_JAR.clear();
         // 换配置 = 用户明确给了新 jar 集，负缓存一并失效允许重试
         FAILED_AT.clear();
         /*

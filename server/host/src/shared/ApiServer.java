@@ -69,6 +69,13 @@ public class ApiServer {
 
     /** 站点 key -> 显示名。按 config 的 29 个唯一 api 注册。 */
     private static final Map<String, String> SITES = new LinkedHashMap<>();
+    /**
+     * 运行时站点 key → 所属追加包 id（基础包不在表里）。
+     *
+     * <p>表隔离（tableFor）、站点下拉分组、检查更新、类加载分组都靠它。
+     * 在 {@link #loadMultiInstances()} 里按配置重建；多实例 key 形如 Bili#2。
+     */
+    private static final Map<String, String> SITE_PACK = new HashMap<>();
 
     /**
      * 配置文件（config.sites.json）里实际出现的站点 key。
@@ -362,6 +369,9 @@ public class ApiServer {
             synchronized (CONFIG_SITE_KEYS) {
                 CONFIG_SITE_KEYS.clear();
             }
+            synchronized (SITE_PACK) {
+                SITE_PACK.clear();
+            }
             java.io.File f = core.DataPaths.file("config.sites.json");
             if (!f.exists()) return;
             String txt = new String(java.nio.file.Files.readAllBytes(f.toPath()),
@@ -412,6 +422,8 @@ public class ApiServer {
                     String ext = extObj == null || extObj == JSONObject.NULL ? ""
                             : (extObj instanceof String ? (String) extObj : String.valueOf(extObj));
                     if (!ext.isEmpty()) EXT.put(useKey, ext);
+                    String pk = s.optString("_pack", "");
+                    if (!pk.isEmpty()) SITE_PACK.put(useKey, pk);
                     continue;
                 }
                 String cls = api.substring(4);
@@ -438,6 +450,8 @@ public class ApiServer {
                 }
                 CONFIG_SITE_KEYS.add(key);
                 if (!ext.isEmpty()) EXT.put(key, ext);
+                String pk = s.optString("_pack", "");
+                if (!pk.isEmpty()) SITE_PACK.put(key, pk);
             }
             System.out.println("[api] multi-instance sites: " + SITES.size());
         } catch (Throwable t) {
@@ -3093,8 +3107,12 @@ public class ApiServer {
         if (memo != null && memo[0] == gen) return memo[1] == 1L;
         boolean ok;
         try {
-            platform.Bridge.loadClass("com.github.catvod.spider." + k);
-            ok = true;
+            Class<?> c = null;
+            if (core.Jars.isJvmHost()) {
+                c = core.Jars.loadForSite(k, "com.github.catvod.spider." + k);
+            }
+            if (c == null) c = platform.Bridge.loadClass("com.github.catvod.spider." + k);
+            ok = c != null;
         } catch (Throwable t) {
             ok = false;
         }
@@ -3516,16 +3534,25 @@ public class ApiServer {
         SPIDER_CLASS_ALIAS.put("AppDrama", "AppDrama2");
     }
 
+    /** 按站点取类：JVM 先走该站点所属包的 loader，再回退平台钩子。 */
+    private static Class<?> loadClassForSite(String site, String fqcn) throws ClassNotFoundException {
+        if (core.Jars.isJvmHost()) {
+            Class<?> c = core.Jars.loadForSite(site, fqcn);
+            if (c != null) return c;
+        }
+        return platform.Bridge.loadClass(fqcn);
+    }
+
     /** 加载站点类；命中别名且别名类存在时用别名（见 {@link #SPIDER_CLASS_ALIAS}）。 */
-    private static Class<?> loadSpiderClass(String cls) throws ClassNotFoundException {
+    private static Class<?> loadSpiderClass(String site, String cls) throws ClassNotFoundException {
         String alias = SPIDER_CLASS_ALIAS.get(cls);
         if (alias != null) {
             try {
-                return platform.Bridge.loadClass("com.github.catvod.spider." + alias);
+                return loadClassForSite(site, "com.github.catvod.spider." + alias);
             } catch (Throwable ignored) {
             }
         }
-        return platform.Bridge.loadClass("com.github.catvod.spider." + cls);
+        return loadClassForSite(site, "com.github.catvod.spider." + cls);
     }
 
     private static Object createInstance(String k) {
@@ -3538,7 +3565,7 @@ public class ApiServer {
                 if (hash > 0) cls = k.substring(0, hash);
                 // 走平台钩子：JVM 是 Class.forName（spider 在类路径里），
                 // Android 是 DexClassLoader（spider 在 codeCacheDir 的 classes.dex 里）。
-                Class<?> c = loadSpiderClass(cls);
+                Class<?> c = loadSpiderClass(k, cls);
                 /*
                  * ★ 必须在 newInstance() 之前注入 Context（2026-11-23 aiwex 实测）。
                  * 加密类 jar 的 Guard 在构造时就触发 DexNative.<clinit>：它要
@@ -3668,7 +3695,24 @@ public class ApiServer {
         }
     }
 
+    /**
+     * 站点调用的统一入口：设置站点上下文（按包取表/取类），结束清理。
+     * 具体分派在 {@link #callInner}，保持原实现不变。
+     */
     private static String call(String site, String action, String body) throws Exception {
+        String base = site == null ? "" : site;
+        int h = base.indexOf('#');
+        if (h > 0) base = base.substring(0, h);
+        String pack = SITE_PACK.getOrDefault(base, "");
+        core.SiteCtx.set(site, pack);
+        try {
+            return callInner(site, action, body);
+        } finally {
+            core.SiteCtx.clear();
+        }
+    }
+
+    private static String callInner(String site, String action, String body) throws Exception {
         long t0 = System.currentTimeMillis();
         try {
             /*
@@ -5067,7 +5111,22 @@ public class ApiServer {
                 return out.toString();
             }
             JSONObject old = loadConfigSites();
-            Map<String, JSONObject> a = sitesByKey(old);
+            Map<String, JSONObject> aAll = sitesByKey(old);
+            /*
+             * 多包：只比“这个地址对应的包”的站点。
+             *
+             * 追加后本地 sites 是多个包的并集；直接拿整份比新包，会把其他包的
+             * 站点全算成 removed，检查更新永远报“删了几十站”。
+             */
+            JSONObject packsCfg = old.optJSONObject("_packs");
+            String checkPackId = packIdFor(cfgBase);
+            JSONObject checkPack = packsCfg == null ? null : packsCfg.optJSONObject(checkPackId);
+            Map<String, JSONObject> a = new LinkedHashMap<>();
+            for (Map.Entry<String, JSONObject> e : aAll.entrySet()) {
+                String sp = e.getValue().optString("_pack", "");
+                boolean samePack = checkPack != null ? checkPackId.equals(sp) : sp.isEmpty();
+                if (samePack) a.put(e.getKey(), e.getValue());
+            }
             Map<String, JSONObject> b = sitesByKey(fresh);
             JSONArray extChanges = new JSONArray();
             JSONArray apiChanges = new JSONArray();
@@ -5101,13 +5160,32 @@ public class ApiServer {
              * 只比上游的 spider 字段。spiderJvm 是 JVM 导入时写的本地转换产物
              * （file:/.../converted/...），拿它跟上游比必然"变更"，是假阳性。
              */
-            String oldSpider = old.optString("spider", "");
+            String oldSpider = checkPack != null
+                    ? checkPack.optString("spider", "")
+                    : old.optString("spider", "");
             String newSpider = fresh.optString("spider", "");
             boolean spiderChanged = !oldSpider.equals(newSpider);
+            boolean tablesChanged = false;
+            if (checkPack != null) {
+                JSONObject pt = checkPack.optJSONObject("tables");
+                for (String table : CONFIG_TABLES_TO_REPLACE_ON_SWITCH) {
+                    JSONArray oa = pt == null ? null : pt.optJSONArray(table);
+                    JSONArray na = fresh.optJSONArray(table);
+                    String os = oa == null ? "[]" : oa.toString();
+                    String ns = na == null ? "[]" : na.toString();
+                    if (!os.equals(ns)) {
+                        tablesChanged = true;
+                        break;
+                    }
+                }
+            }
             boolean update = added > 0 || removed > 0 || extChanges.length() > 0
-                    || apiChanges.length() > 0 || jarChanges.length() > 0 || spiderChanged;
+                    || apiChanges.length() > 0 || jarChanges.length() > 0
+                    || spiderChanged || tablesChanged;
             out.put("ok", true)
                     .put("updateAvailable", update)
+                    .put("pack", checkPack != null ? checkPackId : "")
+                    .put("tablesChanged", tablesChanged)
                     .put("added", added)
                     .put("removed", removed)
                     .put("extChanges", extChanges)
@@ -5896,13 +5974,35 @@ public class ApiServer {
     }
 
     /**
+     * 取“当前站点所属包”的表。
+     *
+     * <p>严格隔离：站点属于追加包 P 时只看 P 的快照；P 没带这张表就返回空，
+     * **不回退基础包的表**——否则单包时没有的行为会在合并后冒出来，破坏
+     * “独立能用 → 合并后仍一样”的承诺。基础包站点（无 _pack）才用顶层表。
+     */
+    private static JSONArray tableForSite(String site, String name) {
+        String base = site == null ? "" : site;
+        int h = base.indexOf('#');
+        if (h > 0) base = base.substring(0, h);
+        String pack = base.isEmpty() ? "" : SITE_PACK.getOrDefault(base, "");
+        if (!pack.isEmpty()) {
+            JSONObject packs = configTables().optJSONObject("_packs");
+            JSONObject p = packs == null ? null : packs.optJSONObject(pack);
+            JSONObject tables = p == null ? null : p.optJSONObject("tables");
+            JSONArray arr = tables == null ? null : tables.optJSONArray(name);
+            return arr == null ? new JSONArray() : arr;
+        }
+        return tableOrEmpty(configTables(), name);
+    }
+
+    /**
      * `headers` 表：全局默认请求头。
      *
      * <p>只在调用方没给的时候兜底——spider 自己带的 Referer/UA 永远优先，
      * 否则会把"某站点专用头"套到别的站点上。
      */
     private static String defaultHeader(String key) {
-        JSONArray rows = tableOrEmpty(configTables(), "headers");
+        JSONArray rows = tableForSite(core.SiteCtx.site(), "headers");
         String want = key.toLowerCase();
         for (int i = 0; i < rows.length(); i++) {
             JSONObject o = rows.optJSONObject(i);
@@ -5925,7 +6025,7 @@ public class ApiServer {
      * @return {@code [重写后的 URL, 原 Host 头]}，未命中返回 null
      */
     private static String[] tableHostOverride(URL u) {
-        JSONArray rows = tableOrEmpty(configTables(), "hosts");
+        JSONArray rows = tableForSite(core.SiteCtx.site(), "hosts");
         String host = u.getHost();
         for (int i = 0; i < rows.length(); i++) {
             String row = rows.optString(i, "").trim();
@@ -5963,7 +6063,7 @@ public class ApiServer {
      * 不该让整条流被静默丢掉。
      */
     private static boolean isAdHost(String url) {
-        JSONArray rows = tableOrEmpty(configTables(), "ads");
+        JSONArray rows = tableForSite(core.SiteCtx.site(), "ads");
         if (rows.length() == 0) return false;
         String host;
         try {
@@ -6013,7 +6113,7 @@ public class ApiServer {
     /** 读 rules 表；坏 JSON / 缺字段都退化成空列表。 */
     private static List<SniffRule> loadRules() {
         List<SniffRule> out = new ArrayList<>();
-        JSONArray arr = tableOrEmpty(configTables(), "rules");
+        JSONArray arr = tableForSite(core.SiteCtx.site(), "rules");
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
@@ -6123,7 +6223,7 @@ public class ApiServer {
      * 用户指定了 DoH 就说明他所在网络下公共 DoH 可能不通。
      */
     private static String dohProviderFromTable() {
-        JSONArray rows = tableOrEmpty(configTables(), "doh");
+        JSONArray rows = tableForSite(core.SiteCtx.site(), "doh");
         for (int i = 0; i < rows.length(); i++) {
             JSONObject o = rows.optJSONObject(i);
             if (o == null) continue;
@@ -7245,9 +7345,9 @@ public class ApiServer {
     }
 
     /** 读数据目录 config.sites.json 的 parses 表；缺文件/坏 JSON 都返回空列表。 */
-    private static List<ParseEntry> loadParses() {
+    private static List<ParseEntry> loadParses(String site) {
         List<ParseEntry> out = new ArrayList<>();
-        JSONArray arr = tableOrEmpty(loadConfigSites(), "parses");
+        JSONArray arr = tableForSite(site, "parses");
         for (int i = 0; i < arr.length(); i++) {
             JSONObject o = arr.optJSONObject(i);
             if (o == null) continue;
@@ -7306,6 +7406,11 @@ public class ApiServer {
         String webUrl = req.optString("url", q.getOrDefault("url", ""));
         String flag = req.optString("flag", q.getOrDefault("flag", ""));
         String only = req.optString("name", q.getOrDefault("name", ""));
+        /*
+         * 多包：解析器表按站点所属包取（前端 PlayView 知道当前站点）。
+         * 老客户端不带 site → 走基础包顶层表，行为与改造前一致。
+         */
+        String site = req.optString("site", q.getOrDefault("site", ""));
         if (webUrl.isEmpty()) {
             sendJson(ex, 400, "{\"code\":-1,\"msg\":\"url required\"}");
             return;
@@ -7326,7 +7431,7 @@ public class ApiServer {
             return;
         }
 
-        List<ParseEntry> all = loadParses();
+        List<ParseEntry> all = loadParses(site);
         List<ParseEntry> candidates = new ArrayList<>();
         for (ParseEntry e : all) {
             if (!only.isEmpty() && !only.equals(e.name)) continue;
@@ -7359,7 +7464,7 @@ public class ApiServer {
         List<Future<JSONObject>> futures = new ArrayList<>();
         try {
             for (ParseEntry e : candidates) {
-                futures.add(pool.submit(() -> tryParse(e, webUrl, flag, all)));
+                futures.add(pool.submit(() -> tryParse(e, webUrl, flag, all, site)));
             }
             JSONObject lastError = null;
             long deadline = System.currentTimeMillis() + PARSE_TIMEOUT_MS;
@@ -7451,9 +7556,10 @@ public class ApiServer {
     }
 
     /** 按 type 分派：1 走 HTTP 直连，2/3 反射 jar 里的 parser 类，0 走页面嗅探。 */
-    private static JSONObject tryParse(ParseEntry e, String webUrl, String flag, List<ParseEntry> all) {
-        if (e.type == 2) return tryJsonExt(e, webUrl, all);
-        if (e.type == 3) return tryJsonMix(e, webUrl, flag, all);
+    private static JSONObject tryParse(ParseEntry e, String webUrl, String flag,
+                                       List<ParseEntry> all, String site) {
+        if (e.type == 2) return tryJsonExt(e, webUrl, all, site);
+        if (e.type == 3) return tryJsonMix(e, webUrl, flag, all, site);
         if (e.type == 0) return tryPageSniff(e, webUrl);
         return tryOneParse(e, webUrl);
     }
@@ -7795,7 +7901,8 @@ public class ApiServer {
      * <p>入参 {@code jxs} 是「解析器名 → 解析器地址」，地址里要带上 {@code cat_ext}
      * （base64 后的 ext），parser 靠它才知道用哪个 header / flag。
      */
-    private static JSONObject tryJsonExt(ParseEntry e, String webUrl, List<ParseEntry> all) {
+    private static JSONObject tryJsonExt(ParseEntry e, String webUrl, List<ParseEntry> all,
+                                         String site) {
         JSONObject out = new JSONObject();
         try {
             out.put("from", e.name);
@@ -7803,7 +7910,7 @@ public class ApiServer {
             for (ParseEntry x : all) {
                 if (x.type == 1 && !x.name.isEmpty()) jxs.put(x.name, extUrl(x));
             }
-            Class<?> cls = platform.Bridge.loadClass("com.github.catvod.parser.Json" + e.url);
+            Class<?> cls = loadClassForSite(site, "com.github.catvod.parser.Json" + e.url);
             java.lang.reflect.Method m = cls.getMethod("parse", LinkedHashMap.class, String.class);
             JSONObject r = (JSONObject) m.invoke(null, jxs, webUrl);
             if (r == null) {
@@ -7824,7 +7931,8 @@ public class ApiServer {
      * <p>与 type 2 的差别是入参：每个解析器给三件套 {@code {type, ext, url}}，
      * 另外单独传站点名与 flag —— 同一条线路在不同站点下要选不同的解析器。
      */
-    private static JSONObject tryJsonMix(ParseEntry e, String webUrl, String flag, List<ParseEntry> all) {
+    private static JSONObject tryJsonMix(ParseEntry e, String webUrl, String flag,
+                                         List<ParseEntry> all, String site) {
         JSONObject out = new JSONObject();
         try {
             out.put("from", e.name);
@@ -7832,7 +7940,7 @@ public class ApiServer {
             for (ParseEntry x : all) {
                 if (!x.name.isEmpty()) jxs.put(x.name, mixMap(x));
             }
-            Class<?> cls = platform.Bridge.loadClass("com.github.catvod.parser.Mix" + e.url);
+            Class<?> cls = loadClassForSite(site, "com.github.catvod.parser.Mix" + e.url);
             java.lang.reflect.Method m = cls.getMethod("parse", LinkedHashMap.class, String.class, String.class, String.class);
             JSONObject r = (JSONObject) m.invoke(null, jxs, e.name, flag == null ? "" : flag, webUrl);
             if (r == null) {
@@ -15539,6 +15647,24 @@ public class ApiServer {
     }
 
     private static void handleStream(HttpExchange ex) throws IOException {
+        /*
+         * 多包：分片代理的 headers/hosts/ads/rules 按站点所属包取。
+         * 前端在代理 URL 上带 site；老客户端不带 → 顶层表，行为不变。
+         */
+        Map<String, String> q0 = query(ex);
+        String site = q0.getOrDefault("site", "");
+        String base = site;
+        int h = base.indexOf('#');
+        if (h > 0) base = base.substring(0, h);
+        core.SiteCtx.set(site, base.isEmpty() ? "" : SITE_PACK.getOrDefault(base, ""));
+        try {
+            handleStreamInner(ex);
+        } finally {
+            core.SiteCtx.clear();
+        }
+    }
+
+    private static void handleStreamInner(HttpExchange ex) throws IOException {
         Map<String, String> q = query(ex);
         String url = q.get("url");
         if (url == null || url.isEmpty()) {
@@ -16888,28 +17014,49 @@ public class ApiServer {
             return;
         }
 
-        Object[] r;
-        try {
-            // Proxy.proxy 是 static 方法，返回 Object[]{code, contentType, InputStream}，
-            // 与 SpiderHost.proxy 的约定一致（server/host/src/SpiderHost.java:223 起）。
-            Class<?> c = platform.Bridge.loadClass("com.github.catvod.spider.Proxy");
-            Method m = c.getMethod("proxy", Map.class);
-            r = (Object[]) m.invoke(null, q);
-        } catch (ClassNotFoundException | NoSuchMethodException | IllegalAccessException e) {
+        Object[] r = null;
+        boolean anyProxy = false;
+        Throwable lastErr = null;
+        /*
+         * 多包：每个包的主 jar 可能各带自己的 Proxy。按包依次尝试，
+         * 哪个返回非 null 就用哪个；都对 do 返回 null 才报“没这个处理器”。
+         */
+        List<Class<?>> proxies = new ArrayList<>(core.Jars.proxyClasses());
+        if (proxies.isEmpty()) {
+            try {
+                proxies.add(platform.Bridge.loadClass("com.github.catvod.spider.Proxy"));
+            } catch (Throwable ignored) {
+            }
+        }
+        for (Class<?> c : proxies) {
+            anyProxy = true;
+            try {
+                // Proxy.proxy 是 static 方法，返回 Object[]{code, contentType, InputStream}，
+                // 与 SpiderHost.proxy 的约定一致（server/host/src/SpiderHost.java:223 起）。
+                Method m = c.getMethod("proxy", Map.class);
+                Object[] rr = (Object[]) m.invoke(null, q);
+                if (rr != null) {
+                    r = rr;
+                    break;
+                }
+            } catch (Throwable t) {
+                lastErr = t;
+            }
+        }
+        if (r == null && !anyProxy) {
             // 501 而不是 500：这是宿主能力缺失（jar 版本不匹配），不是源站失效。
             // 500 在约定里代表"这个源/服务出错"，容易被前端当成站点挂了。
-            sendJson(ex, 501, "{\"code\":-1,\"msg\":" + JSONObject.quote("jar proxy unavailable: " + e) + "}");
-            return;
-        } catch (Throwable t) {
-            // 反射通了但 jar 内部自己抛，属于上游取流失败，与 SpiderHost 保持 502。
-            sendJson(ex, 502, "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(t)) + "}");
+            sendJson(ex, 501, "{\"code\":-1,\"msg\":" + JSONObject.quote(
+                    "jar proxy unavailable: " + (lastErr == null ? "no jar" : lastErr)) + "}");
             return;
         }
 
         if (r == null) {
             // 实测（Probe2 反射调用）：jar 对未实现的 do 直接返回 null，不抛异常。
             // 这同样是能力缺失而非上游故障，跟反射失败一样走 501，避免被当成源失效。
-            sendJson(ex, 501, "{\"code\":-1,\"msg\":" + JSONObject.quote("jar proxy has no handler for do=" + d) + "}");
+            String why = lastErr != null ? String.valueOf(lastErr)
+                    : "jar proxy has no handler for do=" + d;
+            sendJson(ex, 501, "{\"code\":-1,\"msg\":" + JSONObject.quote(why) + "}");
             return;
         }
         if (r.length < 3 || !(r[2] instanceof InputStream)) {
@@ -19004,6 +19151,136 @@ public class ApiServer {
      * <p>POST body: {@code {"url":"http://..."}}，返回
      * {@code {ok, sites, skipped:[{api,reason}], depot:[{url,name}]}}。
      */
+    // ---------------------------------------------------------------- 多包追加（_packs）
+
+    /** 追加包的稳定 id：配置地址的 SHA-256 前 12 位；同一地址重复追加幂等。 */
+    private static String packIdFor(String url) {
+        String u = url == null ? "" : url.trim();
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(u.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder("p");
+            for (int i = 0; i < 6; i++) sb.append(String.format("%02x", d[i]));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "p" + Integer.toHexString(u.hashCode());
+        }
+    }
+
+    /** `url;md5;hash` 里的 URL 部分按配置地址补全，md5 后缀原样保留。 */
+    private static String absolutizeSpec(String spec, String base) {
+        String s = spec == null ? "" : spec.trim();
+        if (s.isEmpty()) return s;
+        int i = s.indexOf(";md5;");
+        String u = i >= 0 ? s.substring(0, i) : s;
+        String tail = i >= 0 ? s.substring(i) : "";
+        if (u.startsWith("./") || u.startsWith("../")) {
+            u = resolveUrl(base, u.substring(2));
+        }
+        return u + tail;
+    }
+
+    /** 包快照里的表项：只补有 URL 语义的字段（parses.url / lives.url / proxy.url）。 */
+    private static void absolutizeTableUrls(JSONArray arr, String table, String base) {
+        if (arr == null) return;
+        boolean hasUrl = "parses".equals(table) || "lives".equals(table) || "proxy".equals(table);
+        if (!hasUrl) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String u = o.optString("url", "");
+            if (u.startsWith("./") || u.startsWith("../")) {
+                try {
+                    o.put("url", resolveUrl(base, u.substring(2)));
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * 把一个源包（配置 doc）拍成 `_packs[id]` 快照。
+     *
+     * <p>表是**按包隔离**的：追加后该包的站点只看这份快照，不混入基础包的表，
+     * 也不受后续别的包影响。URL 一律按该包的配置地址绝对化，避免多包共用一个
+     * base 时相对路径解析错。
+     */
+    private static JSONObject snapshotPack(JSONObject doc, String url, String id) {
+        JSONObject p = new JSONObject();
+        try {
+            p.put("url", url);
+            String sp = absolutizeSpec(doc.optString("spider", ""), url);
+            String spj = absolutizeSpec(doc.optString("spiderJvm", ""), url);
+            if (!sp.isEmpty()) p.put("spider", sp);
+            if (!spj.isEmpty()) p.put("spiderJvm", spj);
+            if (sp.isEmpty() && !spj.isEmpty()) p.put("jvmOnly", true);
+            String name = doc.optString("name", "").trim();
+            if (!name.isEmpty()) p.put("name", name);
+            JSONObject tables = new JSONObject();
+            for (String table : CONFIG_TABLES_TO_REPLACE_ON_SWITCH) {
+                JSONArray arr = doc.optJSONArray(table);
+                if (arr == null || arr.length() == 0) continue;
+                JSONArray copy = new JSONArray(arr.toString());
+                absolutizeTableUrls(copy, table, url);
+                tables.put(table, copy);
+            }
+            if (tables.length() > 0) p.put("tables", tables);
+            JSONArray lives = doc.optJSONArray("lives");
+            if (lives != null && lives.length() > 0) {
+                JSONArray copy = new JSONArray(lives.toString());
+                absolutizeTableUrls(copy, "lives", url);
+                p.put("lives", copy);
+            }
+        } catch (Throwable ignored) {
+        }
+        return p;
+    }
+
+    private static int nextPackOrder(JSONObject packs) {
+        int max = 0;
+        if (packs != null) {
+            java.util.Iterator<String> it = packs.keys();
+            while (it.hasNext()) {
+                JSONObject p = packs.optJSONObject(it.next());
+                if (p != null) max = Math.max(max, p.optInt("order", 0));
+            }
+        }
+        return max + 1;
+    }
+
+    /**
+     * 追加写盘前把**所有**站点 jar 绝对化。
+     *
+     * <p>TV 同步用同一份配置、只有一个 configBase；A 包的老站点如果还是
+     * `./spider.jar`，会被按 B 的地址解析。按站点 `_pack` 找回各自的包地址，
+     * 基础包用 `_baseUrl`。替换路径不调用，保持逐字节不变。
+     */
+    private static void absolutizeSavedJars(JSONObject saved) {
+        String base = saved.optString("_baseUrl", saved.optString("_activeUrl", ""));
+        JSONObject packs = saved.optJSONObject("_packs");
+        JSONArray sites = saved.optJSONArray("sites");
+        if (sites == null) return;
+        for (int i = 0; i < sites.length(); i++) {
+            JSONObject s = sites.optJSONObject(i);
+            if (s == null) continue;
+            String jar = s.optString("jar", "");
+            if (jar.isEmpty()) continue;
+            String pack = s.optString("_pack", "");
+            String b = base;
+            if (!pack.isEmpty() && packs != null) {
+                JSONObject p = packs.optJSONObject(pack);
+                if (p != null) {
+                    String pu = p.optString("url", "");
+                    if (!pu.isEmpty()) b = pu;
+                }
+            }
+            try {
+                s.put("jar", absolutizeSpec(jar, b));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private static void handleConfigImport(HttpExchange ex) throws Exception {
         if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
             JSONObject cur = lastImport;
@@ -19218,6 +19495,19 @@ public class ApiServer {
         }
 
         /*
+         * 多包追加：在 Dex2Jvm.rewrite **之前**拍包快照。
+         *
+         * rewrite 会把顶层 dex 转成 class 并写回 spiderJvm / 站点 jar（JVM 本地
+         * 路径）；那份产物不能进 _packs——配置要同时给 TV/iOS/导出用，本地
+         * file: 路径换台机器就失效。快照保留上游原始 dex 地址，JVM 挂载时
+         * Dex2Jvm.convertLocal 仍会转换并缓存。
+         */
+        final String packUrl = configBase;
+        final String packId = packIdFor(packUrl);
+        final JSONObject packSnap = snapshotPack(doc, packUrl, packId);
+        final JSONArray srcSitesOriginal = new JSONArray(srcSites.toString());
+
+        /*
          * JVM 导入期预处理：只有 classes.dex 的 jar 先转成 class jar，
          * 再写回 spiderJvm / 站点 jar；Android 端跳过。
          *
@@ -19260,8 +19550,13 @@ public class ApiServer {
         int okCount = 0;
 
         Map<String, Integer> seen = new HashMap<>();
-        for (int i = 0; i < srcSites.length(); i++) {
-            JSONObject s = srcSites.optJSONObject(i);
+        int stampCount = 0;
+        int ownJarCount = 0;
+        // merge 用导入前原始站点（保留上游 jar 地址）；replace 沿用 rewrite 后的
+        // 本地转换产物（JVM 既有行为，不动）。
+        JSONArray sitesForKeep = isMerge ? srcSitesOriginal : srcSites;
+        for (int i = 0; i < sitesForKeep.length(); i++) {
+            JSONObject s = sitesForKeep.optJSONObject(i);
             if (s == null) continue;
             String api = s.optString("api", "").trim();
             String key = s.optString("key", "").trim();
@@ -19367,6 +19662,26 @@ public class ApiServer {
             if (type == 1 && api.contains("api.php/provide/vod")) {
                 out.put("_direct", "苹果CMS直连");
             }
+            if (isMerge) {
+                /*
+                 * 追加：把包顶层 jar 下放到“没有自带 jar”的新站点。
+                 *
+                 * 顶层 spider 只有一个槽位（兼容 Fongmi/TVBox），所以每个包的
+                 * “默认 jar”必须落到它自己的站点上；站点自带 jar 的保留不动。
+                 * _pack 是表隔离、类加载分组、检查更新、后续卸载的依据。
+                 */
+                if (out.optString("jar", "").isEmpty()) {
+                    String packJar = packSnap.optString("spider", "");
+                    if (packJar.isEmpty()) packJar = packSnap.optString("spiderJvm", "");
+                    if (!packJar.isEmpty()) {
+                        out.put("jar", packJar);
+                        stampCount++;
+                    }
+                } else {
+                    ownJarCount++;
+                }
+                out.put("_pack", packId);
+            }
             kept.put(out);
             okCount++;
             if (api.startsWith("csp_")) {
@@ -19440,6 +19755,12 @@ public class ApiServer {
                 if (api.endsWith(".py")) pySites++;
                 else if (api.endsWith(".js") || api.contains(".js?")) jsSites++;
             }
+            JSONArray packTables = new JSONArray();
+            JSONObject pt = packSnap.optJSONObject("tables");
+            if (pt != null) {
+                java.util.Iterator<String> it = pt.keys();
+                while (it.hasNext()) packTables.put(it.next());
+            }
 
             JSONObject pv = new JSONObject()
                     .put("ok", true)
@@ -19454,6 +19775,15 @@ public class ApiServer {
                     .put("importedSpider", importedSpider)
                     .put("localSpider", localSpider)
                     .put("spiderSame", !importedSpider.isEmpty() && importedSpider.equals(localSpider))
+                    // 多包追加：这个包自己的程序包/表会只作用于它的站点
+                    .put("packId", packId)
+                    .put("packUrl", packUrl)
+                    .put("packTables", packTables)
+                    .put("packJvmOnly", packSnap.optBoolean("jvmOnly", false))
+                    .put("packLives", packSnap.optJSONArray("lives") == null
+                            ? 0 : packSnap.optJSONArray("lives").length())
+                    .put("stampCount", stampCount)
+                    .put("ownJarCount", ownJarCount)
                     // 当前 jar 装载状态：预览阶段不下载/不转换，这里给的是上一次
                     // reload 的结果，够用户判断"是不是 jar 早就没装上"
                     .put("jars", jarsJsonSafe())
@@ -19503,6 +19833,49 @@ public class ApiServer {
             saved.put("spiderJvm", importedSpiderJvm);
         }
         // 记下"当前生效的配置地址"：历史列表据此标「使用中」。恢复备份会连它一起恢复。
+        /*
+         * 多包：替换 = 单包世界（清空 _packs）；追加 = 写入/更新该包快照。
+         * 基础包始终是顶层字段，不建 _packs 条目。_baseUrl 记录基础包地址，
+         * _activeUrl 保持“最近一次导入”的旧语义（兼容现有 UI/历史）。
+         */
+        String prevBase = saved.optString("_baseUrl", saved.optString("_activeUrl", ""));
+        if (!isMerge) {
+            saved.remove("_packs");
+            if (!packUrl.isEmpty()) saved.put("_baseUrl", packUrl);
+        } else {
+            JSONObject packs = saved.optJSONObject("_packs");
+            if (packs == null) {
+                packs = new JSONObject();
+                saved.put("_packs", packs);
+            }
+            JSONObject prevPack = packs.optJSONObject(packId);
+            packSnap.put("order", prevPack != null ? prevPack.optInt("order", 0) : nextPackOrder(packs));
+            packs.put(packId, packSnap);
+            if (prevBase.isEmpty() && !packUrl.isEmpty()) saved.put("_baseUrl", packUrl);
+            /*
+             * 追加包的直播源并入 lives（按 url 去重）。
+             * 单包时 lives 是独立的；多包若不并，B 的直播频道在合并后就丢了，
+             * 不满足“独立能用 → 合并后仍一样”。
+             */
+            JSONArray packLives = packSnap.optJSONArray("lives");
+            if (packLives != null && packLives.length() > 0) {
+                JSONArray lives = saved.optJSONArray("lives");
+                if (lives == null) lives = new JSONArray();
+                java.util.Set<String> seenLive = new java.util.HashSet<>();
+                for (int i = 0; i < lives.length(); i++) {
+                    JSONObject o = lives.optJSONObject(i);
+                    if (o != null) seenLive.add(o.optString("url", ""));
+                }
+                for (int i = 0; i < packLives.length(); i++) {
+                    JSONObject o = packLives.optJSONObject(i);
+                    if (o == null) continue;
+                    String u = o.optString("url", "");
+                    if (u.isEmpty() || !seenLive.add(u)) continue;
+                    lives.put(new JSONObject(o.toString()));
+                }
+                saved.put("lives", lives);
+            }
+        }
         saved.put("_activeUrl", url);
         /*
          * 可选的整表切换：用户明确勾了「同时替换解析/规则等表」才做。
@@ -19563,6 +19936,8 @@ public class ApiServer {
              * <p>只留一份（不按时间戳堆）：备份的意义是"撤销刚才那一次"，
              * 留十份只会占地方且让用户不知道该选哪个。
              */
+            // 追加：TV 同步只有一份 base，先把所有站点 jar 按各自包地址绝对化
+            if (isMerge) absolutizeSavedJars(saved);
             backupConfigBeforeImport();
             if (!core.DataPaths.write("config.sites.json", saved.toString())) {
                 sendJson(ex, 500, "{\"code\":-1,\"msg\":\"cannot write config.sites.json\"}");
@@ -19585,7 +19960,12 @@ public class ApiServer {
          *   只有 meowTv.importLocalConfig 会写它。
          * 放在锁外：平台侧要读配置、写 prefs、清 loader，不该占着导入锁。
          */
-        platform.Bridge.notifyConfigImported(doc.toString(), url, !isMerge);
+        /*
+         * 多包：同步给 TV 的必须是**合并后的 saved**，不是新包原文。
+         * 传原文时 B 的站没有下放的 jar、端上表也看不到 A 的站；
+         * 合并后的配置里 jar 已绝对化、_packs 已写入，端上照单执行即可。
+         */
+        platform.Bridge.notifyConfigImported(saved.toString(), url, !isMerge);
 
         JSONObject res = new JSONObject()
                 .put("ok", true)
@@ -19886,12 +20266,20 @@ public class ApiServer {
 
     private static String sitesJson(boolean includePending) throws Exception {
         JSONArray arr = new JSONArray();
+        JSONObject packs = configTables().optJSONObject("_packs");
         for (Map.Entry<String, String> e : SITES.entrySet()) {
             // 空壳里默认表有 44 个名字，但没有 jar 的站不能当“可用源”下发；
             // 有配置时，基线里没进配置的默认站也不再下发（见 siteVisible）
             if (!siteVisible(e.getKey())) continue;
             JSONObject o = new JSONObject().put("key", e.getKey()).put("name", e.getValue())
                     .put("api", API.getOrDefault(e.getKey(), "csp_" + e.getKey()));
+            String pk = SITE_PACK.get(e.getKey());
+            if (pk != null && !pk.isEmpty()) {
+                JSONObject p = packs == null ? null : packs.optJSONObject(pk);
+                o.put("pack", pk);
+                o.put("packName", p == null ? pk : p.optString("name", pk));
+                o.put("packOrder", p == null ? 999 : p.optInt("order", 999));
+            }
             String ext = EXT.get(e.getKey());
             if (ext != null) o.put("ext", ext);
             routes.HealthRoutes.SiteHealth h = routes.HealthRoutes.peek(e.getKey());

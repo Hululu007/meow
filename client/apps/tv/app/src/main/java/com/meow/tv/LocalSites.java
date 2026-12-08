@@ -199,6 +199,8 @@ public final class LocalSites {
                 Object ext = o.opt("ext");
                 s.ext = ext == null ? "" : String.valueOf(ext);
                 TABLE.put(s.key, s);
+                // 多包：登记“站点类 → 所属 jar”，类加载按站点归属取
+                LocalSpiderHost.registerSiteJar(api.substring(4), s.jar, s.md5);
                 r.imported++;
             }
             save(ctx);

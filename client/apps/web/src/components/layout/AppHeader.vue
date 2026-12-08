@@ -20,6 +20,25 @@ const store = useAppStore()
 const router = useRouter()
 const route = useRoute()
 const showSites = ref(false)
+/**
+ * 站点下拉按包分组：基础包不显示组头，追加包显示包名。
+ * 顺序由 store.sortedSites 决定（豆瓣第一 → 基础包 → 追加包按顺序）。
+ */
+const siteGroups = computed(() => {
+  const groups: Array<{ id: string; label: string; sites: typeof store.sortedSites }> = []
+  const index = new Map<string, number>()
+  for (const s of store.sortedSites) {
+    const id = s.pack || ''
+    let i = index.get(id)
+    if (i === undefined) {
+      i = groups.length
+      index.set(id, i)
+      groups.push({ id, label: id ? s.packName || id : '', sites: [] })
+    }
+    groups[i].sites.push(s)
+  }
+  return groups
+})
 /** 站点菜单容器：打开时把焦点/滚动落到当前站点（见 watch(showSites)） */
 const siteMenu = ref<HTMLElement>()
 /** 窄屏「更多」菜单；宽屏被 sm:hidden 藏起来，状态留着无害 */
@@ -339,21 +358,29 @@ function pickSite(key: string) {
           class="glass-panel menu-enter absolute left-0 top-full mt-2 max-h-[70vh] w-64 origin-top-left overflow-y-auto rounded-panel p-1.5 max-sm:max-h-[60vh] max-sm:w-[15rem] max-sm:p-2"
           @mouseleave="showSites = false"
         >
-        <button
-          v-for="s in store.sortedSites"
-          :key="s.key"
-          :aria-selected="s.key === store.current ? 'true' : undefined"
-          class="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm transition max-sm:py-3 max-sm:text-[15px]"
-          :class="
-            s.key === store.current
-              ? 'bg-accent font-medium text-on-accent'
-              : 'text-ink-2 hover:bg-card-hover hover:text-ink'
-          "
-          @click="pickSite(s.key)"
-        >
-          <span class="flex-1 truncate">{{ s.name }}</span>
-          <span v-if="s.ext" class="text-[10px] text-ink-3">ext</span>
-        </button>
+        <template v-for="g in siteGroups" :key="g.id || 'base'">
+          <div
+            v-if="g.label"
+            class="px-3 pb-1 pt-2 text-[10px] font-medium uppercase tracking-[0.12em] text-ink-3"
+          >
+            {{ g.label }}
+          </div>
+          <button
+            v-for="s in g.sites"
+            :key="s.key"
+            :aria-selected="s.key === store.current ? 'true' : undefined"
+            class="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm transition max-sm:py-3 max-sm:text-[15px]"
+            :class="
+              s.key === store.current
+                ? 'bg-accent font-medium text-on-accent'
+                : 'text-ink-2 hover:bg-card-hover hover:text-ink'
+            "
+            @click="pickSite(s.key)"
+          >
+            <span class="flex-1 truncate">{{ s.name }}</span>
+            <span v-if="s.ext" class="text-[10px] text-ink-3">ext</span>
+          </button>
+        </template>
         </div>
       </Transition>
     </div>

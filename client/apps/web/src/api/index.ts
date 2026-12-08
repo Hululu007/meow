@@ -1155,12 +1155,14 @@ export async function fetchParse(
   url: string,
   flag = '',
   name = '',
+  site = '',
 ): Promise<ParseResponse> {
   const done = spanStart('parse', { line: flag })
   try {
     const r = await request<ParseResponse>('/api/parse', {
       method: 'POST',
-      body: { url, flag, name },
+      // site：多包追加后，解析器表按站点所属包取；老后端忽略这个字段
+      body: { url, flag, name, site },
     })
     done(!!r.ok, r.ok ? undefined : 'PARSE_FAIL', { host: hostOf(url) })
     return r
@@ -1174,7 +1176,7 @@ export async function fetchParse(
 export function proxyStream(
   url: string,
   header?: Record<string, string> | string,
-  opts?: { base?: string; token?: string },
+  opts?: { base?: string; token?: string; site?: string },
 ): string {
   let h: Record<string, string> = {}
   if (typeof header === 'string') {
@@ -1202,6 +1204,8 @@ export function proxyStream(
   if (h['User-Agent'] || h['user-agent'])
     params.set('ua', h['User-Agent'] || h['user-agent'])
   if (Object.keys(extra).length) params.set('headers', JSON.stringify(extra))
+  // 多包：分片代理按站点所属包取 headers/hosts/ads/rules；老后端忽略
+  if (opts?.site) params.set('site', opts.site)
   const ct = opts?.token ? `&ct=${encodeURIComponent(opts.token)}` : ''
   return `${opts?.base || base()}/api/proxy/stream?${params.toString()}${ct}`
 }
@@ -2169,6 +2173,19 @@ export interface ConfigImportResult {
   localSpider?: string
   /** 两边顶层 spider 是否相同（两边都有且相等才为 true） */
   spiderSame?: boolean
+  /** 多包：本包 id / 实际配置地址（追加后写入 _packs） */
+  packId?: string
+  packUrl?: string
+  /** 本包自带的全局表名（只作用于它的站点） */
+  packTables?: string[]
+  /** 只有 class jar（JVM 可用；TV 上这些站会未生效） */
+  packJvmOnly?: boolean
+  /** 本包自带的直播源条数 */
+  packLives?: number
+  /** 本次并入中，顶层 jar 下放到站点的数量 */
+  stampCount?: number
+  /** 本次并入中，站点自带 jar 的数量 */
+  ownJarCount?: number
   /** 配置里有、本构建加载不了的站点与原因（issue #9） */
   pendingSites?: PendingSite[]
   /** 每条外部 jar 的装载结果（ok / md5Ok / encrypted / error，issue #14/#10） */

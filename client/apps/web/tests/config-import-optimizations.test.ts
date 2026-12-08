@@ -51,14 +51,14 @@ describe('源导入优化 1~8', () => {
     expect(view).toContain('cfgPreview.importedSpider')
   })
 
-  it('3 顶层 jar 不同时禁用「并入」，只指向「切换」', () => {
+  it('3 顶层 jar 不同不再禁用并入：新站使用自己的程序包/表', () => {
     expect(view).toContain('const mergeBlocked = computed(')
     expect(view).toContain(':disabled="mergeBlocked"')
-    expect(view).toContain('并入（程序包不同，部分站会失效）')
-    expect(view).toContain('这个源自带的程序包和当前不同：并入会保留现在的程序包')
-    expect(view).toContain('要用它请选「切换（替换）」。')
-    // 提交路径也要挡（键盘/脚本可以绕过 disabled 的按钮）
-    expect(view).toContain("if (importMode.value === 'merge' && mergeBlocked.value)")
+    expect(view).toContain('并入（追加）')
+    expect(view).toContain('新站会使用它自己的程序包和表')
+    expect(view).toContain('cfgPreview.packJvmOnly')
+    // 提交路径不再拦截（多包追加由后端下放 jar + _packs 快照）
+    expect(view).not.toContain("if (importMode.value === 'merge' && mergeBlocked.value)")
   })
 
   it('4 历史能标出「使用中」', () => {

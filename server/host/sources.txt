@@ -93,6 +93,7 @@ server/host/src/shared/core/Trace.java
 server/host/src/shared/core/TraceStore.java
 server/host/src/shared/core/PosterStore.java
 server/host/src/shared/core/Scrape.java
+server/host/src/shared/core/SiteCtx.java
 server/host/src/shared/core/Transcode.java
 server/host/src/shared/core/UrlSafety.java
 server/host/src/shared/core/VideoCache.java

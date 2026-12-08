@@ -684,7 +684,7 @@ const playableSrc = computed(() => {
    * 才退回代理。
    */
   if (isIosShell() && !String(play.value?.header || '').trim()) return url
-  return proxyStream(url, play.value?.header)
+  return proxyStream(url, play.value?.header, { site })
 })
 
 /**
@@ -742,7 +742,7 @@ function nativeSubUrl(): string {
   for (const s of playSubs.value) {
     if (!s.url) continue
     if (subtitleFormat(s) === 'other') continue
-    return absoluteApi(proxyStream(s.url))
+    return absoluteApi(proxyStream(s.url, undefined, { site }))
   }
   return ''
 }
@@ -1081,7 +1081,7 @@ async function load() {
         return
       }
       loadingText.value = '正在解析该线路…'
-      const p = await fetchParse(target, flag.value)
+      const p = await fetchParse(target, flag.value, '', site)
       if (p.ok && p.url) {
         // 解析出的地址要连同 header 一起替换：jx 接口给的 Referer 通常
         // 就是播放必需的那个，丢了会 403
@@ -2957,6 +2957,7 @@ async function pushCast(mediaUrl: string, position: number, titleText?: string):
   const proxied = proxyStream(mediaUrl, sanitizeCastHeader(play.value?.header), {
     base: cb.base,
     token: cb.token,
+    site,
   })
   const text = titleText || `${title}${epName.value ? ' · ' + epName.value : ''}`
   const { castControl, castProtocols, castSessionPlay } = await import('@/api/library')

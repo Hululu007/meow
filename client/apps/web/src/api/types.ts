@@ -8,6 +8,10 @@ export interface Site {
   api: string
   ext?: string
   type?: number
+  /** 多包：所属追加包 id / 名称 / 追加顺序（基础包没有这些字段） */
+  pack?: string
+  packName?: string
+  packOrder?: number
   /**
    * 源健康（后端 `recordHealth` 累计）。只在"调过至少一次"或"被手动停用"时才有。
    * `degraded` = 连续失败 ≥3 次；任意一次成功会立刻清掉。

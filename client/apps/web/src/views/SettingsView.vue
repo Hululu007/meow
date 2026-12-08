@@ -2968,6 +2968,14 @@ const cfgPreview = ref<{
   importedSpider: string
   localSpider: string
   spiderSame: boolean
+  /** 多包：本包 id/地址/表；追加后只作用于它的站点 */
+  packId?: string
+  packUrl?: string
+  packTables?: string[]
+  packJvmOnly?: boolean
+  packLives?: number
+  stampCount?: number
+  ownJarCount?: number
   skipped: ConfigSkippedSite[]
   /** 读取时的策略那份（老后端可能只有它） */
   diff: ConfigImportDiff
@@ -2989,9 +2997,13 @@ const cfgPreview = ref<{
  * 要导入这份配置只能用「切换」（整份成套换）。
  */
 const mergeBlocked = computed(() => {
-  const p = cfgPreview.value
-  if (!p) return false
-  return !!p.importedSpider && !!p.localSpider && !p.spiderSame
+  /*
+   * 2026-12-08 多包追加：并入不再因顶层 jar 不同而禁用。
+   * 新包的顶层 jar 会下放到它自己的站点（没有自带 jar 的），
+   * 并写入 _packs 快照；它的站点按自己的 jar/表路由，不影响现有站。
+   * 保留这个 computed 只为兼容旧模板/测试的绑定，恒 false。
+   */
+  return false
 })
 /*
  * 并入被 jar 冲突挡住时直接禁用：没有"换一半"的选项了，提示只指向「切换」。
@@ -3682,6 +3694,13 @@ async function doPreviewImport(urlOverride?: string) {
       importedSpider: r.importedSpider || '',
       localSpider: r.localSpider || '',
       spiderSame: !!r.spiderSame,
+      packId: r.packId || '',
+      packUrl: r.packUrl || '',
+      packTables: r.packTables || [],
+      packJvmOnly: !!r.packJvmOnly,
+      packLives: r.packLives || 0,
+      stampCount: r.stampCount || 0,
+      ownJarCount: r.ownJarCount || 0,
       skipped: r.skipped || [],
       diff: r.diff || {
         toAdd: [],
@@ -3768,12 +3787,6 @@ async function doImportConfig() {
   if (cfgPlanStale.value) {
     cfgMsgOk.value = false
     cfgMsg.value = '切换策略后数字没重算，请重新点「读取」'
-    return
-  }
-  // 并入要保留本地 jar，但这份配置的站点依赖它自己的 jar → 导了也播不了
-  if (importMode.value === 'merge' && mergeBlocked.value) {
-    cfgMsgOk.value = false
-    cfgMsg.value = '这个源自带的程序包和当前不同：并入会有站点加载失败，请改选「切换（替换）」'
     return
   }
   cfgBusy.value = true
@@ -8311,7 +8324,7 @@ onBeforeUnmount(() => {
                 class="px-3 py-1 transition disabled:cursor-not-allowed disabled:opacity-40"
                 :class="importMode === 'merge' ? 'bg-accent text-on-accent' : 'bg-field text-ink-2 hover:bg-card-hover'"
                 :disabled="mergeBlocked"
-                :title="mergeBlocked ? '这个源自带的程序包和当前不同：并入会保留现在的程序包，新站里需要它自己程序包的会加载失败。要用它请选「切换」' : '保留现有站点，只把新站点加进来'"
+                :title="mergeBlocked ? '' : '保留现有站点，只把新站点加进来；新站会使用它自己的程序包和表'"
                 @click="importMode = 'merge'"
               >
                 {{ mergeBlocked ? '并入（程序包不同，部分站会失效）' : '并入（追加）' }}
@@ -8325,13 +8338,19 @@ onBeforeUnmount(() => {
               }}
             </span>
           </div>
-          <!-- 并入被 jar 冲突挡住：并入没有"换一半"的选项，只能改选切换 -->
+          <!-- 多包追加：说明新包自己的程序包/表只作用于它的站点 -->
           <p
-            v-if="mergeBlocked"
-            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-warn"
+            v-if="importMode === 'merge' && cfgPreview"
+            class="mt-1 pl-[4.75rem] text-[11px] leading-relaxed text-ink-3"
           >
-            这个源自带的程序包和当前不同：并入会保留现在的程序包，新站里需要它自己程序包的会加载失败。
-            要用它请选「切换（替换）」。
+            新站会使用它自己的程序包和表（{{ cfgPreview.stampCount || 0 }} 站用包内默认 jar，{{
+              cfgPreview.ownJarCount || 0
+            }}
+            站自带 jar）<template v-if="cfgPreview.packJvmOnly"
+              >；该包只有 class 形态，TV 上这些站会未生效</template
+            ><template v-if="cfgPreview.packTables?.length"
+              >；包内表：{{ cfgPreview.packTables.join(' / ') }}（只对其站点生效）</template
+            >
           </p>
           <div
             v-if="importMode === 'merge'"
