@@ -398,6 +398,12 @@ describe('控制层：切集 / 静音 / 弹幕（第三轮）', () => {
     expect(LAYER).toContain("kind: 'volume', pct: p, system: true")
   })
 
+  it('音量推送以发消息的 WebView 为准（SwiftUI 会重建实例）', () => {
+    // 真机定案：makeUIView 存的实例被换掉后，推送全打到旧 WebView，
+    // 网页面板「回推 0 次」、底栏永远不动（2026-12-08）。
+    expect(WEBVIEW).toContain('if let wv = message.webView { observedWebView = wv }')
+  })
+
   it('弹幕：换集要换弹幕源（否则第 2 集还在飞第 1 集的弹幕）', () => {
     expect(BRIDGE).toContain("| 'dmUrl'")
     expect(PLAYER).toContain('case "dmUrl":')

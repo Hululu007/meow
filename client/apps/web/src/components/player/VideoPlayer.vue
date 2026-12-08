@@ -10174,7 +10174,7 @@ defineExpose({
       -->
       <div
         v-if="debugOn && debugSnapshot"
-        class="pointer-events-none fixed inset-0 z-[60] flex justify-center"
+        class="pointer-events-none fixed inset-0 z-[60] flex justify-center pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]"
       >
       <div
         data-tv-scope

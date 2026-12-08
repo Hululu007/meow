@@ -180,6 +180,13 @@ struct WebView: UIViewRepresentable {
             case "meowLog":
                 LaunchLog.write("[web] \(message.body)")
             case "meowIos":
+                /*
+                 * ★ 以发消息的 WebView 为准（2026-12-08 真机定案）：
+                 * `makeUIView` 里存下的实例可能已被 SwiftUI 换掉（回退/重建），
+                 * 音量推送全打到旧实例上 —— 网页那边"回推 0 次"，底栏永远不动。
+                 * 页面每次 postMessage 都刷新一次，保证推的是真正在跑页面的那个。
+                 */
+                if let wv = message.webView { observedWebView = wv }
                 if let dict = message.body as? [String: Any],
                    let op = dict["op"] as? String {
                     switch op {
