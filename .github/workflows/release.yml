@@ -239,8 +239,15 @@ jobs:
           done
 
           # 守卫只看本次真的构建的插件（apiserver 版本跟壳走，守卫内会跳过）
+          # ★ release 全量时 ONLY 被置空（= 全部插件都构建），守卫源必须改用 PCS：
+          #   沿用 $ONLY 会循环 0 次 → drpy/danmu/ffmpeg/pyrt 的「改了源码没升版本」
+          #   全部漏检。1.5.6 实测：drpy 0.1.6 内容已换 Park 引擎、版本没升，CI 全绿
+          #   但客户端按版本号判定「已是最新」不下载。单链（tv-v* 等）仍看 ONLY
+          #   （PCS 里的插件这次不构建，不该拿它的版本号拦发布）。
           GUARD=""
-          for id in $(echo "$ONLY" | tr ',' ' '); do
+          GUARD_SRC="$ONLY"
+          [[ "$GITHUB_REF_NAME" == release-v* ]] && GUARD_SRC="$PCS"
+          for id in $(echo "$GUARD_SRC" | tr ',' ' '); do
             [ "$id" = apiserver ] && continue
             g="$id"; [ "$id" = danmu ] && g="danmu-api"
             GUARD="${GUARD:+$GUARD,}$g"
