@@ -19,6 +19,7 @@ const version = __MEOW_VERSION__
 .mw-nav-version {
   display: inline-flex;
   align-items: center;
+  margin-left: 8px;
   height: 24px;
   padding: 0 9px;
   border: 1px solid var(--mw-line-strong);

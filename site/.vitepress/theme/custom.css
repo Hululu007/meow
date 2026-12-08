@@ -107,8 +107,33 @@ body {
   -webkit-backdrop-filter: blur(14px) saturate(150%);
 }
 
+/*
+ * 文档页（has-sidebar）滚动后的背景默认只画在 content-body 上：VitePress 把
+ * content 从 sidebar 宽度处起算，于是深色底只出现在"中间一段"。这里改成
+ * 整行铺满、content-body 透明，底部分隔线也拉通到左边缘。
+ */
+@media (min-width: 960px) {
+  .VPNavBar.has-sidebar:not(.top) {
+    background-color: var(--vp-nav-bg-color);
+  }
+
+  .VPNavBar.has-sidebar .content-body {
+    background-color: transparent;
+  }
+
+  .VPNavBar.has-sidebar .divider {
+    padding-left: 0;
+  }
+}
+
 .VPNavBar .divider {
   background-color: var(--mw-line);
+}
+
+/* GitHub 入口已合并进 NavGithub 的「星标」胶囊；默认图标让位，
+   移动端菜单里的 GitHub 链接不受影响（走 VPNavBarExtra） */
+.VPNavBar .VPNavBarSocialLinks {
+  display: none;
 }
 
 /* 正文里的表格与代码块圆角化 */
