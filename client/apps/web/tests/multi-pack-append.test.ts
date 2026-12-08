@@ -37,6 +37,8 @@ describe('多包追加：数据层', () => {
     expect(server).toContain('String checkPackId = packIdFor(cfgBase)')
     expect(server).toContain('boolean samePack = checkPack != null ? checkPackId.equals(sp) : sp.isEmpty()')
     expect(server).toContain('.put("tablesChanged", tablesChanged)')
+    // 追加包下放的 jar 不能被当成“每站都有更新”
+    expect(server).toContain('if (newJar.isEmpty()) newJar = fresh.optString("spider", "")')
   })
 
   it('TV 同步合并后的 saved，而不是新包原文', () => {
