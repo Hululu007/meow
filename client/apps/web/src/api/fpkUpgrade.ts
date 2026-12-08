@@ -30,8 +30,32 @@ import {
   type AccelCandidate,
 } from '@/api/gitAccel'
 
-/** 应用中心里的应用名（= fpk manifest 的 appname） */
+/** 主仓镜像索引（`fpk-updates/fpk.json`）里的应用键：旧客户端只认它，保持不动 */
 export const FPK_APP_NAME = 'meow'
+
+/**
+ * 索引里应用条目的键候选（2026-12-08 起 FnDepot 已对齐应用中心名）。
+ *
+ * <p>★ 两把「名字」别再混：
+ *   · **主仓 fpk-updates / 旧客户端协议键** = `meow`（`FPK_APP_NAME`）——
+ *     已安装的旧版本只会读 `apps.meow`，所以主仓镜像不能改名；
+ *   · **FnDepot 索引键** = `meowtv`（= fpk manifest 的 appname = 应用中心 appName）——
+ *     商店按「索引键 == 应用中心名」判断已安装/可更新；写成 meow 会显示「安装」
+ *     并走 install 接口，被应用中心以「10236 应用已安装」拒绝（OECT 实测）。
+ *
+ * <p>读取顺序 meowtv 优先：新 FnDepot 索引直接命中；旧索引 / 主仓镜像回落 meow。
+ */
+export const FPK_INDEX_KEYS = ['meowtv', 'meow'] as const
+
+/** 取索引里本应用的条目（兼容 meowtv / meow 两种键） */
+export function fpkAppEntry(idx: FpkIndex | null | undefined): FpkIndex['apps'][string] | undefined {
+  if (!idx?.apps) return undefined
+  for (const k of FPK_INDEX_KEYS) {
+    const e = idx.apps[k]
+    if (e) return e
+  }
+  return undefined
+}
 
 /**
  * 应用中心里**已安装应用**的名字候选（2026-12-05，OECT 在线更新失败的真因）。
@@ -41,11 +65,8 @@ export const FPK_APP_NAME = 'meow'
  * 永远匹配不到 → installed=null → 卷号守卫在 1% 处中止，文案是
  * 「读不到应用所在的存储卷」。
  *
- * <p>★ 注意区分两把「名字」：
- *   · **索引键 / 资产前缀** = `meow`（`fnpack.json` 的 apps.meow、
- *     `meow_x.y.z_arch.fpk` 文件名）——客户端协议键，**不能跟着改**；
- *   · **应用中心 appName** = 实际安装名：新版 `meowtv`、旧版 `meow`，
- *     必须按已安装列表的**命中值**取，用于 `app/detail` 与 `update/task`。
+ * <p>**应用中心 appName** = 实际安装名：新版 `meowtv`、旧版 `meow`，
+ * 必须按已安装列表的**命中值**取，用于 `app/detail` 与 `update/task`。
  */
 export const FPK_APP_CANDIDATES = ['meowtv', 'meow'] as const
 
@@ -401,8 +422,8 @@ export async function fetchIndexes(inputs?: string[], current = ''): Promise<Fpk
   for (const src of list) {
     try {
       const idx = await fetchIndex(src)
-      if (!idx.apps || !idx.apps[FPK_APP_NAME]) {
-        lastErr = new Error(`索引 ${src} 里没有 ${FPK_APP_NAME}`)
+      if (!fpkAppEntry(idx)) {
+        lastErr = new Error(`索引 ${src} 里没有 ${FPK_INDEX_KEYS.join(' / ')}`)
         continue
       }
       out.push(idx)
@@ -420,7 +441,7 @@ export async function fetchIndexes(inputs?: string[], current = ''): Promise<Fpk
 
 /** 索引里是否存在比 current 更高的版本（用于决定还要不要查镜像） */
 function hasNewerVersion(idx: FpkIndex, current: string): boolean {
-  const releases = idx.apps[FPK_APP_NAME]?.releases || {}
+  const releases = fpkAppEntry(idx)?.releases || {}
   return Object.keys(releases).some((v) => isNewer(v, current))
 }
 
@@ -441,7 +462,7 @@ export function pickLatest(
   info: FpkShellInfo | null,
   current: string,
 ): { latest: FpkLatest } | { noPackage: true; version: string } | null {
-  const releases = index.apps[FPK_APP_NAME]?.releases || {}
+  const releases = fpkAppEntry(index)?.releases || {}
   const versions = Object.keys(releases).filter(
     (v) => isNewer(v, current) && !!releases[v],
   )

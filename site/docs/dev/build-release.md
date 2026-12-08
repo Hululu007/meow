@@ -102,8 +102,12 @@ CI 建 draft Release → 人工 Publish → release:published
   Secrets，只显式传 `FNDEPOT_TOKEN` 会让 fpk 双腿在「注入 fnOS 开发者证书」
   缺 Secret 检查处全灭（1.4.0 首发实测踩坑）。
 - **fpk 包名 = `meowtv`（1.4.0 起）**：飞牛网关强制 `/app/{appname}`、socket 跟随
-  `{appname}.sock`，FnDepot 索引 key 同步为 `apps.meowtv`；老用户升级由包内
+  `{appname}.sock`，FnDepot 索引 key 同步为 `apps.meowtv`（商店按「索引键 ==
+  应用中心 appName」判断已安装/可更新，写成旧的 `meow` 会显示「安装」并走
+  install 接口，被应用中心以 `10236 应用已安装` 拒绝）；老用户升级由包内
   `install_callback` 自动全量迁移旧 `@appdata/meow/data`（详见 [飞牛指南](/guide/fnos)）。
+  **主仓 `fpk-updates` 的 `fpk.json` 仍用 `apps.meow`**——那是旧客户端的协议键
+  （`FPK_APP_NAME`），与 FnDepot 索引键是两回事；壳内读取已兼容 `meowtv` / `meow` 双键。
 - **清单：PC / TV 用 `packages.json`，macOS 按架构用 `packages-macos-arm64.json` / `packages-macos-x64.json`**：`SHA256SUMS.txt` 由 `publish` 给 Release
   资产算，`index.json` 只是本地产物的别名，不在 Release 流程里。
 - **资产名不能改**：客户端按常量 `packages.json` 找清单，改名等于让所有客户端看不到更新。

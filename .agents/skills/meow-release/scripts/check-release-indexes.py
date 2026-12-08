@@ -7,8 +7,8 @@
 
 检查：
   1. updates 分支 packages.json：meow-pc / meow-tv / apiserver 均为目标版本
-  2. FnDepot fnpack.json：apps.meow.releases 含目标版本
-  3. 主仓 fpk-updates 分支 fpk.json：apps.meow.releases 含目标版本
+  2. FnDepot fnpack.json：apps.meowtv.releases 含目标版本（键 = 应用中心 appName）
+  3. 主仓 fpk-updates 分支 fpk.json：apps.meow.releases 含目标版本（旧客户端协议键）
 """
 import argparse
 import json
@@ -64,7 +64,9 @@ def main():
             raw = run(["gh", "api", "repos/upchr/FnDepot/contents/fnpack.json",
                        "-H", "Accept: application/vnd.github.raw"])
             fn = json.loads(raw)
-            rel = (fn.get("apps") or {}).get("meow", {}).get("releases") or {}
+            apps = fn.get("apps") or {}
+            # 迁移期兼容旧键 meow；新索引应始终是 meowtv（= 应用中心 appName）
+            rel = (apps.get("meowtv") or apps.get("meow") or {}).get("releases") or {}
             rows.append(("FnDepot fnpack.json", ver in rel,
                          f"latest={latest(rel)} count={len(rel)}"))
         except Exception as e:  # noqa: BLE001

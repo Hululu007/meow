@@ -86,8 +86,8 @@ python .agents/skills/meow-release/scripts/check-release-indexes.py <version>
 
 它检查：
 1. `updates` 分支 `packages.json`：meow-pc / meow-tv / apiserver = 目标版本
-2. FnDepot `fnpack.json`：`apps.meow.releases` 含目标版本
-3. 主仓 `fpk-updates` 分支 `fpk.json`：`apps.meow.releases` 含目标版本
+2. FnDepot `fnpack.json`：`apps.meowtv.releases` 含目标版本（键 = 应用中心 appName，1.4.0 起）
+3. 主仓 `fpk-updates` 分支 `fpk.json`：`apps.meow.releases` 含目标版本（旧客户端协议键，不要改）
 
 任一项 FAIL 就不要宣布发版完成。手工排查时用：
 

@@ -48,7 +48,7 @@
 # ═══════════════════════════════════════════════════════════════════════
 #
 # `release: published` 触发 index-after-publish：它从**已发布的 Release** 里下载
-# meow_*.fpk（两个架构都必须在），校验 sha256 后把 **fnpack.json** 提交到
+# fpk（两个架构都必须在），校验 sha256 后把 **fnpack.json** 提交到
 # upchr/FnDepot（V2 索引，download_url 写该 Release 的绝对直链），同时合并写
 # `fpk-updates` 分支的镜像索引。★ 2026-11-27 起 FnDepot 不再接收包体。
 #
@@ -56,7 +56,9 @@
 #   推 FnDepot，用户能装到一个官方还没 Publish 的版本；点 Publish 之前没法撤回。
 #   现在 publish-draft 只建草稿，索引一律等 Publish（与 sync-packages 同语义）。
 # ★ 跨仓推送用 secrets.FNDEPOT_TOKEN：GITHUB_TOKEN 只能写本仓库。
-# ★ 只改 apps.meow.releases[<version>] 这一棵子树，其余节点原样保留。
+# ★ FnDepot 只改 apps.meowtv.releases[<version>]（键 = 应用中心 appName，
+#   商店靠它判断已安装/可更新）；主仓 fpk-updates 仍写 apps.meow（旧客户端
+#   协议键）。两份索引其余节点原样保留。
 # ★ 双架构是硬条件：只有 x86 的索引比不出索引更糟（arm 用户会以为源坏了）。
 
 name: fpk
@@ -945,7 +947,7 @@ jobs:
           git -C "$D" init -q
           git -C "$D" remote add origin "https://github.com/upchr/FnDepot.git"
           git -C "$D" config core.sparseCheckout true
-          printf '%s\n' '/*' '!meow/*.fpk' > "$D/.git/info/sparse-checkout"
+          printf '%s\n' '/*' '!meowtv/*.fpk' > "$D/.git/info/sparse-checkout"
           git -C "$D" fetch --depth=1 --filter=blob:none "$AUTH" main \
             || fail "拉取 FnDepot 索引失败（检查 PAT 是否过期/无权限）"
           git -C "$D" checkout -q FETCH_HEAD || fail "检出 FnDepot 索引失败"
@@ -967,7 +969,7 @@ jobs:
           [ -f "$IDX" ] || fail "FnDepot 仓库根目录没有 fnpack.json"
           # 同版本不可重打包（与主仓那条守卫同源，见「同版本不可重打包」步骤）
           if [ "${{ inputs.replace }}" != "true" ]; then
-            OLD="$(jq -r --arg v "$VER" '.apps.meow.releases[$v].packages.x86.sha256 // ""' "$IDX")"
+            OLD="$(jq -r --arg v "$VER" '((.apps.meowtv // .apps.meow // {}).releases[$v].packages.x86.sha256) // ""' "$IDX")"
             if [ -n "$OLD" ] && [ "$OLD" != "${{ steps.pkg.outputs.x86_sha }}" ]; then
               fail "FnDepot 已有 $VER 且 sha 不同（旧 ${OLD:0:12}…）；升版本号，或 dispatch 传 replace=true"
             fi
@@ -976,24 +978,27 @@ jobs:
             || fail "fnpack.json 顶层不再是 schema_version / source_info / apps 三键"
           jq -e '.schema_version == "2"' "$IDX" >/dev/null \
             || fail "schema_version 不是 \"2\""
-          # ★ 允许**首次写入新 key**（2026-12-03 补）：索引 key 固定 meow（客户端协议键，
-          #   与包名 meowtv 解耦——客户端 FPK_APP_NAME 读的就是它）；这里放宽成
-          #   「key 不存在也放行」，将来真要换 key 时不会再次被这条校验挡住。
-          #   已存在时才校验 releases 结构。
+          # ★ FnDepot 的索引键 = 应用中心 appName = **meowtv**（1.4.0 起 fpk manifest
+          #   的 appname 已改名）。商店按「索引键 == 应用中心 appName」判断已安装/可更新：
+          #   键写成旧的 meow 会把已安装的 meowtv 当成未安装 → 显示「安装」并走
+          #   install 接口，被应用中心以「10236 应用已安装」拒绝（2026-12-08 OECT 实测）。
+          #   主仓 fpk-updates 的 fpk.json 仍用 apps.meow（旧客户端协议键），不要一起改。
+          #   首次写入新 key 时也放行（允许从旧索引键迁移）。
           jq -e '(.apps | type) == "object"' "$IDX" >/dev/null \
             || fail "apps 不是对象"
-          if jq -e '(.apps | has("meow"))' "$IDX" >/dev/null; then
-            jq -e '(.apps.meow.releases | type) == "object"' "$IDX" >/dev/null \
-              || fail "apps.meow.releases 不是对象"
+          if jq -e '(.apps | has("meowtv"))' "$IDX" >/dev/null; then
+            jq -e '(.apps.meowtv.releases | type) == "object"' "$IDX" >/dev/null \
+              || fail "apps.meowtv.releases 不是对象"
           fi
 
           # 其余节点先拍快照：写完再比对，证明 toolsplus / source_info /
-          # 旧 meow 版本一个字节都没动。
+          # 旧版本一个字节都没动。迁移期 .apps.meow 可能还在，快照按「会被写成
+          # meowtv 的那份」取，保证迁移前后都能比。
           jq -S --arg ver "$VER" '{
             schema_version,
             source_info,
             toolsplus: (.apps.toolsplus // null),
-            meow_others: ((.apps.meow // {}) | del(.releases[$ver]))
+            meowtv_others: (((.apps.meowtv // .apps.meow) // {}) | del(.releases[$ver]))
           }' "$IDX" > "$RUNNER_TEMP/before.json"
 
       - name: 写入 releases[版本] 并校验结果
@@ -1028,14 +1033,17 @@ jobs:
           AURL="${BASE}/${{ steps.names.outputs.arm_name }}"
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-          # 只赋值 apps.meow.releases[$ver]；同版本重跑会覆盖自己那条，
+          # 只赋值 apps.meowtv.releases[$ver]；同版本重跑会覆盖自己那条，
           # 不重复追加。changelog 每版都从 CHANGELOG.md 重写（不留旧值），
           # os_min_version 由主仓那步统一给出（单一真源，避免两份索引漂移）。
+          # 迁移期把旧的 apps.meow 整棵搬过来再删除，避免商店里出现两个「猫窝 Meow」。
           jq --arg ver "$VER" --arg now "$NOW" --arg notes "$NOTES" \
              --arg osmin "$OSMIN" \
              --arg xsha "$X_SHA" --argjson xsize "$X_SIZE" --arg xurl "$XURL" \
              --arg asha "$A_SHA" --argjson asize "$A_SIZE" --arg aurl "$AURL" '
-            .apps.meow.releases[$ver] = {
+            .apps.meowtv = ((.apps.meowtv // .apps.meow) // {})
+            | .apps.meowtv.releases = (.apps.meowtv.releases // {})
+            | .apps.meowtv.releases[$ver] = {
                 changelog: $notes,
                 updated_at: $now,
                 os_min_version: $osmin,
@@ -1043,29 +1051,32 @@ jobs:
                   x86: {download_url: $xurl, sha256: $xsha, size: $xsize},
                   arm: {download_url: $aurl, sha256: $asha, size: $asize}
                 }
-              }' "$IDX" > "$NEW" || fail "jq 写入失败"
+              }
+            | del(.apps.meow)
+          ' "$IDX" > "$NEW" || fail "jq 写入失败"
 
           jq -e --arg ver "$VER" --arg notes "$NOTES" \
                 --arg xsha "$X_SHA" --arg asha "$A_SHA" \
                 --arg xurl "$XURL" --arg aurl "$AURL" '
             .schema_version == "2"
-            and (.apps.meow.releases[$ver].changelog == $notes)
-            and (.apps.meow.releases[$ver].packages.x86.sha256 == $xsha)
-            and (.apps.meow.releases[$ver].packages.arm.sha256 == $asha)
-            and (.apps.meow.releases[$ver].packages.x86.download_url == $xurl)
-            and (.apps.meow.releases[$ver].packages.arm.download_url == $aurl)
-            and ([.apps.meow.releases[$ver].packages[].sha256] | all(test("^[0-9a-f]{64}$")))
-            and ([.apps.meow.releases[$ver].packages[].size] | all(type == "number"))
+            and (.apps.meow == null)
+            and (.apps.meowtv.releases[$ver].changelog == $notes)
+            and (.apps.meowtv.releases[$ver].packages.x86.sha256 == $xsha)
+            and (.apps.meowtv.releases[$ver].packages.arm.sha256 == $asha)
+            and (.apps.meowtv.releases[$ver].packages.x86.download_url == $xurl)
+            and (.apps.meowtv.releases[$ver].packages.arm.download_url == $aurl)
+            and ([.apps.meowtv.releases[$ver].packages[].sha256] | all(test("^[0-9a-f]{64}$")))
+            and ([.apps.meowtv.releases[$ver].packages[].size] | all(type == "number"))
           ' "$NEW" >/dev/null || fail "写出的索引结构不合法（架构/校验值/下载地址）"
 
           jq -S --arg ver "$VER" '{
             schema_version,
             source_info,
             toolsplus: (.apps.toolsplus // null),
-            meow_others: (.apps.meow | del(.releases[$ver]))
+            meowtv_others: (.apps.meowtv | del(.releases[$ver]))
           }' "$NEW" > "$RUNNER_TEMP/after.json"
           diff -u "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json" \
-            || fail "除 apps.meow.releases[$VER] 外的节点被改动"
+            || fail "除 apps.meowtv.releases[$VER] 外的节点被改动"
 
           mv "$NEW" "$IDX"
 
@@ -1104,7 +1115,7 @@ jobs:
 
           # tr -d '\r'：Windows 上的 jq 会输出 CRLF，带着 \r 的版本号查 releases 永远查不到
           # （本地演练实测过）。CI 是 Linux 无所谓，顺手抹掉让本地也能复现。
-          mapfile -t ALL < <(jq -r '.apps.meow.releases | keys[]' "$IDX" | tr -d '\r' | sort -V)
+          mapfile -t ALL < <(jq -r '.apps.meowtv.releases | keys[]' "$IDX" | tr -d '\r' | sort -V)
           total=${#ALL[@]}
           if [ "$total" -le "$KEEP" ]; then
             echo "版本数 $total ≤ keep=$KEEP，无需精简"
@@ -1117,12 +1128,12 @@ jobs:
           printf '%s\n' "${DROP[@]}" \
             | jq -R -s 'split("\n") | map(select(length > 0))' > "$RUNNER_TEMP/drop.json"
           jq --slurpfile drop "$RUNNER_TEMP/drop.json" \
-            '.apps.meow.releases |= with_entries(select(.key as $k | ($drop[0] | index($k)) == null))' \
+            '.apps.meowtv.releases |= with_entries(select(.key as $k | ($drop[0] | index($k)) == null))' \
             "$IDX" > "$RUNNER_TEMP/fnpack.pruned.json"
           mv "$RUNNER_TEMP/fnpack.pruned.json" "$IDX"
 
           # 断言：保留的版本一个不少、删掉的确实不在了
-          jq -e --argjson keep "$KEEP" '.apps.meow.releases | length == $keep' "$IDX" >/dev/null \
+          jq -e --argjson keep "$KEEP" '.apps.meowtv.releases | length == $keep' "$IDX" >/dev/null \
             || fail "精简后版本数与 keep=$KEEP 不一致"
           echo "已精简：删除 ${DROP[*]}；保留 ${KEPT[*]}（只删索引条目，包体在主仓 Release）"
 
@@ -1199,27 +1210,33 @@ jobs:
           [ -s "$MAIN" ] || { warn "读不到主仓索引，跳过一致性比对（上面应已报错）"; exit 0; }
           [ -s "$DEP" ]  || { warn "读不到 FnDepot 索引，跳过一致性比对（上面应已报错）"; exit 0; }
 
-          for f in "$MAIN" "$DEP"; do
-            jq -e --arg v "$VER" '.apps.meow.releases[$v]' "$f" >/dev/null || fail "$VER 没有写进 $(basename "$f")"
-          done
+          # 两份索引的应用键不同（协议键 vs 应用中心名），断言时各查各的：
+          #   主仓 fpk-updates → apps.meow    （旧客户端 FPK_APP_NAME 读它）
+          #   FnDepot fnpack   → apps.meowtv  （= 应用中心 appName，商店按它判更新）
+          MAIN_KEY=meow
+          DEPOT_KEY=meowtv
+          jq -e --arg v "$VER" --arg k "$MAIN_KEY" '.apps[$k].releases[$v]' "$MAIN" >/dev/null \
+            || fail "$VER 没有写进 $(basename "$MAIN")"
+          jq -e --arg v "$VER" --arg k "$DEPOT_KEY" '.apps[$k].releases[$v]' "$DEP" >/dev/null \
+            || fail "$VER 没有写进 $(basename "$DEP")"
 
           for arch in x86 arm; do
-            MS="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meow.releases[$v].packages[$a].sha256' "$MAIN")"
-            DS="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meow.releases[$v].packages[$a].sha256' "$DEP")"
+            MS="$(jq -r --arg v "$VER" --arg a "$arch" --arg k "$MAIN_KEY" '.apps[$k].releases[$v].packages[$a].sha256' "$MAIN")"
+            DS="$(jq -r --arg v "$VER" --arg a "$arch" --arg k "$DEPOT_KEY" '.apps[$k].releases[$v].packages[$a].sha256' "$DEP")"
             [ "$MS" = "$DS" ] || fail "$VER $arch 的 sha256 不一致：主仓 $MS / FnDepot $DS"
-            MZ="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meow.releases[$v].packages[$a].size' "$MAIN")"
-            DZ="$(jq -r --arg v "$VER" --arg a "$arch" '.apps.meow.releases[$v].packages[$a].size' "$DEP")"
+            MZ="$(jq -r --arg v "$VER" --arg a "$arch" --arg k "$MAIN_KEY" '.apps[$k].releases[$v].packages[$a].size' "$MAIN")"
+            DZ="$(jq -r --arg v "$VER" --arg a "$arch" --arg k "$DEPOT_KEY" '.apps[$k].releases[$v].packages[$a].size' "$DEP")"
             [ "$MZ" = "$DZ" ] || fail "$VER $arch 的 size 不一致：主仓 $MZ / FnDepot $DZ"
           done
 
-          MO="$(jq -r --arg v "$VER" '.apps.meow.releases[$v].os_min_version' "$MAIN")"
-          DO="$(jq -r --arg v "$VER" '.apps.meow.releases[$v].os_min_version' "$DEP")"
+          MO="$(jq -r --arg v "$VER" --arg k "$MAIN_KEY" '.apps[$k].releases[$v].os_min_version' "$MAIN")"
+          DO="$(jq -r --arg v "$VER" --arg k "$DEPOT_KEY" '.apps[$k].releases[$v].os_min_version' "$DEP")"
           [ "$MO" = "$DO" ] || fail "$VER 的 os_min_version 不一致：主仓 $MO / FnDepot $DO"
 
           # 版本集合只告警不判红：1.2.1/1.2.2/1.2.5 只进过 FnDepot（当时还没有
           # 主仓镜像那一步），回填是单独的事，不能让每次发版都红。
-          jq -r '.apps.meow.releases | keys[]' "$MAIN" | sort > "$RUNNER_TEMP/v-main.txt"
-          jq -r '.apps.meow.releases | keys[]' "$DEP"  | sort > "$RUNNER_TEMP/v-depot.txt"
+          jq -r --arg k "$MAIN_KEY" '.apps[$k].releases | keys[]' "$MAIN" | sort > "$RUNNER_TEMP/v-main.txt"
+          jq -r --arg k "$DEPOT_KEY" '.apps[$k].releases | keys[]' "$DEP"  | sort > "$RUNNER_TEMP/v-depot.txt"
           ONLY_DEP="$(comm -13 "$RUNNER_TEMP/v-main.txt" "$RUNNER_TEMP/v-depot.txt" | paste -sd' ' -)"
           ONLY_MAIN="$(comm -23 "$RUNNER_TEMP/v-main.txt" "$RUNNER_TEMP/v-depot.txt" | paste -sd' ' -)"
           [ -z "$ONLY_DEP" ]  || warn "只在 FnDepot 里有的版本：$ONLY_DEP"
