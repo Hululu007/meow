@@ -96,7 +96,10 @@ struct WebView: UIViewRepresentable {
                 \.outputVolume, options: [.new]
             ) { [weak self] _, change in
                 guard let self, let v = change.newValue else { return }
-                self.pushVolume(Int((v * 100).rounded()))
+                // KVO 回调线程不保证是主线程：去重/计时都放主线程，避免和轮询打架
+                DispatchQueue.main.async {
+                    self.pushVolume(Int((v * 100).rounded()))
+                }
             }
             volumePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
                 [weak self] _ in
