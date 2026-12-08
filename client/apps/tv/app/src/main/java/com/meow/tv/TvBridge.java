@@ -2069,11 +2069,13 @@ public class TvBridge {
             LocalSites.load(activity);
             /*
              * 公开壳不带内置源包：只要用户导入过站点，没有内置 jar 也能起网关。
-             * 只有「内置 jar 没有 + 站点表也空」才是真的没内容可跑，那时才提示导入。
+             * ★ 2026-12-08 拆掉「无源包直接拒绝」：首页「启动本机执行」在全新安装上
+             *   点不出任何效果（只回一句「请先导入源包」，按钮文案不变），而设置页
+             *   「启动本地网关」(ensureLocalBackendFast) 不查源包、能起 —— 两处行为
+             *   不一致，用户报「首页启动无效」。现在无源包也起网关（health ok、
+             *   sites=0），导入源包后即时可用；32 位闸门在下面单独起作用。
              */
-            if (jar.isEmpty() && LocalSites.size() == 0) {
-                return "{\"ok\":false,\"gateway\":\"\",\"sites\":0,\"message\":\"未导入源包，本机执行不可用；请先导入源包\"}";
-            }
+            final boolean noSource = jar.isEmpty() && LocalSites.size() == 0;
             int added = LocalSites.size() == 0 && !jar.isEmpty()
                     ? LocalSites.addBundled(activity, jar)
                     : 0;
@@ -2138,7 +2140,8 @@ public class TvBridge {
                 }
             }
             String msg = up
-                    ? (added > 0 ? "已就绪（内置源包 + " + added + " 个内置站）" : "已就绪")
+                    ? (added > 0 ? "已就绪（内置源包 + " + added + " 个内置站）"
+                    : noSource ? "网关已启动（未导入源包，导入后即可搜索）" : "已就绪")
                     : (allowed ? "本机网关启动失败（端口 9978 被占用）" : "本机执行在当前设备不可用");
             return "{\"ok\":" + up + ",\"gateway\":\"" + gw + "\",\"sites\":"
                     + LocalSites.size() + ",\"message\":\"" + msg + "\"}";
@@ -2190,11 +2193,8 @@ public class TvBridge {
                 try {
                     String jar = installBundledJar();
                     LocalSites.load(activity);
-                    // 与 bootstrapLocal 同一判据：导过源包就算能跑（公开壳没内置 jar）
-                    if (jar.isEmpty() && LocalSites.size() == 0) {
-                        msg = "未导入源包，本机执行不可用；请先导入源包";
-                        return;
-                    }
+                    // 与 bootstrapLocal 同一判据（2026-12-08 起不再拒绝无源包，见该处注释）
+                    final boolean noSource = jar.isEmpty() && LocalSites.size() == 0;
                     if (LocalSites.size() == 0 && !jar.isEmpty()) LocalSites.addBundled(activity, jar);
                     boolean up = MainActivity.startGatewayWatched(appCtx);
                     if (up) {
@@ -2204,7 +2204,7 @@ public class TvBridge {
                         if (activity instanceof MainActivity) {
                             ((MainActivity) activity).markInjectedApi(GatewayServer.baseUrl());
                         }
-                        msg = "已就绪";
+                        msg = noSource ? "网关已启动（未导入源包，导入后即可搜索）" : "已就绪";
                     } else {
                         msg = "网关启动失败（端口 9978 被占）";
                     }

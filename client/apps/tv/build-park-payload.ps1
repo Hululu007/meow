@@ -45,7 +45,29 @@ try {
 }
 
 if (Test-Path $out) { Remove-Item $out -Force }
-Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $out -CompressionLevel Optimal
+# ★ 不能用 Compress-Archive：它把顶层文件排在 node_modules 之后，Android 的
+#   ZipInputStream 解到尾部会丢 entry —— 实测设备上 node-park/ 只有
+#   node_modules，park-server.js / park-engine.js / park-host.js 全丢，
+#   park-server 起不来（1.5.6 真机复现，19332 无监听）。
+#   用 .NET ZipArchive 显式控制顺序：顶层文件先写，再 node_modules。
+#   entry 名统一 '/'（Windows 上 \\ 会让 Android 解出带反斜杠的怪文件名）。
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::Open($out, 'Create')
+try {
+    foreach ($f in @('park-server.js', 'park-engine.js', 'park-host.js', 'package.json', 'package-lock.json')) {
+        $p = Join-Path $tmp $f
+        if (Test-Path $p) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $p, $f, 'Optimal')
+        }
+    }
+    $nm = Join-Path $tmp 'node_modules'
+    if (Test-Path $nm) {
+        foreach ($file in Get-ChildItem $nm -Recurse -File) {
+            $rel = $file.FullName.Substring($tmp.Length + 1).Replace('\', '/')
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $rel, 'Optimal')
+        }
+    }
+} finally { $zip.Dispose() }
 
 $mb = [math]::Round((Get-Item $out).Length / 1MB, 2)
 Write-Host "  park 载荷: ${mb}MB → $out" -ForegroundColor Green
