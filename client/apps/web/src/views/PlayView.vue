@@ -13,6 +13,7 @@ import {
   fetchStateProgress,
   parsePlayLines,
   prefetchDanmaku,
+  probeBackend,
   probeLine,
   proxyDanmaku,
   proxyStream,
@@ -264,6 +265,62 @@ function parsePlaylist(raw?: string): Array<{ name: string; url: string }> {
 const play = ref<PlayResult | null>(null)
 const loading = ref(true)
 const error = ref('')
+/**
+ * iOS 回前台：端内 JVM 被系统挂起/回收，本机后端要几秒才重新监听。
+ * 这期间取播放地址必然 `Load failed`。不要甩错误页 + 诊断卡（用户会以为源坏了），
+ * 进「后端重启中」状态，1s 探活，恢复后自动重跑 load()。
+ */
+const backendRestarting = ref(false)
+let backendRestartTimer: number | undefined
+let backendRestartSince = 0
+
+function stopBackendRestartWatch() {
+  if (backendRestartTimer !== undefined) {
+    window.clearInterval(backendRestartTimer)
+    backendRestartTimer = undefined
+  }
+}
+
+/** 后端探活恢复后自动重试；最多等 60 秒，超时退回普通错误页 */
+function startBackendRestartWatch() {
+  stopBackendRestartWatch()
+  backendRestartSince = Date.now()
+  backendRestartTimer = window.setInterval(async () => {
+    if (Date.now() - backendRestartSince > 60_000) {
+      stopBackendRestartWatch()
+      backendRestarting.value = false
+      error.value = '后端长时间未恢复，请返回后重试'
+      return
+    }
+    const probe = await probeBackend(1500)
+    if (!probe.ok) return
+    stopBackendRestartWatch()
+    backendRestarting.value = false
+    void load()
+  }, 1000)
+}
+
+/**
+ * 网络级失败且后端确实不可达 → 进「后端重启中」。
+ * 返回 true 表示已接管，调用方不要再走线路切换/错误页。
+ */
+async function enterBackendRestartIfNeeded(msg: string): Promise<boolean> {
+  if (!isIosShell()) return false
+  if (!/load failed|failed to fetch|networkerror|fetch failed/i.test(msg)) return false
+  const probe = await probeBackend(1500)
+  if (probe.ok) return false
+  backendRestarting.value = true
+  error.value = ''
+  loading.value = false
+  startBackendRestartWatch()
+  return true
+}
+
+function retryBackendNow() {
+  stopBackendRestartWatch()
+  backendRestarting.value = false
+  void load()
+}
 /**
  * 错误来源。
  *  - fetch：根本没拿到播放地址（可能是 parse=1 / 线路挂了）
@@ -1149,6 +1206,12 @@ async function load() {
     // 会抛（实测 AppGet 的 parse_api= 型 id 会触发 ArrayIndexOutOfBoundsException），
     // 只显示错误不换线的话，后面能播的线路就白白浪费了。
     const msg = e?.message || String(e)
+    /*
+     * iOS 回前台：端内 JVM 重启窗口内 fetch 必然 Load failed。
+     * 先判"后端不可达"再换线——否则会把整部片的线路全部标失败，
+     * 等后端起来后用户还得重进页面。恢复后自动重跑取址。
+     */
+    if (await enterBackendRestartIfNeeded(msg)) return
     addFailedLine(flag.value, 1, `取址失败：${msg}`.slice(0, 60))
     const cand = nextLineCandidate.value
     if (cand) {
@@ -3198,6 +3261,7 @@ onMounted(() => {
   })
 })
 onBeforeUnmount(() => {
+  stopBackendRestartWatch()
   offIosNativeClosed?.()
   offIosNativeClosed = null
 })
@@ -4984,6 +5048,32 @@ onBeforeUnmount(() => {
         从头开始
       </button>
       <button class="text-ink-3 hover:text-ink" @click="resumeTip = null">✕</button>
+    </div>
+
+    <!--
+      iOS 回前台：端内 JVM 重启窗口（2026-12-08）。
+      不要甩「Load failed」错误页 + 诊断卡——用户会以为源坏了。
+      这里明确告知后端在恢复，探活成功自动重跑取址。
+    -->
+    <div
+      v-if="backendRestarting"
+      class="fixed inset-0 z-[70] grid place-items-center bg-black/75 px-6 backdrop-blur-sm"
+    >
+      <div class="max-w-sm text-center">
+        <div
+          class="mx-auto h-10 w-10 animate-spin rounded-full border-2 border-white/15 border-t-accent"
+        ></div>
+        <p class="mt-4 text-sm font-medium text-ink">后端正在重启</p>
+        <p class="mt-1.5 text-xs leading-relaxed text-ink-3">
+          应用切到后台后，本机服务需要几秒恢复。恢复后会自动继续播放，不用退出重进。
+        </p>
+        <button
+          class="mt-4 rounded-md bg-white/10 px-4 py-2 text-sm text-ink transition hover:bg-white/16"
+          @click="retryBackendNow"
+        >
+          立即重试
+        </button>
+      </div>
     </div>
   </div>
 </template>

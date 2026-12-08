@@ -2128,21 +2128,6 @@ function collectDebug() {
       error: errorMsg.value || null,
       fullscreen: fullscreen.value,
     },
-    /*
-     * 系统音量链路诊断：桥在不在、快照多少、壳推了几次、落地几次。
-     * 侧键改音量而底栏不动时，先看这四项定位是壳没推还是网页没落地。
-     */
-    sysVol: {
-      bridge: hasSystemVolume(),
-      snapshot: systemVolume(),
-      native: !!iosNative,
-      calls: sysVolStat.calls,
-      applied: sysVolStat.applied,
-      lastPct: sysVolStat.lastPct,
-      lastAgo: sysVolStat.lastAt
-        ? Math.round((Date.now() - sysVolStat.lastAt) / 1000)
-        : -1,
-    },
     // 采集时刻，便于判断是否是陈数据
     at: Date.now(),
   }
@@ -10180,7 +10165,7 @@ defineExpose({
       >
       <div
         data-tv-scope
-        class="pointer-events-auto mt-14 mb-2 w-full max-w-4xl max-h-[calc(100%_-_4rem)] select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:mt-16 sm:mb-0 sm:max-h-[calc(100%_-_4.5rem)] sm:max-w-5xl sm:p-3"
+        class="pointer-events-auto mt-14 mb-2 w-full max-w-4xl max-h-[calc(100%_-_4rem)] select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:mt-16 sm:mb-0 sm:max-h-[60vh] sm:max-w-5xl sm:p-3"
       >
         <div class="mb-1.5 flex items-center justify-between">
           <span class="font-sans text-[length:var(--fs-mini)] font-medium text-player">播放信息</span>
@@ -10237,24 +10222,6 @@ defineExpose({
             </span>
             <span v-if="debugSnapshot.video.mediaError" class="text-hot">{{ debugSnapshot.video.mediaError }}</span>
             <span>{{ debugSnapshot.video.playbackRate }}x</span>
-          </div>
-        </div>
-
-        <!-- 系统音量链路：侧键不动底栏时先看这里 -->
-        <div>
-          <div class="text-ink-3">系统音量</div>
-          <div class="flex flex-wrap gap-x-3">
-            <span :class="debugSnapshot.sysVol.bridge ? '' : 'text-warn'">
-              桥 {{ debugSnapshot.sysVol.bridge ? '有' : '无' }}
-            </span>
-            <span>快照 {{ debugSnapshot.sysVol.snapshot ?? '—' }}</span>
-            <span :class="debugSnapshot.sysVol.calls ? '' : 'text-warn'">
-              回推 {{ debugSnapshot.sysVol.calls }} 次 / 落地 {{ debugSnapshot.sysVol.applied }}
-            </span>
-            <span v-if="debugSnapshot.sysVol.calls">
-              最后 {{ debugSnapshot.sysVol.lastPct }}（{{ debugSnapshot.sysVol.lastAgo }}s 前）
-            </span>
-            <span v-if="debugSnapshot.sysVol.native">原生层</span>
           </div>
         </div>
 
