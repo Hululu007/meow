@@ -5149,8 +5149,17 @@ public class ApiServer {
                 if (!oldApi.equals(newApi)) {
                     putChange(apiChanges, e.getKey(), oldApi, newApi);
                 }
-                if (!o.optString("jar", "").equals(n.optString("jar", ""))) {
-                    putChange(jarChanges, e.getKey(), o.optString("jar", ""), n.optString("jar", ""));
+                /*
+                 * 追加包的普通站会被写入“下放的顶层 jar”；上游原文里这些站
+                 * 没有 jar 字段。直接比会把每一站都报成 jar 变更（假阳性）。
+                 * 两边都归一成“有效 jar”：站点 jar → 包顶层 spider。
+                 */
+                String oldJar = o.optString("jar", "");
+                String newJar = n.optString("jar", "");
+                if (newJar.isEmpty()) newJar = fresh.optString("spider", "");
+                if (oldJar.isEmpty()) oldJar = old.optString("spider", "");
+                if (!oldJar.equals(newJar)) {
+                    putChange(jarChanges, e.getKey(), oldJar, newJar);
                 }
             }
             for (String k : a.keySet()) {
