@@ -50,6 +50,15 @@ describe('多包追加：数据层', () => {
     expect(server).toContain('JSONArray packLives = packSnap.optJSONArray("lives")')
     expect(server).toContain('seenLive.add(u)')
   })
+
+  it('包清单 / 卸载 / 导出接口', () => {
+    expect(server).toContain('"/api/config/packs"')
+    expect(server).toContain('"/api/config/packs/remove"')
+    expect(server).toContain('"/api/config/export"')
+    expect(server).toContain('private static JSONObject removeConfigPack(')
+    expect(server).toContain('private static JSONObject exportConfigJson(')
+    expect(server).toContain('private static void copyConfigTables(')
+  })
 })
 
 describe('多包追加：运行时隔离', () => {
@@ -105,5 +114,12 @@ describe('多包追加：UI 与顺序', () => {
   it('解析/代理请求带 site，后端按包取表', () => {
     expect(api).toContain('body: { url, flag, name, site }')
     expect(api).toContain("if (opts?.site) params.set('site', opts.site)")
+  })
+
+  it('设置页有源包清单、卸载与导出单包', () => {
+    expect(view).toContain('fetchConfigPacks')
+    expect(view).toContain('removeConfigPack')
+    expect(view).toContain('导出范围')
+    expect(view).toContain('完整多包只有猫窝自家端能按包取表')
   })
 })

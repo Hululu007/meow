@@ -1527,6 +1527,7 @@ public class ApiServer {
                 || path.equals("/api/config/backup")
                 || path.equals("/api/config/history")
                 || path.equals("/api/config/site/remove")
+                || path.equals("/api/config/packs/remove")
                 || path.equals("/api/lives")
                 || path.equals("/api/policy")
                 || path.equals("/api/webdav")
@@ -2135,6 +2136,45 @@ public class ApiServer {
                 }
                 sendJson(ex, 200, new JSONObject().put("ok", true)
                         .put("removed", removed).put("sites", siteCount()).toString());
+                return;
+            }
+            if ("/api/config/packs".equals(path)) {
+                sendJson(ex, 200, packsJson().toString());
+                return;
+            }
+            if ("/api/config/packs/remove".equals(path)) {
+                if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+                    sendJson(ex, 405, "{\"code\":-1,\"msg\":\"POST only\"}");
+                    return;
+                }
+                String id;
+                try {
+                    JSONObject in = new JSONObject(read(ex.getRequestBody()));
+                    id = in.optString("id", "").trim();
+                } catch (Exception e) {
+                    sendJson(ex, 400, "{\"code\":-1,\"msg\":\"bad json body\"}");
+                    return;
+                }
+                if (id.isEmpty()) {
+                    sendJson(ex, 400, "{\"code\":-1,\"msg\":\"missing id\"}");
+                    return;
+                }
+                JSONObject r = removeConfigPack(id);
+                if (r == null) {
+                    sendJson(ex, 404, "{\"code\":-1,\"msg\":\"没有这个追加包（基础包不能卸载）\"}");
+                    return;
+                }
+                sendJson(ex, 200, r.toString());
+                return;
+            }
+            if ("/api/config/export".equals(path)) {
+                String pack = query(ex).getOrDefault("pack", "");
+                JSONObject out = exportConfigJson(pack);
+                if (out == null) {
+                    sendJson(ex, 404, "{\"code\":-1,\"msg\":\"没有这个包\"}");
+                    return;
+                }
+                sendJson(ex, 200, out.toString());
                 return;
             }
             // CatVod 出口：Fongmi / motao123-webtv / TVBox 直接把这个地址填进"配置地址"。
@@ -19251,6 +19291,173 @@ public class ApiServer {
         } catch (Throwable ignored) {
         }
         return p;
+    }
+
+    /**
+     * 已并入的源包清单（基础包 + `_packs`），给设置页展示/卸载用。
+     */
+    private static JSONObject packsJson() throws Exception {
+        JSONObject saved = loadConfigSites();
+        JSONObject packs = saved.optJSONObject("_packs");
+        JSONArray sites = saved.optJSONArray("sites");
+        Map<String, Integer> counts = new HashMap<>();
+        int baseSites = 0;
+        if (sites != null) {
+            for (int i = 0; i < sites.length(); i++) {
+                JSONObject s = sites.optJSONObject(i);
+                if (s == null) continue;
+                String pk = s.optString("_pack", "");
+                if (pk.isEmpty()) baseSites++;
+                else counts.merge(pk, 1, Integer::sum);
+            }
+        }
+        JSONArray arr = new JSONArray();
+        if (packs != null) {
+            java.util.Iterator<String> it = packs.keys();
+            while (it.hasNext()) {
+                String id = it.next();
+                JSONObject p = packs.optJSONObject(id);
+                if (p == null) continue;
+                JSONObject o = new JSONObject()
+                        .put("id", id)
+                        .put("name", p.optString("name", id))
+                        .put("url", p.optString("url", ""))
+                        .put("order", p.optInt("order", 0))
+                        .put("sites", counts.getOrDefault(id, 0))
+                        .put("jvmOnly", p.optBoolean("jvmOnly", false));
+                JSONObject t = p.optJSONObject("tables");
+                if (t != null) o.put("tables", t.length());
+                arr.put(o);
+            }
+        }
+        return new JSONObject()
+                .put("ok", true)
+                .put("base", new JSONObject()
+                        .put("id", "")
+                        .put("name", "基础包")
+                        .put("url", saved.optString("_baseUrl", saved.optString("_activeUrl", "")))
+                        .put("sites", baseSites))
+                .put("packs", arr);
+    }
+
+    /**
+     * 卸载一个追加包：删它的站点 + `_packs` 条目，备份后写盘并重建。
+     * 基础包（id 空）不允许；返回 null 表示没有这个包。
+     */
+    private static JSONObject removeConfigPack(String id) throws Exception {
+        JSONObject saved = loadConfigSites();
+        JSONObject packs = saved.optJSONObject("_packs");
+        if (packs == null || packs.optJSONObject(id) == null) return null;
+        JSONArray sites = saved.optJSONArray("sites");
+        JSONArray kept = new JSONArray();
+        int removed = 0;
+        if (sites != null) {
+            for (int i = 0; i < sites.length(); i++) {
+                JSONObject s = sites.optJSONObject(i);
+                if (s == null) continue;
+                if (id.equals(s.optString("_pack", ""))) {
+                    removed++;
+                } else {
+                    kept.put(s);
+                }
+            }
+        }
+        saved.put("sites", kept);
+        packs.remove(id);
+        if (packs.length() == 0) saved.remove("_packs");
+        else saved.put("_packs", packs);
+        invalidateConfigTables();
+        synchronized (IMPORT_LOCK) {
+            backupConfigBeforeImport();
+            if (!core.DataPaths.write("config.sites.json", saved.toString())) {
+                return new JSONObject().put("ok", false).put("msg", "cannot write config.sites.json");
+            }
+            rebuildSites();
+        }
+        /*
+         * TV 端用 replace=true 整表同步：否则被删掉的站点会永远留在端上
+         * LocalSites 里（端上表只增不减）。
+         */
+        platform.Bridge.notifyConfigImported(saved.toString(),
+                saved.optString("_activeUrl", ""), true);
+        return new JSONObject().put("ok", true).put("id", id)
+                .put("removed", removed).put("sites", siteCount());
+    }
+
+    /** 把一份配置里的全局表（不含 sites）拷到目标对象。 */
+    private static void copyConfigTables(JSONObject src, JSONObject dst) throws Exception {
+        for (String t : CONFIG_TABLES_TO_REPLACE_ON_SWITCH) {
+            JSONArray a = src.optJSONArray(t);
+            if (a != null) dst.put(t, new JSONArray(a.toString()));
+        }
+        JSONArray lives = src.optJSONArray("lives");
+        if (lives != null) dst.put("lives", new JSONArray(lives.toString()));
+    }
+
+    /**
+     * 导出配置。
+     *
+     * <p>{@code pack} 为空 = 完整多包配置（含 `_packs`，只有猫窝自家端能按包取表）；
+     * {@code base} = 只导出基础包；其它 = 只导出对应追加包。
+     * 单包导出会把包自己的表/spider 顶到顶层，外部壳（Fongmi/TVBox）可以直接用。
+     */
+    private static JSONObject exportConfigJson(String pack) throws Exception {
+        JSONObject saved = loadConfigSites();
+        JSONArray sites = saved.optJSONArray("sites");
+        if (pack == null || pack.trim().isEmpty()) {
+            JSONObject out = new JSONObject(saved.toString());
+            out.remove("_activeUrl");
+            out.remove("_baseUrl");
+            return out;
+        }
+        JSONObject out = new JSONObject();
+        JSONObject packs = saved.optJSONObject("_packs");
+        JSONArray picked = new JSONArray();
+        if ("base".equals(pack)) {
+            copyConfigTables(saved, out);
+            String sp = saved.optString("spider", "");
+            String spj = saved.optString("spiderJvm", "");
+            if (!sp.isEmpty()) out.put("spider", sp);
+            if (!spj.isEmpty()) out.put("spiderJvm", spj);
+            if (sites != null) {
+                for (int i = 0; i < sites.length(); i++) {
+                    JSONObject s = sites.optJSONObject(i);
+                    if (s == null || !s.optString("_pack", "").isEmpty()) continue;
+                    JSONObject copy = new JSONObject(s.toString());
+                    copy.remove("_pack");
+                    picked.put(copy);
+                }
+            }
+        } else {
+            JSONObject p = packs == null ? null : packs.optJSONObject(pack);
+            if (p == null) return null;
+            JSONObject tables = p.optJSONObject("tables");
+            if (tables != null) {
+                java.util.Iterator<String> it = tables.keys();
+                while (it.hasNext()) {
+                    String t = it.next();
+                    JSONArray a = tables.optJSONArray(t);
+                    if (a != null) out.put(t, new JSONArray(a.toString()));
+                }
+            }
+            JSONArray lives = p.optJSONArray("lives");
+            if (lives != null) out.put("lives", new JSONArray(lives.toString()));
+            String sp = p.optString("spider", "");
+            String spj = p.optString("spiderJvm", "");
+            if (!sp.isEmpty()) out.put("spider", sp);
+            if (!spj.isEmpty()) out.put("spiderJvm", spj);
+            if (sites != null) {
+                for (int i = 0; i < sites.length(); i++) {
+                    JSONObject s = sites.optJSONObject(i);
+                    if (s == null || !pack.equals(s.optString("_pack", ""))) continue;
+                    JSONObject copy = new JSONObject(s.toString());
+                    copy.remove("_pack");
+                    picked.put(copy);
+                }
+            }
+        }
+        out.put("sites", picked);
+        return out;
     }
 
     private static int nextPackOrder(JSONObject packs) {

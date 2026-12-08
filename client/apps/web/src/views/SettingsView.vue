@@ -33,6 +33,10 @@ import {
   getHealth,
   getLanSubnets,
   getServerScan,
+  fetchConfigPacks,
+  removeConfigPack,
+  exportConfig,
+  type ConfigPackInfo,
 } from '@/api'
 import type {
   InstalledInfo,
@@ -3011,6 +3015,91 @@ const mergeBlocked = computed(() => {
  * 2026-12-04 第三轮收敛：折叠选择区整块删除，用户不再需要理解 jar/表。
  */
 
+// ---------------------------------------------------------------- 多包：清单 / 卸载 / 导出
+
+const packBase = ref<ConfigPackInfo | null>(null)
+const packList = ref<ConfigPackInfo[]>([])
+const packBusy = ref('')
+const packMsg = ref('')
+
+const exportPack = ref('')
+const exportBusy = ref(false)
+const exportMsg = ref('')
+const exportOptions = computed(() => [
+  { value: '', label: '完整多包配置', hint: '只有猫窝自家端能按包取表' },
+  { value: 'base', label: '仅基础包', hint: `${packBase.value?.sites || 0} 站` },
+  ...packList.value.map((p) => ({
+    value: p.id,
+    label: `仅 ${p.name}`,
+    hint: `${p.sites} 站`,
+  })),
+])
+
+async function loadPackList() {
+  try {
+    const r = await fetchConfigPacks()
+    packBase.value = r.base
+    packList.value = r.packs || []
+    if (
+      exportPack.value &&
+      exportPack.value !== 'base' &&
+      !packList.value.some((p) => p.id === exportPack.value)
+    ) {
+      exportPack.value = ''
+    }
+  } catch {
+    /* 老后端没有这个端点：保持空列表 */
+  }
+}
+
+async function removePack(p: ConfigPackInfo) {
+  const ok = await confirmDialog(
+    `卸载源包「${p.name}」？\n\n会删除它并入的 ${p.sites} 个站点；现有其他站点不受影响。`,
+    { danger: true },
+  )
+  if (!ok) return
+  packBusy.value = p.id
+  packMsg.value = ''
+  try {
+    const r = await removeConfigPack(p.id)
+    if (r.ok) {
+      packMsg.value = `已卸载 ${p.name}（${r.removed ?? p.sites} 站）`
+      await loadPackList()
+      await store.refreshSites()
+    } else {
+      packMsg.value = r.msg || '卸载失败'
+    }
+  } catch (e: any) {
+    packMsg.value = '卸载失败：' + (e?.message || e)
+  } finally {
+    packBusy.value = ''
+  }
+}
+
+async function doExport() {
+  exportBusy.value = true
+  exportMsg.value = ''
+  try {
+    const obj = await exportConfig(exportPack.value)
+    const text = JSON.stringify(obj, null, 2)
+    const name = exportPack.value ? `config.${exportPack.value}.json` : 'config.all.json'
+    const copied = await copyText(text)
+    const blob = new Blob([text], { type: 'application/json' })
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = name
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000)
+    exportMsg.value = copied
+      ? `已复制并下载 ${name}`
+      : `已下载 ${name}（复制失败，请从下载文件取用）`
+  } catch (e: any) {
+    exportMsg.value = '导出失败：' + (e?.message || e)
+  } finally {
+    exportBusy.value = false
+  }
+}
+
 const EMPTY_IMPORT_DIFF: ConfigImportDiff = {
   toAdd: [],
   toUpdate: [],
@@ -3391,6 +3480,7 @@ async function loadCfgBackup() {
   cfgBackup.value = r.backup
 }
 void loadCfgBackup()
+void loadPackList()
 
 /**
  * 「可撤回」胶囊只在备份**刚产生**时播一次入场动画（undo-pop），
@@ -3862,6 +3952,7 @@ async function doImportConfig() {
     // 导入的是别的单仓地址 → 后端把仓列表标成"已切走"，本地立刻收起来
     depotDetached.value = r.detached === true
     void loadDepotCache()
+    void loadPackList()
     // 系统通知：导入几十秒，用户可能已经切走（2026-11-25 用户要求）
     iosNotify('导入完成', `已按「${cfgApplyLabel.value}」导入 ${r.sites}/${r.totalSites} 站`)
     cfgMsg.value = `已按「${cfgApplyLabel.value}」导入 ${r.sites}/${r.totalSites} 站${
@@ -8651,6 +8742,48 @@ onBeforeUnmount(() => {
           撤回上一次导入
         </button>
       </p>
+
+      <!-- ── 已并入的源包 / 导出 ── -->
+      <div class="set-sub mt-3 border-t border-line pt-3">
+        <span class="font-medium text-ink-2">源包与导出</span>
+        <span>追加包各自使用自己的程序包和表；导出单包可给 Fongmi/TVBox 等外部壳</span>
+      </div>
+      <div v-if="packList.length" class="space-y-1.5">
+        <div
+          v-for="p in packList"
+          :key="p.id"
+          class="flex flex-wrap items-center gap-2 rounded-md border border-line bg-field px-2.5 py-2 text-xs"
+        >
+          <span class="font-medium text-ink">{{ p.name }}</span>
+          <span class="text-ink-3">{{ p.sites }} 站 · 第 {{ p.order }} 个追加</span>
+          <span v-if="p.jvmOnly" class="text-warn">仅 JVM</span>
+          <span class="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-3" :title="p.url">
+            {{ p.url }}
+          </span>
+          <button
+            class="rounded-md bg-card px-2.5 py-1 text-xs text-hot transition hover:bg-card-hover disabled:opacity-40"
+            :disabled="!!packBusy"
+            @click="removePack(p)"
+          >
+            {{ packBusy === p.id ? '卸载中…' : '卸载' }}
+          </button>
+        </div>
+        <p v-if="packMsg" class="text-[11px] text-ink-3">{{ packMsg }}</p>
+      </div>
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <TileSelect v-model="exportPack" label="导出范围" :options="exportOptions" />
+        <button
+          class="rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover disabled:opacity-40"
+          :disabled="exportBusy"
+          @click="doExport"
+        >
+          {{ exportBusy ? '导出中…' : '导出配置' }}
+        </button>
+        <span class="text-[11px] text-ink-3">
+          完整多包只有猫窝自家端能按包取表；外部壳请导出单包。
+        </span>
+      </div>
+      <p v-if="exportMsg" class="mt-1 text-[11px] text-ink-3">{{ exportMsg }}</p>
 
       <!-- ── 站点明细与源健康 ── -->
       <div class="set-sub mt-3 border-t border-line pt-3">

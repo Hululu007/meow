@@ -117,10 +117,12 @@ describe('后端路径与跨源', () => {
 
   it('写端点鉴权列表包含之前漏掉的六个', () => {
     const i = api.indexOf('private static boolean writeRequiresAuth')
-    const body = api.slice(i, i + 1400)
+    const body = api.slice(i, i + 2200)
     for (const p of ['/api/llm/relay', '/api/cast', '/api/logs', '/api/posters', '/api/scrape', '/api/search/cache']) {
       expect(body, `writeRequiresAuth 漏了 ${p}`).toContain(p)
     }
+    // 多包卸载也是写操作
+    expect(body).toContain('/api/config/packs/remove')
   })
 
   it('TLS 主机名校验没有被自定义 verifier 关掉', () => {

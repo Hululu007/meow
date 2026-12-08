@@ -2725,6 +2725,48 @@ export async function removeConfigSite(
   })
 }
 
+/** 多包：已并入的源包清单（基础包 + 追加包）。 */
+export interface ConfigPackInfo {
+  id: string
+  name: string
+  url: string
+  order: number
+  sites: number
+  jvmOnly?: boolean
+  tables?: number
+}
+
+export async function fetchConfigPacks(): Promise<{
+  ok?: boolean
+  base: ConfigPackInfo
+  packs: ConfigPackInfo[]
+}> {
+  return request('/api/config/packs', { timeout: 15_000 })
+}
+
+/** 卸载一个追加包：删它的站点 + `_packs` 条目（基础包不能卸载）。 */
+export async function removeConfigPack(id: string): Promise<{
+  ok?: boolean
+  removed?: number
+  sites?: number
+  msg?: string
+}> {
+  return request('/api/config/packs/remove', {
+    method: 'POST',
+    body: { id },
+    timeout: 60_000,
+  })
+}
+
+/**
+ * 导出配置。`pack` 空 = 完整多包；`base` = 基础包；其它 = 追加包 id。
+ * 单包导出会把该包自己的表/spider 顶到顶层，外部壳可直接用。
+ */
+export async function exportConfig(pack = ''): Promise<Record<string, unknown>> {
+  const q = pack ? `?pack=${encodeURIComponent(pack)}` : ''
+  return request(`/api/config/export${q}`, { timeout: 30_000 })
+}
+
 /** 查导入前的配置快照。 */export async function getConfigBackup(): Promise<{ backup: ConfigBackupInfo }> {
   try {
     return await request<{ backup: ConfigBackupInfo }>('/api/config/backup', { timeout: 15_000 })
