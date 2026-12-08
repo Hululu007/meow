@@ -63,13 +63,21 @@ describe('Android 开屏', () => {
 
 describe('PC 启动遮罩', () => {
   const main = web('src', 'main.ts')
+  const mask = web('src', 'utils', 'bootMask.ts')
 
-  it('遮罩有图标 + 应用名 + 状态行，状态回调写进状态行而不是整块替换', () => {
-    expect(main).toContain('splash-cat.png')
-    expect(main).toContain('splash-bg.jpg')
-    expect(main).toContain("appName.textContent = '猫窝'")
+  it('PC 走 bootMask 品牌层（背景图 + 白猫 + 应用名 + 状态行）', () => {
+    expect(main).toContain('bootMask.showBrand')
     expect(main).toContain('正在启动后端…')
-    expect(main).toContain('status.textContent = msg')
+    expect(main).toContain('bootMask.update(msg)')
+    expect(mask).toContain('splash-cat.png')
+    expect(mask).toContain('splash-bg.jpg')
+    expect(mask).toContain("textContent = '猫窝'")
+  })
+
+  it('Web/iOS 首屏也用品牌层，TV 不重复（原生三层已覆盖）', () => {
+    expect(main).toContain("currentShell() !== 'tv'")
+    expect(main).toContain('bootMask.readyBrand()')
+    expect(mask).toContain("currentShell() === 'tv'")
   })
 
   it('不引入开屏预加载桥（启动路径保持简单）', () => {

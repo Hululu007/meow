@@ -66,6 +66,7 @@ import {
 } from '@/api'
 import { LLM_PRESETS, chat, llmConfig, saveLlmConfig } from '@/ai/llm'
 import { scanLanBackends, type LanHit } from '@/utils/lanScanWeb'
+import { bootMask } from '@/utils/bootMask'
 import { useAppStore } from '@/stores/app'
 import { listHistory } from '@/stores/history'
 import {
@@ -3760,11 +3761,13 @@ async function waitImportJob(): Promise<ConfigImportResult> {
          * 这一档要单独说清楚：用户能立刻用直连站/原生站，jar 站转完自动可用。
          */
         cfgMsg.value = `站点已导入；源 jar 后台转换中…已 ${Math.round(elapsed / 1000)} 秒（完成后自动可用）`
+        bootMask.update(cfgMsg.value)
       } else if (s.pending || s.state === 'running') {
         // 后端报了阶段就用它（下载/转换/写入），比只报秒数更能说明"卡在哪"
         cfgMsg.value = s.phase
           ? `正在导入… ${s.phase}（已 ${Math.round(elapsed / 1000)} 秒）`
           : `正在导入…已 ${Math.round(elapsed / 1000)} 秒`
+        bootMask.update(cfgMsg.value)
       } else {
         return s
       }
@@ -3772,6 +3775,20 @@ async function waitImportJob(): Promise<ConfigImportResult> {
       lastErr = e?.message || String(e)
     }
     await new Promise((r) => setTimeout(r, 900))
+  }
+}
+
+/**
+ * 后台导入期间挂全局数据遮罩。
+ * 面板里仍有自己的进度文案；这里多一层"整页在等"的可见反馈，
+ * 切到别的页面也能看到导入还在跑（文案随 waitImportJob 更新）。
+ */
+async function waitImportJobWithMask(): Promise<ConfigImportResult> {
+  bootMask.showData('正在导入源包…')
+  try {
+    return await waitImportJob()
+  } finally {
+    bootMask.hideData()
   }
 }
 
@@ -3807,7 +3824,7 @@ async function doImportConfig() {
       return
     }
     // 新后端回 pending:true（后台线程在跑）；老后端直接给最终结果
-    const r = started.pending ? await waitImportJob() : started
+    const r = started.pending ? await waitImportJobWithMask() : started
     if (!r.ok) {
       cfgMsgOk.value = false
       cfgMsg.value = r.msg || '导入失败'

@@ -4,6 +4,7 @@ import { currentShell, isIosShell } from '@/compat/shell'
 import type { BackendProvider, TvBackendMode } from '@/utils/backendProfile'
 import { currentBackendProfile } from '@/utils/backendProfile'
 import { backendErrorText } from '@/utils/backendError'
+import { bootMask } from '@/utils/bootMask'
 import type { Site } from '@/api/types'
 
 /**
@@ -205,6 +206,9 @@ export const useAppStore = defineStore('app', {
         this.detail = ''
       }
       this.loading = !silent
+      // 非静默 boot（首屏 / 设置页改地址后的重连）超过 150ms 才显示数据遮罩；
+      // 品牌层在场时它只更新文案，不抢层。
+      if (!silent) bootMask.showData('正在连接后端…')
       const wasOnline = this.online
       let probeOk = false
       try {
@@ -244,6 +248,7 @@ export const useAppStore = defineStore('app', {
         }
       } finally {
         this.loading = false
+        if (!silent) bootMask.hideData()
         if (!this.online && wasOnline) emit('meow:backend-offline')
       }
     },
