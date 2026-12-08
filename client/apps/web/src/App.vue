@@ -223,7 +223,16 @@ onMounted(async () => {
    * 首屏启动由调度器接管：TV 零配置 gateway 必须先起（旧实现写在本文件里，
    * 且失败后不再重试）。它会按形态决定「先 bootstrap 再 boot」还是直接 boot。
    */
-  await recovery.start()
+  try {
+    await recovery.start()
+  } finally {
+    /*
+     * 通知页面层品牌开屏（bootMask）可以撤了。
+     * 放在 finally：boot 失败也要撤层，把错误交给页面自己展示，不能一直盖着。
+     * 150ms 内就绪时 bootMask 会直接取消，不显示（快就是最好的体验）。
+     */
+    window.dispatchEvent(new CustomEvent('meow:boot-ready'))
+  }
   // 全屏状态：真全屏有标准事件，伪全屏靠 LiveView 广播（见 syncFullscreen）
   syncFullscreen()
   document.addEventListener('fullscreenchange', syncFullscreen)
