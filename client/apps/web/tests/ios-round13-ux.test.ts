@@ -43,11 +43,13 @@ describe('音量 HUD 只在播放页接管', () => {
   it('原生：读音量不再触发 attach，且可 detach', () => {
     // current() 用会话音量，不能走 slider getter（那会 attach）
     const cur = sysvol.slice(sysvol.indexOf('static func current()'),
-      sysvol.indexOf('static func detach()'))
+      sysvol.indexOf('static var sliderPct'))
     expect(cur).toContain('AVAudioSession.sharedInstance().outputVolume')
     expect(cur).not.toMatch(/guard let s = slider/)
     expect(sysvol).toContain('static func detach()')
     expect(sysvol).toContain('removeFromSuperview()')
+    // slider KVO：侧键最可靠的变化源（2026-12-08 真机）
+    expect(sysvol).toContain('static func observeSlider')
     // 桥
     expect(bootstrap).toContain('window.meowIos.volumeHud=function')
     expect(webview).toContain('case "volumeHud":')

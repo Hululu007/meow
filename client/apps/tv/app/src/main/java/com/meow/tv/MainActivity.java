@@ -5,12 +5,16 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.ContentObserver;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -118,6 +122,18 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 0x4D11;
 
     private WebView web;
+    /**
+     * 系统音量监听（2026-12-08）。
+     *
+     * <p>遥控器音量键不经过 WebView，页面收不到任何事件；而 TV 的元素音量固定为 1、
+     * 真正决定响度的是 STREAM_MUSIC。用 ContentObserver 监听系统音量变化，
+     * 事件驱动地推给页面，让播放器的喇叭图标/滑块跟随硬件键 —— 不做轮询。
+     *
+     * <p>注册两个 URI：多数设备写 `volume_music`，三星等写 `volume_music_speaker`。
+     */
+    private ContentObserver volumeObserver;
+    /** 去重：setVolume 自身也会触发 observer，同值不重复推 */
+    private int lastPushedVolume = -1;
     /**
      * O12（2026-11-21）：同页内嵌原生播放层（ExoPlayer）。WebView 之上、
      * addContentView 追加到最顶 —— 不需要 WebView 透明 hack；GONE 时网页
@@ -656,6 +672,61 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * 监听系统媒体音量变化，事件驱动推给页面（遥控器按键 / HDMI-CEC / 其它应用都覆盖）。
+     *
+     * <p>为什么不用轮询：ContentObserver 一次回调读一个 int，零常驻定时器；
+     * 轮询在播放页要一直跑，还有一拍延迟。注册失败（个别 ROM 限制）也不影响播放，
+     * 页面手势仍能调音量，只是图标不跟随硬件键。
+     */
+    private void registerVolumeObserver() {
+        if (volumeObserver != null) return;
+        final AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) return;
+        volumeObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override
+            public void onChange(boolean selfChange) {
+                pushVolumeToWeb(am);
+            }
+        };
+        try {
+            getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor("volume_music"), false, volumeObserver);
+            getContentResolver().registerContentObserver(
+                    Settings.System.getUriFor("volume_music_speaker"), false, volumeObserver);
+        } catch (Throwable ignored) {
+            volumeObserver = null;
+        }
+    }
+
+    private void pushVolumeToWeb(AudioManager am) {
+        WebView view = web;
+        if (view == null) return;
+        int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        if (max <= 0) return;
+        int pct = Math.round(cur * 100f / max);
+        boolean muted;
+        try {
+            muted = cur == 0 || am.isStreamMute(AudioManager.STREAM_MUSIC);
+        } catch (Throwable t) {
+            muted = cur == 0;
+        }
+        int key = pct * 2 + (muted ? 1 : 0);
+        if (key == lastPushedVolume) return;
+        lastPushedVolume = key;
+        android.util.Log.d("MeowVolume", "push " + pct + "% muted=" + muted);
+        final String js = "window.__meowVolumeChanged&&window.__meowVolumeChanged("
+                + pct + "," + muted + ")";
+        view.post(new Runnable() {
+            @Override
+            public void run() {
+                WebView w = web;
+                if (w != null) w.evaluateJavascript(js, null);
+            }
+        });
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -666,6 +737,7 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {
             // 接收端起不来不影响主功能
         }
+        registerVolumeObserver();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -1989,6 +2061,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         DebugServer.stop();
+        if (volumeObserver != null) {
+            try {
+                getContentResolver().unregisterContentObserver(volumeObserver);
+            } catch (Throwable ignored) {
+            }
+            volumeObserver = null;
+        }
         pointerHandler.removeCallbacks(hidePointerIcon);
         // 选择器还开着时 Activity 被销毁（低内存回收）：先按取消回填，
         // 否则 WebView 内部会一直挂着一个等结果的回调

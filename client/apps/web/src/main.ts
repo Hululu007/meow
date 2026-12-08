@@ -445,10 +445,11 @@ async function bootstrap() {
     } finally {
       bootMask.hide()
     }
-  } else if (currentShell() !== 'tv') {
+  } else if (currentShell() !== 'tv' && currentShell() !== 'ios') {
     /*
-     * Web / Docker / fnOS / iOS：页面层品牌开屏。
-     * iOS 的系统 LaunchScreen 在前，这里同图无缝接管；TV 已有原生三层，不重复。
+     * Web / Docker / fnOS：页面层品牌开屏。
+     * TV 已有原生三层；iOS 的 RootView 原生开屏已经用同一张背景图 + 白猫，
+     * 再叠一层会「进页面又出现一屏开屏」（2026-12-08 真机实报），所以跳过。
      * 150ms 内就绪会直接跳过（App.vue 在 boot 完成后派发 meow:boot-ready）。
      */
     bootMask.showBrand('正在加载…')
