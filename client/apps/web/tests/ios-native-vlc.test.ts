@@ -80,8 +80,17 @@ describe('原生播放器：入口 / 收尾 / 方向', () => {
     expect(PLAYER).toContain('ShellOrientation.apply("portrait")')
   })
 
-  it('不手动 setActive 音频会话（1s 自动暂停那个坑）', () => {
-    expect(PLAYER).not.toContain('setActive(true)')
+  it('音频会话只在音量同步期激活，退出必释放（播放路径仍不许碰）', () => {
+    /*
+     * 历史坑（2026-11-25）：在播放入口 setActive/setCategory 会让 WebKit
+     * 播放 ~1s 后自动暂停 —— 播放路径至今不许出现激活。
+     * 2026-12-08 起原生播放器要在音量同步期激活会话，否则 outputVolume
+     * 恒 0、物理音量键同步不到底栏（真机实报）。激活必须成对释放。
+     */
+    expect(PLAYER).not.toMatch(/func (play|prepareMedia)[\s\S]{0,600}setActive\(true\)/)
+    expect(PLAYER).toContain('volumeSessionActive = true')
+    expect(PLAYER).toContain('volumeSessionActive = false')
+    expect(PLAYER).toContain('notifyOthersOnDeactivation')
   })
 
   it('源站防盗链：UA/Referer 透传给 VLC', () => {
@@ -332,9 +341,12 @@ describe('控制层：切集 / 静音 / 弹幕（第三轮）', () => {
     expect(PLAYER).toContain('if target == currentMediaUrl { return }')
   })
 
-  it('静音：原生渲染走 mute 指令，且不动 volume.value（取消静音要能还原）', () => {
-    expect(LAYER).toContain("iosNativeCmd('mute', muted.value ? 1 : 0)")
+  it('静音：原生渲染走 mute 指令，取消静音写回最近可听音量', () => {
+    expect(LAYER).toContain("iosNativeCmd('mute', next ? 1 : 0)")
     expect(LAYER).toContain("iosNativeCmd('mute', p === 0 ? 1 : 0)")
+    // 物理键把系统音量压到 0 时原生侧没有 lastUnmutedVolume，
+    // 只发 mute=0 恢复不了 → 网页显式按"最近可听音量"写回
+    expect(LAYER).toContain('lastAudiblePct.value > 0 ? lastAudiblePct.value : 50')
     expect(PLAYER).toContain('case "mute":')
     expect(PLAYER).toContain('lastUnmutedVolume')
   })

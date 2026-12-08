@@ -8801,13 +8801,10 @@ watch(prefs, (p) => {
 }, { deep: true })
 
 onBeforeUnmount(() => {
-  if (dropGuardTimer) clearInterval(dropGuardTimer)
-  // 只摘自己挂的：播放页可能和直播页交接，别把别人的处理器删了
-  const win = window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }
-  if (win.__meowVolumeChanged === onSystemVolumeChanged) delete win.__meowVolumeChanged
-  // 卸载后 onFullscreenChange 可能已经收不到（监听已摘），先按住这个标志，
-  // 避免浏览器在元素移除时触发的 fullscreenchange 再把状态写乱。
   unmounting = true
+  // 卸载后 onFullscreenChange 可能已经收不到（监听已摘）：先按住这个标志，
+  // 避免浏览器在元素移除时触发的 fullscreenchange 再把状态写乱。
+  if (dropGuardTimer) clearInterval(dropGuardTimer)
   if (iosNativePoll) {
     window.clearInterval(iosNativePoll)
     iosNativePoll = 0
@@ -8816,6 +8813,9 @@ onBeforeUnmount(() => {
   // 移除时自动退出，这里只处理我们通过 desktop_set_fullscreen 设置的那层。
   // 换集不再卸载本组件（见 PlayView 的 src 注释），所以不会误退。
   void setWindowFullscreen(false)
+  // 只摘自己挂的：播放页可能和直播页交接，别把别人的处理器删了
+  const win = window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }
+  if (win.__meowVolumeChanged === onSystemVolumeChanged) delete win.__meowVolumeChanged
   // 走到卸载就是真的离开播放页（或进了错误页）——换集已经不会重建了。
   // 清掉「想全屏」的意图，否则下次进播放页会莫名自动全屏；错误页本身
   // 就是整页重来，重试时保持窗口态也更符合直觉。
