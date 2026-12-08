@@ -574,7 +574,8 @@ public final class Jars {
 
         @Override
         protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-            synchronized (getClassLoadingLock(name)) {
+            // Android 的 ClassLoader 不暴露 getClassLoadingLock，直接锁实例
+            synchronized (this) {
                 Class<?> c = findLoadedClass(name);
                 if (c == null && name != null && name.startsWith("com.github.catvod.spider.")) {
                     try {
