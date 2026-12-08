@@ -435,26 +435,25 @@ async function bootstrap() {
     // 落成属性，这里能直接读到生效值。写死 #12141d 会让浅色主题在启动时
     // 先闪一块深 navy。
     const cs = getComputedStyle(document.documentElement)
+    // 底色垫在品牌背景图下面：图加载失败时退回主题底色，不会露白
     const splashBg = (cs.getPropertyValue('--color-base') || '').trim() || '#12141d'
-    const splashFg = (cs.getPropertyValue('--color-ink-2') || '').trim() || '#9aa4b2'
-    const splashInk = (cs.getPropertyValue('--color-ink') || '').trim() || '#e6e8ee'
+    // 背景图固定深色，文字颜色不再跟主题 —— 浅色主题下深字贴在深色图上会看不见
     splash.style.cssText =
       'position:fixed;top:0;right:0;bottom:0;left:0;display:flex;' +
       'flex-direction:column;align-items:center;justify-content:center;' +
-      `background:${splashBg};color:${splashFg};font:14px/1.6 system-ui,sans-serif;z-index:9999`
+      `background:${splashBg} url(${import.meta.env.BASE_URL}splash-bg.jpg) center/cover no-repeat;` +
+      'color:#9aa4b2;font:14px/1.6 system-ui,sans-serif;z-index:9999'
 
     // 品牌开屏（PC）：Android 那边有 SplashActivity + 系统开屏，桌面端是
     // 「等 sidecar JVM 起来」的真实等待，同样给图标 + 应用名，别只留一行字。
     const logo = document.createElement('img')
-    logo.src = `${import.meta.env.BASE_URL}icon-192.png`
+    logo.src = `${import.meta.env.BASE_URL}splash-cat.png`
     logo.alt = ''
-    logo.style.cssText =
-      'width:88px;height:88px;border-radius:20px;display:block;' +
-      'box-shadow:0 10px 28px rgba(0,0,0,.35)'
+    logo.style.cssText = 'width:88px;height:auto;display:block'
     const appName = document.createElement('div')
     appName.textContent = '猫窝'
     appName.style.cssText =
-      `margin-top:18px;font-size:20px;font-weight:600;letter-spacing:.08em;color:${splashInk}`
+      'margin-top:18px;font-size:20px;font-weight:600;letter-spacing:.08em;color:#fff'
     const status = document.createElement('div')
     status.textContent = '正在启动后端…'
     status.style.cssText = 'margin-top:6px;font-size:13px'

@@ -8,7 +8,7 @@
     <style name="Theme.MeowSplash" parent="Theme.MeowTv">
         <item name="android:windowBackground">@drawable/splash_window_bg</item>
         <item name="android:windowSplashScreenBackground">@color/brand_splash_bg</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_splash</item>
         <item name="android:windowSplashScreenAnimationDuration">260</item>
     </style>
 
@@ -16,7 +16,7 @@
     <style name="Theme.MeowMain" parent="Theme.MeowTv">
         <item name="android:windowBackground">@drawable/splash_window_bg</item>
         <item name="android:windowSplashScreenBackground">@color/brand_splash_bg</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_splash</item>
         <item name="android:windowSplashScreenAnimationDuration">260</item>
     </style>
 </resources>

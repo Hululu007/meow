@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ 系统开屏图标。
+  必须是自适应图标：系统会给非自适应图标垫一块白底板，白猫（白底透明图）
+  会被整块吃掉，只剩播放三角的镂空（2026-12-07 .77 竖屏实测）。
+  背景层用品牌绿，系统圆形遮罩后是「品牌绿圆 + 白猫」，与 SplashActivity 同脸。
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/brand_splash_bg" />
+    <foreground android:drawable="@drawable/splash_icon_fg" />
+</adaptive-icon>

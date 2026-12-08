@@ -1,0 +1,16 @@
+{
+  "images" : [
+    {
+      "filename" : "splash-port.jpg",
+      "idiom" : "iphone"
+    },
+    {
+      "filename" : "splash-land.jpg",
+      "idiom" : "ipad"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

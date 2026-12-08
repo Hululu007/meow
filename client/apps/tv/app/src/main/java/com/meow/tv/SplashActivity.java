@@ -71,7 +71,15 @@ public class SplashActivity extends Activity {
 
     private FrameLayout buildView() {
         FrameLayout root = new FrameLayout(this);
+        // 底色兜底：背景图异常时仍是品牌绿，不会露白
         root.setBackgroundColor(getColor(R.color.brand_splash_bg));
+
+        // 整屏品牌背景：centerCrop 等比铺满；横竖各取 drawable-land/port-nodpi 的同名资源
+        ImageView bg = new ImageView(this);
+        bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        bg.setImageResource(R.drawable.splash_bg);
+        root.addView(bg, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -82,7 +90,9 @@ public class SplashActivity extends Activity {
         root.addView(box, boxLp);
 
         ImageView icon = new ImageView(this);
-        icon.setImageResource(R.mipmap.ic_launcher);
+        // 白猫透明图（从 ic_launcher 抠出），和整屏背景同一套视觉；
+        // 不再用方形品牌底图，避免在深色背景上多出一块青绿色方块
+        icon.setImageResource(R.drawable.splash_cat);
         box.addView(icon, new LinearLayout.LayoutParams(dp(108), dp(108)));
 
         TextView name = new TextView(this);
