@@ -385,6 +385,19 @@ describe('控制层：切集 / 静音 / 弹幕（第三轮）', () => {
     expect(WEBVIEW).toContain('window.meowIos.volume=\\(pct)')
   })
 
+  it('slider 必须在窗口内才跟侧键；自己写入的回声不推', () => {
+    const sv = read(IOS, 'Meow', 'SystemVolume.swift')
+    // 屏外(-2000)时系统改音量 slider 不更新 → 侧键永远推不上去（2026-12-08 真机）
+    expect(sv).toContain('CGRect(x: 0, y: 0, width: 1, height: 1)')
+    expect(sv).toContain('isUserInteractionEnabled = false')
+    // 自己写 slider 的回声/拖动中间值晚到会把底栏拽回 1/3 处
+    expect(sv).toContain('recentlyWrote')
+    expect(sv).toContain('guard !recentlyWrote else { return }')
+    // 系统 HUD 被常驻 MPVolumeView 压掉：网页用自己的浮层补反馈
+    expect(LAYER).toContain('sysVolStat.calls > 1')
+    expect(LAYER).toContain("kind: 'volume', pct: p, system: true")
+  })
+
   it('弹幕：换集要换弹幕源（否则第 2 集还在飞第 1 集的弹幕）', () => {
     expect(BRIDGE).toContain("| 'dmUrl'")
     expect(PLAYER).toContain('case "dmUrl":')

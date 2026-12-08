@@ -105,6 +105,8 @@ struct WebView: UIViewRepresentable {
                 guard let self, let v = change.newValue else { return }
                 // KVO 回调线程不保证是主线程：去重/计时都放主线程，避免和轮询打架
                 DispatchQueue.main.async {
+                    // 自己写 slider 引起的回声不推（拖动中间值晚到会拽回底栏）
+                    guard !SystemVolume.recentlyWrote else { return }
                     self.pushVolume(Int((v * 100).rounded()))
                 }
             }
@@ -136,6 +138,8 @@ struct WebView: UIViewRepresentable {
         /// 轮询兜底：KVO 没触发时也能把侧键改的音量推上去（1s 内到位）。
         private func pollVolume() {
             guard observedWebView != nil else { return }
+            // 刚写过 slider：读到的可能是写入前的旧值，跳过这一拍
+            guard !SystemVolume.recentlyWrote else { return }
             let pct = Int((AVAudioSession.sharedInstance().outputVolume * 100).rounded())
             /*
              * 0 不推：会话不活跃时 outputVolume 恒为 0，推上去会把播放器的音量

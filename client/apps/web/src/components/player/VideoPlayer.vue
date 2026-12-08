@@ -5519,6 +5519,15 @@ function applySystemVolume(p: number, mutedFlag: boolean): void {
   if (p > 0) lastAudiblePct.value = p
   volume.value = p / 100
   muted.value = mutedFlag || p === 0
+  /*
+   * 侧键改音量时给可见反馈：播放页常驻 MPVolumeView 会把系统音量 HUD 压掉，
+   * 没有这条的话按侧键屏幕上什么都不会出现（2026-12-08 实报）。
+   * 首次对齐（进页面那一次）不弹，避免一进播放页就闪一下。
+   */
+  if (isIosShell() && sysVolStat.calls > 1) {
+    swipeHint.value = { kind: 'volume', pct: p, system: true }
+    scheduleSwipeHintHide(900)
+  }
   const v = video.value
   if (v) {
     /*

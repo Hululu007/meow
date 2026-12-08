@@ -672,6 +672,8 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
             guard let self, let v = change.newValue else { return }
             // KVO 回调线程不保证是主线程：去重/计时都放主线程，避免和轮询打架
             DispatchQueue.main.async {
+                // 自己写 slider 引起的回声不推（拖动中间值晚到会拽回底栏）
+                guard !SystemVolume.recentlyWrote else { return }
                 /*
                  * 0 可能是会话被系统/VLC 解激活读不到，不一定是真静音：
                  * 用整场挂着的 MPVolumeView slider 交叉验证。
@@ -684,7 +686,8 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         }
         volumePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
             [weak self] _ in
-            self?.pushVolumeToControl()
+            guard let self, !SystemVolume.recentlyWrote else { return }
+            self.pushVolumeToControl()
         }
         pushVolumeToControl(force: true)
     }

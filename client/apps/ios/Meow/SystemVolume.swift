@@ -20,13 +20,22 @@ import UIKit
 /// <p>系统音量 HUD 不会出现：iOS 13+ 程序化改音量本来就不弹 HUD（只有侧键弹）。
 /// 播放页自己的百分比浮层就是反馈，不伪造系统 HUD。
 enum SystemVolume {
+    /*
+     * ★ 1×1 放在窗口内（不是 -2000 屏外）：slider 只有真正在窗口可见范围内
+     *   才会跟随系统音量更新（屏外时侧键改了它也不动，2026-12-08 真机实报
+     *   "侧键按了底栏不变"）。alpha 0.01 + 关闭交互，肉眼不可见、不吃触摸。
+     */
     private static let volumeView = MPVolumeView(
-        frame: CGRect(x: -2000, y: -2000, width: 40, height: 40)
+        frame: CGRect(x: 0, y: 0, width: 1, height: 1)
     )
     private static var retryCount = 0
+    /// 最近一次"我们自己写 slider"的时间：用来过滤自己写入产生的 KVO 回声
+    private static var lastWriteAt: CFTimeInterval = 0
     static func attach() {
         guard volumeView.superview == nil else { return }
         volumeView.alpha = 0.01
+        volumeView.isUserInteractionEnabled = false
+        volumeView.clipsToBounds = true
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.flatMap { $0.windows }.first(where: { $0.isKeyWindow })
             ?? scenes.first?.windows.first
@@ -41,8 +50,13 @@ enum SystemVolume {
         window.addSubview(volumeView)
         // 让 MPVolumeView 立刻建出内部 slider（不等下一帧，启动时就要能读音量）
         volumeView.layoutIfNeeded()
-        LaunchLog.write("system volume attached (slider=\(slider == nil ? "no" : "yes"))")
+        LaunchLog.write(
+            "system volume attached (slider=\(slider == nil ? "no" : "yes"), "
+            + "value=\(sliderPct.map(String.init) ?? "-"))")
     }
+
+    /// 刚写过 slider（500ms 内）：KVO 回声/轮询都要让路，别把中间值当成侧键。
+    static var recentlyWrote: Bool { CACurrentMediaTime() - lastWriteAt < 0.5 }
 
     private static var slider: UISlider? {
         attach()
@@ -86,6 +100,8 @@ enum SystemVolume {
         guard let s = slider else { return nil }
         return s.observe(\.value, options: [.new]) { _, change in
             guard let v = change.newValue else { return }
+            // 自己写 slider 引起的回声不推：拖动时中间值晚到会把底栏拽回去
+            guard !recentlyWrote else { return }
             handler(Int((v * 100).rounded()))
         }
     }
@@ -106,6 +122,7 @@ enum SystemVolume {
             LaunchLog.write("system volume: slider missing (write \(pct))")
             return
         }
+        lastWriteAt = CACurrentMediaTime()
         s.value = Float(max(0, min(100, pct))) / 100
         // 两个事件都发：不同 iOS 版本上 MPVolumeView 只认其中一个
         s.sendActions(for: .valueChanged)
