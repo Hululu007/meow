@@ -60,7 +60,6 @@ import {
   restoreSystemBrightness,
   setIosNavGesture,
   setIosVolumeHud,
-  setIosVolumeSession,
   iosPowerTimer,
   tvCancelPowerTimer,
   tvPowerTimerState,
@@ -8270,12 +8269,6 @@ onMounted(() => {
   ;(window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }).__meowVolumeChanged =
     onSystemVolumeChanged
   /*
-   * iOS：播放页期间激活 App 进程的音频会话，outputVolume 才有真值。
-   * WKWebView 的媒体在独立进程，不激活的话侧键音量恒读 0
-   * （2026-12-08 真机面板实证）。离开页面 onBeforeUnmount 释放。
-   */
-  if (isIosShell()) setIosVolumeSession(true)
-  /*
    * 锁屏/控制中心（2026-11-28）：网页路径把标题与播放动作交给 Media Session；
    * 端内原生播放由壳的 MPNowPlayingInfoCenter 负责（这两个函数内部已跳过）。
    */
@@ -9017,10 +9010,9 @@ onBeforeUnmount(() => {
   restoreSystemBrightness()
   // 恢复原生边缘返回手势（播放页里是关掉的）
   setIosNavGesture(true)
-  // 摘掉 MPVolumeView、释放为读侧键音量激活的会话
+  // 摘掉 MPVolumeView，把系统音量 HUD 还给其它页面
   if (volHudTimer) clearTimeout(volHudTimer)
   setIosVolumeHud(false)
-  setIosVolumeSession(false)
   {
     const w = window as unknown as { __meowIosActive?: () => void }
     if (w.__meowIosActive === iosActiveBridge) w.__meowIosActive = undefined
@@ -10188,7 +10180,7 @@ defineExpose({
       >
       <div
         data-tv-scope
-        class="pointer-events-auto mt-14 mb-2 w-full max-w-4xl max-h-[calc(100%-4rem)] select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:mt-16 sm:mb-0 sm:max-h-[58vh] sm:max-w-5xl sm:p-3"
+        class="pointer-events-auto mt-14 mb-2 w-full max-w-4xl max-h-[calc(100%_-_4rem)] select-text overflow-y-auto rounded-lg bg-black/80 p-2.5 font-mono text-[length:var(--fs-mini)] leading-relaxed text-ink shadow-2xl backdrop-blur-md sm:mt-16 sm:mb-0 sm:max-h-[calc(100%_-_4.5rem)] sm:max-w-5xl sm:p-3"
       >
         <div class="mb-1.5 flex items-center justify-between">
           <span class="font-sans text-[length:var(--fs-mini)] font-medium text-player">播放信息</span>

@@ -1062,24 +1062,6 @@ export function setIosVolumeHud(on: boolean): void {
   }
 }
 
-/**
- * 播放页挂载期间激活 App 进程的音频会话（只为读系统音量）。
- *
- * <p>WKWebView 的媒体播放跑在独立进程，App 会话不活跃时
- * `AVAudioSession.outputVolume` 恒为 0 —— 侧键音量读不到、底栏不动
- * （2026-12-08 真机面板实证「回推 0 次」）。离开播放页要放掉。
- */
-export function setIosVolumeSession(on: boolean): void {
-  try {
-    const b = (window as unknown as {
-      meowIos?: { setVolumeSession?: (v: boolean) => void }
-    }).meowIos
-    if (b && typeof b.setVolumeSession === 'function') b.setVolumeSession(on)
-  } catch {
-    /* 旧壳没有这个桥：忽略 */
-  }
-}
-
 /** iOS 原生倒计时（秒；0 = 取消）。返回是否交给了原生层。 */
 export function iosPowerTimer(seconds: number): boolean {
   try {

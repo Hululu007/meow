@@ -404,14 +404,6 @@ describe('控制层：切集 / 静音 / 弹幕（第三轮）', () => {
     expect(WEBVIEW).toContain('if let wv = message.webView { observedWebView = wv }')
   })
 
-  it('播放页激活 App 音频会话（WKWebView 媒体在独立进程，不激活读不到音量）', () => {
-    expect(BOOTSTRAP).toContain("op:'volumeSession'")
-    expect(BRIDGE).toContain('export function setIosVolumeSession')
-    expect(LAYER).toContain('setIosVolumeSession(true)')
-    expect(LAYER).toContain('setIosVolumeSession(false)')
-    expect(read(IOS, 'Meow', 'AudioSession.swift')).toContain('activateForVolume')
-  })
-
   it('弹幕：换集要换弹幕源（否则第 2 集还在飞第 1 集的弹幕）', () => {
     expect(BRIDGE).toContain("| 'dmUrl'")
     expect(PLAYER).toContain('case "dmUrl":')
