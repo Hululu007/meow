@@ -771,6 +771,14 @@ const muted = ref(getPrefs().muted ?? false)
  * （2026-12-08 实报：音量键静音后再恢复，宿主音量直接 100%）。
  */
 const lastAudiblePct = ref(0)
+/**
+ * 最近一次"本地写音量"的时间（滑块/手势/静音按钮）。
+ *
+ * 原生端（TV ContentObserver / iOS KVO+轮询）会把系统音量回推过来；它读到的值
+ * 可能比本地刚写的晚一两拍，回推会把正在拖的底栏拽回去（2026-12-08 真机实报
+ * "右侧滑动音量时底栏跟着滚"）。本地写入后 800ms 内忽略回推。
+ */
+let lastLocalVolumeAt = 0
 const dmOn = ref(getPrefs().danmaku)
 const dmCount = ref(0)
 /** 原始解析条数（含超出片长的部分）——「可用/共 N」里的 N */
@@ -5386,6 +5394,7 @@ function onHeatClick(e: MouseEvent) {
  */
 function applyVolumePct(pct: number, opts: { save?: boolean } = {}) {
   const p = Math.max(0, Math.min(100, Math.round(pct)))
+  lastLocalVolumeAt = Date.now()
   volume.value = p / 100
   if (p > 0) lastAudiblePct.value = p
   const v = video.value
@@ -5445,6 +5454,12 @@ function rememberSystemVolume(): number | null {
  */
 function onSystemVolumeChanged(pct: number, mutedFlag: boolean): void {
   if (!hasSystemVolume()) return
+  /*
+   * 本地刚写过音量（滑块/手势/静音按钮）的 800ms 内忽略原生回推：
+   * 原生读数可能滞后一两拍，回推会把正在拖的底栏拽回去（真机实报"跟着滚"）。
+   * 硬件键不受影响——下一次轮询/KVO 在 1s 内就会把真实值推上来。
+   */
+  if (Date.now() - lastLocalVolumeAt < 800) return
   const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)))
   if (p > 0) lastAudiblePct.value = p
   volume.value = p / 100
@@ -5465,8 +5480,18 @@ function toggleMute() {
    * **不动 volume.value**，否则"取消静音"就找不回原来的音量。
    */
   if (iosNative) {
-    muted.value = !muted.value
-    iosNativeCmd('mute', muted.value ? 1 : 0)
+    const next = !muted.value
+    muted.value = next
+    iosNativeCmd('mute', next ? 1 : 0)
+    /*
+     * 物理键静音（系统音量被侧键压到 0）时，原生侧没经过 mute 指令、
+     * 没记到 lastUnmutedVolume —— 只发 mute=0 恢复不了声音。用本地记的
+     * "最近可听音量"显式写回系统（有历史就用历史，没有才退 50%）。
+     */
+    if (!next) {
+      const restore = lastAudiblePct.value > 0 ? lastAudiblePct.value : 50
+      applyVolumePct(restore)
+    }
     savePrefs({ muted: muted.value, volume: volume.value }, { silent: true })
     return
   }
