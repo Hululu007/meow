@@ -40,6 +40,33 @@ enum AudioSession {
         wantPlayback = on
     }
 
+    /// 播放页挂载期间激活会话（只为读系统音量）。
+    ///
+    /// <p>WKWebView 的媒体播放跑在独立进程，App 进程的会话不活跃时
+    /// `outputVolume` 恒为 0（2026-12-08 真机面板实证「回推 0 次」）。
+    /// 激活后 outputVolume/KVO 才有真值，侧键音量才推得到底栏。
+    static func activateForVolume() {
+        guard configured else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            LaunchLog.write("audio session: active (volume watch)")
+        } catch {
+            LaunchLog.write("audio session volume activate failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// 离开播放页：放掉为读音量激活的会话。
+    static func releaseForVolume() {
+        guard configured else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(
+                false, options: [.notifyOthersOnDeactivation])
+            LaunchLog.write("audio session: released (volume watch)")
+        } catch {
+            LaunchLog.write("audio session volume release failed: \(error.localizedDescription)")
+        }
+    }
+
     /// 进后台：只有"页面说在播"才激活。没在播就不激活，
     /// 否则会把用户正在听的其他 App 音乐压掉（.playback 是非混音 category）。
     static func appDidEnterBackground() {

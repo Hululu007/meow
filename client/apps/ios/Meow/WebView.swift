@@ -198,6 +198,17 @@ struct WebView: UIViewRepresentable {
                     case "volume":
                         // 网页改不了 iOS 系统音量，交给 MPVolumeView（SystemVolume）
                         SystemVolume.set((dict["value"] as? NSNumber)?.intValue ?? 0)
+                    case "volumeSession":
+                        /*
+                         * 播放页挂载期间激活 App 进程的音频会话：
+                         * WKWebView 的媒体在独立进程，App 会话不活跃时
+                         * outputVolume 恒 0，侧键音量读不到（2026-12-08 实证）。
+                         */
+                        if dict["value"] as? Bool ?? false {
+                            AudioSession.activateForVolume()
+                        } else {
+                            AudioSession.releaseForVolume()
+                        }
                     case "playing":
                         // 播放状态上报：进后台时只有"在播"才激活音频会话
                         AudioSession.setPlaying(dict["value"] as? Bool ?? false)

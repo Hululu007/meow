@@ -60,6 +60,7 @@ import {
   restoreSystemBrightness,
   setIosNavGesture,
   setIosVolumeHud,
+  setIosVolumeSession,
   iosPowerTimer,
   tvCancelPowerTimer,
   tvPowerTimerState,
@@ -4281,16 +4282,22 @@ function scheduleSwipeHintHide(ms = 900) {
 
 /** 把当前手势值写进系统（拿不到系统接口时退回元素音量 / 只提示） */
 /**
- * 播放页整场接管音量 UI。
+ * 音量手势期间临时接管音量 UI（挂 MPVolumeView 写系统音量）。
  *
- * ★ 2026-12-08 真机第三轮：只在手势期间挂 1.2s 的话，侧键按下去 MPVolumeView
- *   不在视图里，slider 不更新、outputVolume 又读不到 —— 底栏永远不动。
- *   改成进播放页就常驻挂载（slider KVO 是 iOS 上最可靠的侧键音量源），
- *   系统音量 HUD 会被压掉，播放器自己的音量条/图标就是反馈；离开页面再摘。
+ * ★ 2026-12-08 真机定案：常驻挂 MPVolumeView 会压掉系统音量条，而侧键
+ *   并不会驱动它的 slider（面板实证「回推 0 次」）。改回手势期间挂 1.2s，
+ *   侧键的音量改由「播放页激活 App 音频会话 + outputVolume 轮询」读取，
+ *   系统音量条也能正常出现。
  */
+let volHudTimer: number | undefined
 function pulseVolumeHud() {
   if (!isIosShell()) return
   setIosVolumeHud(true)
+  if (volHudTimer) clearTimeout(volHudTimer)
+  volHudTimer = window.setTimeout(() => {
+    volHudTimer = undefined
+    setIosVolumeHud(false)
+  }, 1200)
 }
 
 function applySwipe(kind: 'volume' | 'brightness', pct: number) {
@@ -8263,10 +8270,11 @@ onMounted(() => {
   ;(window as unknown as { __meowVolumeChanged?: typeof onSystemVolumeChanged }).__meowVolumeChanged =
     onSystemVolumeChanged
   /*
-   * iOS：进播放页就常驻挂 MPVolumeView（见 pulseVolumeHud 注释）。
-   * 侧键要驱动底栏，slider 必须在视图里；离开页面时 onBeforeUnmount 会摘掉。
+   * iOS：播放页期间激活 App 进程的音频会话，outputVolume 才有真值。
+   * WKWebView 的媒体在独立进程，不激活的话侧键音量恒读 0
+   * （2026-12-08 真机面板实证）。离开页面 onBeforeUnmount 释放。
    */
-  if (isIosShell()) setIosVolumeHud(true)
+  if (isIosShell()) setIosVolumeSession(true)
   /*
    * 锁屏/控制中心（2026-11-28）：网页路径把标题与播放动作交给 Media Session；
    * 端内原生播放由壳的 MPNowPlayingInfoCenter 负责（这两个函数内部已跳过）。
@@ -9009,8 +9017,10 @@ onBeforeUnmount(() => {
   restoreSystemBrightness()
   // 恢复原生边缘返回手势（播放页里是关掉的）
   setIosNavGesture(true)
-  // 摘掉 MPVolumeView：把系统音量 HUD 还给其它页面
+  // 摘掉 MPVolumeView、释放为读侧键音量激活的会话
+  if (volHudTimer) clearTimeout(volHudTimer)
   setIosVolumeHud(false)
+  setIosVolumeSession(false)
   {
     const w = window as unknown as { __meowIosActive?: () => void }
     if (w.__meowIosActive === iosActiveBridge) w.__meowIosActive = undefined

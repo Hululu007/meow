@@ -363,6 +363,13 @@ final class Bootstrap: ObservableObject {
         js.append("window.meowIos.volumeHud=function(on){try{"
                   + "window.webkit.messageHandlers.meowIos.postMessage({op:'volumeHud',value:!!on})"
                   + "}catch(e){}}")
+        /*
+         * 播放页挂载期间激活 App 进程的音频会话（只为读 outputVolume）：
+         * WKWebView 的媒体在独立进程，App 会话不活跃时侧键音量读不到。
+         */
+        js.append("window.meowIos.setVolumeSession=function(on){try{"
+                  + "window.webkit.messageHandlers.meowIos.postMessage({op:'volumeSession',value:!!on})"
+                  + "}catch(e){}}")
         js.append("window.meowIos.brightness=\(SystemBrightness.current())")
         js.append("window.meowIos.getBrightness=function(){return window.meowIos.brightness||0}")
         js.append("window.meowIos.setBrightness=function(v){try{"
