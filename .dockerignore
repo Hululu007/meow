@@ -94,4 +94,5 @@ server/qqbot/.venv/
 server/qqbot/logs/
 server/qqbot/state/
 server/qqbot/.env
-server/qqbot/tests/
+server/qqbot/tests/*
+!server/qqbot/tests/kb_curate.py
