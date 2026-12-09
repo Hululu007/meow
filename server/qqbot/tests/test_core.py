@@ -46,6 +46,23 @@ class TextTest(unittest.TestCase):
             self.assertLessEqual(len(part), 100)
         self.assertIn("已截断", parts[-1])
 
+    def test_split_keeps_citation_block(self):
+        """实测：543 字答案被 500 硬切，第二条只剩一个链接；参考块必须整块保留。"""
+        body = "\n".join(f"{i}. 这一步的说明文字" for i in range(1, 30))
+        citation = "参考：\n1. 快速开始\nhttps://a.test/1\n2. 飞牛 fnOS\nhttps://a.test/2"
+        parts = split_reply(f"{body}\n\n{citation}", limit=200, max_segments=3)
+        self.assertTrue(any(citation in part for part in parts))
+
+    def test_split_merges_short_tail(self):
+        text = "第一段" + "啊" * 190 + "\nhttps://a.test/x"
+        parts = split_reply(text, limit=200, max_segments=3)
+        self.assertEqual(len(parts), 1)
+        self.assertTrue(parts[0].startswith("第一段"))
+
+    def test_split_single_message_when_fits(self):
+        text = "步骤" + "啊" * 500 + "\n参考：\n1. x\nhttps://a.test/1"
+        self.assertEqual(len(split_reply(text, limit=700, max_segments=3)), 1)
+
     def test_plainify(self):
         text = plainify("**步骤**：用 `docker compose pull`\n## 标题\n见 [升级说明](/guide/upgrade)")
         self.assertNotIn("**", text)

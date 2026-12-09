@@ -99,7 +99,7 @@ docker compose logs -f
 | `QQBOT_MAX_TURNS` | `50` | 每个 (群,人) 保留的对话轮数；完整传给模型 |
 | `QQBOT_SESSION_TTL` | `14400` | 会话闲置清理秒数（4 小时） |
 | `QQBOT_MAX_CHARS` | `1200` | 模型回答截断长度 |
-| `QQBOT_SEGMENT_LEN` | `500` | 单段长度 |
+| `QQBOT_SEGMENT_LEN` | `700` | 单段长度（「参考」整块不切，尾部过短会并回上一段） |
 | `QQBOT_MAX_SEGMENTS` | `3` | 最多回复几段 |
 | `QQBOT_GROUP_RATE` / `QQBOT_GROUP_BURST` | `1.0` / `3` | 群级令牌桶（每秒/突发） |
 | `QQBOT_USER_RATE` / `QQBOT_USER_BURST` | `0.34` / `2` | 用户级令牌桶（约 3 秒 1 条） |

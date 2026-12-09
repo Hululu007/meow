@@ -242,7 +242,7 @@ class Config:
             max_turns=_env_int("QQBOT_MAX_TURNS", 50),
             session_ttl=_env_int("QQBOT_SESSION_TTL", 14400),
             max_chars=_env_int("QQBOT_MAX_CHARS", 1200),
-            segment_len=_env_int("QQBOT_SEGMENT_LEN", 500),
+            segment_len=_env_int("QQBOT_SEGMENT_LEN", 700),
             max_segments=_env_int("QQBOT_MAX_SEGMENTS", 3),
             group_rate=_env_float("QQBOT_GROUP_RATE", 1.0),
             group_burst=_env_float("QQBOT_GROUP_BURST", 3.0),

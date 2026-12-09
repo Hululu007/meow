@@ -90,17 +90,8 @@ def format_reply(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
-def split_reply(text: str, limit: int = 500, max_segments: int = 3) -> list[str]:
-    """按行贪心切分，超长行硬切；超过段数上限时截断并标注。
-
-    QQ 群单条上限是 4500 字，但长文在群里没人看，所以默认 500 字 × 3 段。
-    """
-    text = (text or "").replace("\r\n", "\n").strip()
-    if not text:
-        return []
-    limit = max(80, int(limit))
-    max_segments = max(1, int(max_segments))
-
+def _split_body(text: str, limit: int) -> list[str]:
+    """按行贪心切分，超长行硬切。"""
     parts: list[str] = []
     buf = ""
     for line in text.split("\n"):
@@ -118,6 +109,42 @@ def split_reply(text: str, limit: int = 500, max_segments: int = 3) -> list[str]
             buf = candidate
     if buf:
         parts.append(buf)
+    return parts
+
+
+def split_reply(text: str, limit: int = 700, max_segments: int = 3) -> list[str]:
+    """分段回复：正文按行切，**「参考：」整块不切**，避免第二条只剩一个链接。
+
+    实测（2026-12-09）：543 字的安装步骤按 500 硬切，把「3. 下载与版本 + URL」
+    甩到第二条，群里看起来像“答案没说完”。QQ 单条上限 4500 字，700 字一段更稳。
+    """
+    text = (text or "").replace("\r\n", "\n").strip()
+    if not text:
+        return []
+    limit = max(80, int(limit))
+    max_segments = max(1, int(max_segments))
+
+    body, citation = text, ""
+    marker = text.rfind("\n参考：")
+    if marker >= 0:
+        body, citation = text[:marker].rstrip(), text[marker + 1 :].strip()
+    elif text.startswith("参考："):
+        body, citation = "", text.strip()
+
+    parts = _split_body(body, limit) if body else []
+    if citation:
+        if not parts:
+            parts = [citation]
+        elif len(parts[-1]) + len(citation) + 2 <= limit + 150:
+            # 参考块跟着上一段走，最多超出 limit 150 字（远低于 QQ 单条上限）。
+            parts[-1] = f"{parts[-1]}\n\n{citation}"
+        else:
+            parts.append(citation)
+
+    # 尾巴太短（一个链接/一行）就并回上一段，别单独发一条。
+    if len(parts) >= 2 and len(parts[-1]) < 60 and len(parts[-2]) + len(parts[-1]) + 1 <= limit + 150:
+        parts[-2] = f"{parts[-2]}\n{parts[-1]}"
+        parts.pop()
 
     if len(parts) > max_segments:
         tail = "…（回答较长，已截断，可在文档站搜索完整内容）"
