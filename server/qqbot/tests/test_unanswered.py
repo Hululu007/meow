@@ -95,3 +95,36 @@ class ForceReportTest(unittest.TestCase):
         self.assertEqual(store.maybe_report(record), "")
         with mock.patch.object(store, "_create_issue", return_value=(True, "https://x/9", 9)):
             self.assertEqual(store.maybe_report(record, force=True), "reported")
+
+
+class IssueSanitizeTest(unittest.TestCase):
+    def test_at_mention_neutralized(self):
+        import json
+        import tempfile
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = MissStore(Path(tmp.name) / "u.sqlite3", enabled=True, token="t")
+        self.addCleanup(store.close)
+        captured = {}
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"html_url": "https://x/1", "number": 1}).encode()
+
+        def fake_urlopen(req, timeout=20):
+            captured["payload"] = json.loads(req.data.decode("utf-8"))
+            return Resp()
+
+        with mock.patch("urllib.request.urlopen", fake_urlopen):
+            ok, _, _ = store._create_issue("@someone 转码失败怎么办", {"status": "no_hit", "top": "", "score": 0})
+        self.assertTrue(ok)
+        self.assertNotIn("@", captured["payload"]["title"])
+        self.assertIn("＠", captured["payload"]["body"])

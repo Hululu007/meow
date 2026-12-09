@@ -176,9 +176,11 @@ class MissStore:
         return int(row[0]) if row else 0
 
     def _create_issue(self, question: str, record: dict) -> tuple[bool, str, int | None]:
-        title = "[群答疑] " + " ".join(question.split())[:60]
+        # 群友文本进公开 issue：把 @ 换成全角，避免有人借提问 @ 到无关的人
+        safe = (question or "").replace("@", "＠")
+        title = "[群答疑] " + " ".join(safe.split())[:60]
         body = (
-            f"**群友问题**\n\n{question}\n\n"
+            f"**群友问题**\n\n{safe}\n\n"
             f"---\n"
             f"- 来源：QQ 群答疑机器人自动记录（不含用户身份）\n"
             f"- 时间：{time.strftime('%Y-%m-%d %H:%M')}\n"

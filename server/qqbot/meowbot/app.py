@@ -457,7 +457,7 @@ class MeowClient(botpy.Client):
                 return
 
             # 管理员手动提 issue：@MeowBot 提issue <问题>
-            if self.toolbox.is_admin(member_id):
+            if self.engine.toolbox.is_admin(member_id):
                 m = re.match(r"^提\s*issue\s+(.+)$", user_question, re.I)
                 if m and self.misses:
                     q = m.group(1).strip()
