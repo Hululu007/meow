@@ -38,14 +38,6 @@ param(
     # 它只在 pyrt.py / 依赖变化时才需要重打，跟主版本号走会让每次发版都白构建一次。
     [string]$PyrtVersion,
 
-    # 源导入镜像版本。真源 = deploy/docker/default-sources/source-pack.json 的 version。
-    # 独立版本线：源包（站点/jar/park-sources）更新跟主壳版本无关。
-    [string]$SourcesVersion,
-
-    # 源镜像 tag 已存在时仍强制重建。默认拒绝覆盖 —— 防止「号大但内容旧」静默
-    # 覆盖用户已经拉到的 tag（2.2.0/2.1.2 号段交叉就是这么乱的）。升版本才推新 tag。
-    [switch]$RebuildSources,
-
     [switch]$NoLatest,
     [switch]$DryRun,
     [switch]$SkipBuild,
@@ -118,21 +110,10 @@ if (-not $PyrtVersion -or $PyrtVersion -eq 'latest') {
 }
 if (-not $PyrtVersion) { $PyrtVersion = '0.1.0' }
 
-# 源导入镜像：version 真源在 source-pack.json（不是这里写死，也不是 .env 的 latest）。
-# ★ 曾经无真源 → 手工 tag 各推各的：2.2.0（12-03，两仓）比 2.1.2（12-08，三仓+park）
-#   号大但内容旧，OECT pin 了 2.2.0 就一直拿不到 18no。现在版本号只有一处可改。
-if (-not $SourcesVersion) {
-    $sp = Join-Path $root 'deploy\docker\default-sources\source-pack.json'
-    if (-not (Test-Path $sp)) { throw "找不到源包版本真源：$sp" }
-    $SourcesVersion = [string](([IO.File]::ReadAllText($sp, [Text.Encoding]::UTF8) | ConvertFrom-Json).version)
-}
-if (-not $SourcesVersion) { throw "source-pack.json 缺 version 字段，无法确定源镜像版本" }
-
 $webImage = "$User/${RepoPrefix}web"
 $apiImage = "$User/${RepoPrefix}apiserver"
 $drpyImage = "$User/${RepoPrefix}drpy"
 $pyrtImage = "$User/${RepoPrefix}pyrt"
-$sourcesImage = "$User/${RepoPrefix}sources"
 
 Write-Host ""
 Write-Host "镜像：" -ForegroundColor Cyan
@@ -140,13 +121,12 @@ Write-Host "  $webImage`:$Version"
 Write-Host "  $apiImage`:$Version"
 Write-Host "  $drpyImage`:$DrpyVersion  （独立版本线）"
 Write-Host "  $pyrtImage`:$PyrtVersion  （独立版本线）"
-Write-Host "  $sourcesImage`:$SourcesVersion  （独立版本线，真源 source-pack.json）"
 Write-Host "架构：$Platforms"
 Write-Host "模式：$(if ($DryRun) { '仅构建（不推送）' } else { '构建并推送' })"
 Write-Host ""
 
 # ── 检查 ──────────────────────────────────────────────────
-Write-Host "[1/6] 检查环境..." -ForegroundColor Yellow
+Write-Host "[1/5] 检查环境..." -ForegroundColor Yellow
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw "找不到 docker" }
 
@@ -195,13 +175,9 @@ docker buildx use $builder | Out-Null
 function Build-Push {
     param([string]$Dockerfile, [string]$Image, [string]$Label, [string]$Target,
           # 单独指定 tag。drpy 走独立版本线（$DrpyVersion），不跟主版本 $Version。
-          [string]$Tag,
-          # 构建 context。默认仓库根；sources 的 Dockerfile 用相对路径
-          # COPY default-sources/，context 必须是 deploy/docker。
-          [string]$Context)
+          [string]$Tag)
 
     if (-not $Tag) { $Tag = $Version }
-    if (-not $Context) { $Context = $root }
     Write-Host "[$Label] 构建 $Image`:$Tag" -ForegroundColor Yellow
 
     $buildArgs = @(
@@ -249,7 +225,7 @@ function Build-Push {
     else {
         $buildArgs += '--push'
     }
-    $buildArgs += $Context
+    $buildArgs += $root
 
     & docker @buildArgs
     if ($LASTEXITCODE -ne 0) { throw "$Label 构建失败" }
@@ -257,19 +233,19 @@ function Build-Push {
 
 # ── 构建 ──────────────────────────────────────────────────
 if (-not $SkipBuild) {
-    Write-Host "[2/6] 前端镜像..." -ForegroundColor Yellow
+    Write-Host "[2/5] 前端镜像..." -ForegroundColor Yellow
     $webTarget = if ($WebFromDist) { 'runtime-dist' } else { '' }
     if ($WebFromDist) { Write-Host "  使用宿主预构建 dist（--target runtime-dist）" -ForegroundColor DarkGray }
     Build-Push -Dockerfile (Join-Path $root 'deploy/docker/Dockerfile.web') -Image $webImage -Label 'web' -Target $webTarget
 
-    Write-Host "[3/6] 后端镜像..." -ForegroundColor Yellow
+    Write-Host "[3/5] 后端镜像..." -ForegroundColor Yellow
     Build-Push -Dockerfile (Join-Path $root 'deploy/docker/Dockerfile.apiserver') -Image $apiImage -Label 'apiserver'
 
     # drpy 运行时：没有它，配置里 200+ 个 .js 源在容器部署下全判不可用
     # ★ drpy 走独立版本线（$DrpyVersion），与主版本无关 → 大多数发版它内容不变。
     #   已存在的 tag 直接跳过：省掉 1/3 的镜像构建时间。改了 Dockerfile.drpy 或
     #   drpy 源码时要**升 DrpyVersion**（这是本仓库既有约定），否则会被这里跳过。
-    Write-Host "[4/6] drpy 镜像..." -ForegroundColor Yellow
+    Write-Host "[4/5] drpy 镜像..." -ForegroundColor Yellow
     $drpyTag = "$drpyImage`:$DrpyVersion"
     $drpyExists = $false
     if (-not $RebuildDrpy) {
@@ -286,7 +262,7 @@ if (-not $SkipBuild) {
     # pyrt 运行时：.py 源本地执行 + .js 转发给 drpy。没有它 apiserver 的
     # jsRuntime 指向一个不存在的容器，两种脚本源一律 Connection refused。
     # 与 drpy 同样走独立版本线 + 已存在则跳过（升 PyrtVersion 才重打）。
-    Write-Host "[5/6] pyrt 镜像..." -ForegroundColor Yellow
+    Write-Host "[5/5] pyrt 镜像..." -ForegroundColor Yellow
     $pyrtTag = "$pyrtImage`:$PyrtVersion"
     $pyrtExists = $false
     if (-not $RebuildPyrt) {
@@ -299,34 +275,10 @@ if (-not $SkipBuild) {
     else {
         Build-Push -Dockerfile (Join-Path $root 'deploy/docker/Dockerfile.pyrt') -Image $pyrtImage -Label 'pyrt' -Tag $PyrtVersion
     }
-
-    # 源导入镜像：静态 nginx + default-sources，版本来自 source-pack.json。
-    # ★ 与 drpy/pyrt 不同：tag 已存在默认**拒绝**而不是跳过 —— 静默跳过会让人
-    #   以为"新版本推出去了"，实际用户拉到的还是旧 tag（2.2.0 号大内容旧的事故）。
-    #   要重打同版本必须显式 -RebuildSources，正常流程只靠升 source-pack.json 的 version。
-    Write-Host "[6/6] 源导入镜像..." -ForegroundColor Yellow
-    $sourcesTag = "$sourcesImage`:$SourcesVersion"
-    $sourcesExists = $false
-    if (-not $RebuildSources) {
-        & docker buildx imagetools inspect $sourcesTag *> $null
-        $sourcesExists = ($LASTEXITCODE -eq 0)
-    }
-    if ($sourcesExists) {
-        throw "$sourcesTag 已存在（远端已有该版本）。源包内容有更新就升 source-pack.json 的 version；确需重打同版本加 -RebuildSources。"
-    }
-    # 私有源文件：Dockerfile.sources / nginx.sources.conf / default-sources/* 只在私仓/本机。
-    # 公开壳仓库没有这些文件 → 跳过并明确提示（CI 的公开 job 不该在这里失败）。
-    $sourcesDockerfile = Join-Path $root 'deploy/docker/Dockerfile.sources'
-    if (-not (Test-Path $sourcesDockerfile)) {
-        Write-Host "  跳过：公开壳无 Dockerfile.sources（源镜像由私仓线构建）" -ForegroundColor DarkYellow
-    }
-    else {
-        Build-Push -Dockerfile $sourcesDockerfile -Image $sourcesImage -Label 'sources' -Tag $SourcesVersion -Context (Join-Path $root 'deploy/docker')
-    }
 }
 
 # ── 结果 ──────────────────────────────────────────────────
-Write-Host "[6/6] 完成" -ForegroundColor Yellow
+Write-Host "[5/5] 完成" -ForegroundColor Yellow
 
 if ($DryRun) {
     Write-Host ""
@@ -341,7 +293,7 @@ Write-Host "已推送：" -ForegroundColor Green
 # 下会直接抛异常，而这里只想知道"能不能读到"。
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-foreach ($pair in @(@($webImage, $Version), @($apiImage, $Version), @($drpyImage, $DrpyVersion), @($pyrtImage, $PyrtVersion), @($sourcesImage, $SourcesVersion))) {
+foreach ($pair in @(@($webImage, $Version), @($apiImage, $Version), @($drpyImage, $DrpyVersion), @($pyrtImage, $PyrtVersion))) {
     $img = $pair[0]; $tag = $pair[1]
     Write-Host "  $img`:$tag"
     $inspect = docker buildx imagetools inspect "$img`:$tag" 2>&1 | Out-String
@@ -360,4 +312,3 @@ Write-Host ""
 Write-Host "别人拉取（Docker 自动选架构）：" -ForegroundColor Cyan
 Write-Host "  docker pull $webImage`:$Version"
 Write-Host "  docker pull $apiImage`:$Version"
-Write-Host "  docker pull $sourcesImage`:$SourcesVersion"

@@ -122,7 +122,7 @@ Check '全库脚本已被清单覆盖' {
         'deploy\scripts\check-plugin-versions.ps1',  # CI 专用：插件改了源码但没升版本的守卫
         'deploy\scripts\gen-history.ps1'             # CI 专用：生成 updates/history.json
         'deploy\scripts\gen-altstore-source.ps1'     # CI 专用：生成侧载商店源清单 altstore-source.json
-
+        'deploy\scripts\build-push-sources.ps1'      # 私仓专用：源导入镜像（独立版本线，不在 CI 链）
     )
 
     # 只扫「可能放脚本的目录」，不递归全库：-Recurse + Include 实测 10 秒，
