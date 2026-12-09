@@ -3,6 +3,10 @@
 </p>
 
 <p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
   <a href="https://upchr.github.io/meow/">文档站</a>
   ·
   <a href="https://github.com/upchr/meow/releases">下载</a>
