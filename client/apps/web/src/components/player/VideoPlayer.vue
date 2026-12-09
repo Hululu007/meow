@@ -958,6 +958,8 @@ function restart() {
   // 重播是明确的"从头"：别让上一次刷新挂起的续播位置捣乱
   resumeAfterReload = 0
   v.currentTime = 0
+  // 同 seekTo：ref 不同步会让 inIntro 读到旧位置，片头跳过判据失真
+  currentTime.value = 0
   // play() 在部分环境（jsdom / 旧浏览器）不返回 Promise，直接 .catch 会炸
   safePlay(v)
   clearResume()
@@ -1022,6 +1024,18 @@ function seekTo(sec: number) {
   const d = v.duration
   if (Number.isFinite(d) && d > 0) target = Math.min(target, d - 1)
   v.currentTime = Math.max(0, target)
+  /*
+   * ★ 必须同步 currentTime 响应式 ref（2026-12-09「续播被片头跳过覆盖」）。
+   *
+   * 续播链路是：loadedmetadata → emit('loaded') → 父组件 applyResume →
+   * seekTo(历史位置) → posReady=true。`inIntro` 用 `currentTime.value < 片头秒`
+   * 判定，而 currentTime.value 平时只由 timeupdate（约 4 次/秒）刷新。
+   * seekTo 只写元素、不写 ref 时，posReady 置真那一刻 ref 仍是 0 →
+   * `inIntro` 误判为"在片头区间"→ 倒计时/立即跳 → 把刚续播到的位置
+   * 又拉回片头结束点。关闭片头跳过时 inIntro 恒 false，所以看起来"正常"。
+   * userSeek 早已同步（2026-12-04 修），seekTo 是漏掉的那条。
+   */
+  currentTime.value = Math.max(0, target)
   syncDm()
 }
 
@@ -1175,6 +1189,8 @@ function seekBy(sec: number) {
   if (!v) return
   const d = v.duration || 0
   v.currentTime = Math.max(0, Math.min(d || Infinity, v.currentTime + sec))
+  // 同步 ref：媒体键 ±10s 也是"位置突变"，inIntro/inOutro 不能读旧值
+  currentTime.value = v.currentTime
 }
 
 /**
@@ -2607,6 +2623,8 @@ function tryNudgeOverHole(): boolean {
   holeNudges++
   try {
     v.currentTime = target + 0.05
+    // 补洞是位置突变（可能跨过片头/片尾边界），ref 跟上，避免 inIntro 读旧值
+    currentTime.value = target + 0.05
   } catch {
     return false
   }
@@ -5213,7 +5231,11 @@ function onLoaded() {
     const at = resumeAfterReload
     resumeAfterReload = 0
     const cap = duration.value > 1 ? duration.value - 1 : at
-    if (at <= cap) v.currentTime = at
+    if (at <= cap) {
+      v.currentTime = at
+      // 同 seekTo：位置必须在 posReady 之前同步到 ref，否则 inIntro 用 0 误判
+      currentTime.value = at
+    }
   }
   /*
    * 父组件要求的外部跳转（token 过期换新地址后续播）：
@@ -5224,6 +5246,8 @@ function onLoaded() {
     const cap = duration.value > 1 ? duration.value - 0.5 : want
     try {
       v.currentTime = Math.min(want, cap)
+      // 同上：同步 ref，避免片头跳过把换线续播位置覆盖掉
+      currentTime.value = Math.min(want, cap)
     } catch {
       /* seek 失败不影响播放 */
     }
@@ -9350,6 +9374,8 @@ function maybeKeepPlayingInBackground() {
       if (posBeforeHide > 5 && el.currentTime < posBeforeHide - 5 && el.readyState >= 1) {
         try {
           el.currentTime = posBeforeHide
+          // 同 seekTo：后台恢复也是位置突变，ref 不同步会让片头判据读到 0
+          currentTime.value = posBeforeHide
           bgLog(`bg replay seek ${el.currentTime.toFixed(1)}→${posBeforeHide.toFixed(1)}`)
         } catch {
           /* seek 不了就照常播 */
@@ -9432,6 +9458,8 @@ function applyRestoreSeek(el: HTMLVideoElement) {
   bgLog(`restore seek ct=${el.currentTime.toFixed(1)} → ${restorePos.toFixed(1)} rd=${el.readyState}`)
   try {
     el.currentTime = restorePos
+    // 同 seekTo：回前台恢复也是位置突变，ref 不同步会让片头判据读到 0
+    currentTime.value = restorePos
   } catch {
     /* 流不允许 seek 就算了，至少别停在 0 */
   }
