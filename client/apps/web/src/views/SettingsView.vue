@@ -2914,6 +2914,14 @@ function onCfgUrlInput() {
   if (p && cfgUrl.value.trim() !== p.url) cfgPreview.value = null
 }
 const cfgBusy = ref(false)
+/**
+ * 读取预览的后台进度（"读取配置（已 12 秒）"）。
+ *
+ * <p>读取改成后台任务 + 轮询后，慢源（防火墙拦出站 / 多仓双抓）可能要几十秒；
+ * 只把按钮变成"读取中…"用户不知道是在干活还是卡死。确认导入那边用的是全局
+ * 遮罩，读取不该盖整页，所以只在按钮旁边挂一行阶段文字。
+ */
+const cfgReadPhase = ref('')
 const cfgMsg = ref('')
 const cfgMsgOk = ref(false)
 const cfgSkipped = ref<ConfigSkippedSite[]>([])
@@ -3725,6 +3733,7 @@ async function doPreviewImport(urlOverride?: string) {
     return
   }
   cfgBusy.value = true
+  cfgReadPhase.value = ''
   cfgMsg.value = ''
   cfgSkipped.value = []
   cfgPreview.value = null
@@ -3732,11 +3741,32 @@ async function doPreviewImport(urlOverride?: string) {
   cfgPending.value = []
   cfgJars.value = []
   try {
-    const r = await importConfig(url, {
+    /*
+     * 读取也走后台任务 + 轮询（2026-12-09 真机报障「点读取完全没反应」）。
+     *
+     * 同步 POST 下，慢源（防火墙拦出站 / 多仓双抓 / GitHub 走加速候选）
+     * 一抓就是 30~120 秒，客户端（WKWebView / 飞牛网关）先断开，服务端
+     * 写响应抛 Broken pipe，界面只能干等或毫无反馈。确认导入早就改成了
+     * 后台线程（ApiServer.startImportJob），读取这条路一直没跟上。
+     */
+    const started = await importConfig(url, {
       mode: importMode.value,
       onConflict: importConflict.value,
       dryRun: true,
+      background: true,
     })
+    if (!started.ok) {
+      cfgMsgOk.value = false
+      cfgMsg.value = started.msg || '读取配置失败'
+      return
+    }
+    if (started.already) {
+      cfgMsgOk.value = false
+      cfgMsg.value = '已有读取/导入任务在跑，请稍等再试'
+      return
+    }
+    // 新后端回 pending:true；老后端不支持 background，直接给完整预览
+    const r = started.pending ? await waitPreviewJob() : started
     if (!r.ok) {
       cfgMsgOk.value = false
       cfgMsg.value = r.msg || '读取配置失败'
@@ -3826,6 +3856,44 @@ async function doPreviewImport(urlOverride?: string) {
     cfgMsg.value = e?.message || String(e)
   } finally {
     cfgBusy.value = false
+    cfgReadPhase.value = ''
+  }
+}
+
+/**
+ * 轮询后台"读取预览"，直到有结果（或超时）。
+ *
+ * <p>与 {@link waitImportJob} 分开：读取不写盘、不该挂全局遮罩，也不需要
+ * "站点已导入；源 jar 转换中"那套文案。进度只写 cfgReadPhase，显示在读取
+ * 按钮旁边；失败信息照旧走 cfgMsg（卡片外那份兜底会把它显示出来）。
+ */
+async function waitPreviewJob(): Promise<ConfigImportResult> {
+  const started = Date.now()
+  let lastErr = ''
+  for (;;) {
+    const elapsed = Date.now() - started
+    // 后端抓取有硬上限（15s × 候选数 × UA 次数），正常远小于 5 分钟；
+    // 超时只说明后端线程异常，提示用户稍后重试，不假装成功。
+    if (elapsed > 300_000) {
+      throw new Error(
+        `读取超时（后台仍在跑，稍后重试）${lastErr ? '：' + lastErr : ''}`,
+      )
+    }
+    try {
+      const s = await getImportJobState()
+      lastErr = ''
+      if (s.pending || s.state === 'running' || s.state === 'converting') {
+        cfgReadPhase.value = s.phase
+          ? `${s.phase}（已 ${Math.round(elapsed / 1000)} 秒）`
+          : `已 ${Math.round(elapsed / 1000)} 秒`
+      } else {
+        return s
+      }
+    } catch (e: any) {
+      // 单次轮询失败不判死：后端正忙时 GET 也可能超时，下一轮继续
+      lastErr = e?.message || String(e)
+    }
+    await new Promise((r) => setTimeout(r, 900))
   }
 }
 
@@ -8267,6 +8335,10 @@ onBeforeUnmount(() => {
         >
           {{ cfgBusy ? '读取中…' : '读取' }}
         </button>
+        <!-- 读取是后台任务：慢源下几十秒，光"读取中…"看不出在干活还是卡死 -->
+        <span v-if="cfgBusy && cfgReadPhase" class="text-[11px] text-ink-3">
+          {{ cfgReadPhase }}
+        </span>
       </div>
 
       <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-3">
@@ -8631,6 +8703,22 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+
+      <!--
+        读取失败的兜底提示（2026-12-09 真机报障「点读取完全没反应」）。
+
+        预览卡是 `v-if="cfgPreview"`，读取失败时 cfgPreview 一直是 null，
+        卡内那份 cfgMsg 就永远不渲染 —— 地址校验失败、后端 502、连接被掐，
+        用户全都看不到，按钮又已经恢复成「读取」，看起来就是点了没反应。
+        这一份只兜「没有预览卡 + 非成功态」的消息；成功/导入中的提示仍留在
+        卡内紧贴「写入中…」按钮（2026-12-05 的位置要求不动）。
+      -->
+      <p
+        v-if="cfgMsg && !cfgPreview && !cfgMsgOk"
+        class="mt-2 text-[11px] leading-relaxed text-hot"
+      >
+        {{ cfgMsg }}
+      </p>
 
       <!-- 导入后的出站体检结论（后台异步跑完才出现）：飞牛防火墙拦出站时
            这一条比"导入成功但源都搜不到"有用得多。 -->

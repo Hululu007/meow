@@ -2245,6 +2245,14 @@ export interface ConfigImportResult {
    * 这期间直连站/原生站可用，jar 站等转换完成自动可用。
    */
   deferred?: boolean
+  /**
+   * true = 已有一个后台任务在跑，这次请求没有启动新任务。
+   *
+   * <p>读取/导入共用一条后台通道：上一次请求被客户端断开但服务端还在跑时，
+   * 再点一次会拿到这个标记。调用方应当提示"稍等再试"，不能把旧任务的结果
+   * 当成这次的结果。
+   */
+  already?: boolean
 }
 
 /** 导入前的配置快照。`exists:false` 表示没有可回滚的版本。 */
@@ -2376,7 +2384,12 @@ export async function importConfig(
  * 会让循环误以为导入没发生。
  */
 export async function getImportJobState(): Promise<ConfigImportResult> {
-  return request<ConfigImportResult>('/api/config/import', { timeout: 20_000 })
+  /*
+   * ?job=1 = 取"后台任务的结果"：预览任务的结果存在 lastJobResult，
+   * 与 lastImport（上次导入摘要）分开存 —— 不带这个参数时后端仍回摘要。
+   * 老后端忽略未知查询参数，行为不变。
+   */
+  return request<ConfigImportResult>('/api/config/import?job=1', { timeout: 20_000 })
 }
 
 // ---------------------------------------------------------------- 出站体检（egress）

@@ -13720,7 +13720,29 @@ public class ApiServer {
      * 结构正常，只是没数据），必须用桌面 Chrome 的完整 UA 才有结果。
      * 这类"静默空结果"最难定位，所以显式留一个入口。
      */
+    /**
+     * fetchText 的结果：文本 + "连接层是否失败"。
+     *
+     * <p>为什么要这个标记：配置抓取会对同一地址换 UA 重试（少数站只认浏览器 UA）。
+     * 但**超时 / DNS / TLS 全挂**属于连接层失败，换 UA 只会再等一轮超时
+     * （2026-12-09：4 候选 × 2 UA × 15s = 120s，正好撞前端超时）。
+     * HTTP 4xx 才是"UA 被挡"的信号，那种才值得换 UA 重试。
+     */
+    private static final class FetchOut {
+        final String text;
+        final boolean netFail;
+
+        FetchOut(String text, boolean netFail) {
+            this.text = text;
+            this.netFail = netFail;
+        }
+    }
+
     private static String fetchText(String url, int timeout, String referer, String ua) {
+        return fetchTextOut(url, timeout, referer, ua).text;
+    }
+
+    private static FetchOut fetchTextOut(String url, int timeout, String referer, String ua) {
         try {
             // 强制 DoH：弹幕站被系统 DNS 解析成 TUN 的 fake-ip（198.18.x.x）时
             // 直连必然超时，与源的存活状态无关。这里不看 safeDns 开关。
@@ -13759,7 +13781,8 @@ public class ApiServer {
             }
             if (code >= 400) {
                 c.disconnect();
-                return null;
+                // HTTP 错误不是连接层失败：换 UA 有可能拿到 200（UA 分流站点）
+                return new FetchOut(null, false);
             }
             InputStream in = c.getInputStream();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -13768,11 +13791,11 @@ public class ApiServer {
             while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
             in.close();
             c.disconnect();
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            return new FetchOut(new String(out.toByteArray(), StandardCharsets.UTF_8), false);
         } catch (Exception e) {
             System.out.println("[fetch] " + url + " -> " + e.getClass().getSimpleName()
                     + ": " + e.getMessage());
-            return null;
+            return new FetchOut(null, true);
         }
     }
 
@@ -13826,12 +13849,21 @@ public class ApiServer {
      * `Mozilla/5.0` 会永远导入失败，且报错看起来像“网页不是 JSON”。
      */
     private static String fetchConfigText(String url, int timeout) {
-        String t = decodeConfigText(fetchText(url, timeout, null, "okhttp/3.12.0"));
-        if (looksLikeJson(t)) return t;
+        FetchOut t = fetchTextOut(url, timeout, null, "okhttp/3.12.0");
+        String tt = decodeConfigText(t.text);
+        if (looksLikeJson(tt)) return tt;
+        /*
+         * 连接层失败（超时 / DNS / TLS）换 UA 不会改变结果，直接返回，
+         * 省掉一轮 15 秒 —— 4 候选 × 2 UA = 120 秒就是这么叠出来的
+         * （2026-12-09 真机：正好撞上前端 120s 超时 → Broken pipe）。
+         * HTTP 4xx 才可能是"APK UA 被挡"，那种继续换浏览器 UA 试。
+         */
+        if (t.netFail) return tt;
         // 少数站反过来：APK UA 被挡，浏览器 UA 才给 JSON/普通配置。各试一次。
-        String b = decodeConfigText(fetchText(url, timeout, null, "Mozilla/5.0"));
-        if (looksLikeJson(b)) return b;
-        return t != null && !t.trim().isEmpty() ? t : b;
+        FetchOut b = fetchTextOut(url, timeout, null, "Mozilla/5.0");
+        String bb = decodeConfigText(b.text);
+        if (looksLikeJson(bb)) return bb;
+        return tt != null && !tt.trim().isEmpty() ? tt : bb;
     }
 
     private static boolean looksLikeJson(String s) {
@@ -17907,6 +17939,17 @@ public class ApiServer {
     private static volatile long importJobStartedAt;
 
     /**
+     * 最近一次后台任务的类型与结果：preview（读取预览）| import（确认导入）。
+     *
+     * <p>为什么单独存：预览以前是同步 POST，慢源下 WKWebView/网关先断开 →
+     * Broken pipe（2026-12-09 真机报障「点读取完全没反应」）。改成后台任务后，
+     * 轮询 GET 必须能拿到**预览**的结果；但不能覆盖 lastImport —— 那份是
+     * "上次导入"摘要（设置页挂载时回显），被一次预览冲掉会让用户以为没导入过。
+     */
+    private static volatile String importJobKind = "";
+    private static volatile JSONObject lastJobResult;
+
+    /**
      * 后台导入当前在做什么（读配置 / 下载并转换源 jar / 写入配置）。
      *
      * <p>为什么要有：iOS 的 Zero 解释执行下，dex2jar 一次 1~2 分钟。只报
@@ -17950,8 +17993,11 @@ public class ApiServer {
          * 外层把它当成"成功"，state 变 done 而一样都没导入（实测踩到）。
          */
         String jobBody = body;
+        boolean previewJob = false;
         try {
             JSONObject jb = new JSONObject(body);
+            // dryRun 的任务是"读取预览"，结果进 lastJobResult，不碰 lastImport
+            previewJob = jb.optBoolean("dryRun", false);
             jb.remove("background");
             /*
              * 标记"这批由后台线程处理"：handleConfigImport 看到它就把 jar 转换
@@ -17964,14 +18010,16 @@ public class ApiServer {
             // body 不是 JSON：交给 handleConfigImport 报 400
         }
         final String effectiveBody = jobBody;
+        final boolean isPreviewJob = previewJob;
         synchronized (IMPORT_LOCK) {
             if ("running".equals(importJobState)) {
                 return new JSONObject().put("ok", true).put("pending", true)
                         .put("already", true).toString();
             }
             importJobState = "running";
+            importJobKind = isPreviewJob ? "preview" : "import";
             importJobStartedAt = System.currentTimeMillis();
-            importJobPhase = "读取配置";
+            importJobPhase = isPreviewJob ? "读取配置" : "读取配置";
         }
         Thread worker = new Thread(() -> {
             core.MemoryExchange mx = new core.MemoryExchange("/api/config/import", "POST", effectiveBody);
@@ -17980,8 +18028,9 @@ public class ApiServer {
                 if (mx.responseCode() == 202) {
                     // 兜底：真进了"又开始一个后台任务"的死循环，别把它当成功
                     importJobState = "error";
-                    lastImport = new JSONObject().put("ok", false)
+                    JSONObject err = new JSONObject().put("ok", false)
                             .put("msg", "后台导入没有执行（background 标记未被清除）");
+                    if (isPreviewJob) lastJobResult = err; else lastImport = err;
                     return;
                 }
                 JSONObject res = mx.responseJson();
@@ -17989,9 +18038,14 @@ public class ApiServer {
                     res = new JSONObject().put("ok", false)
                             .put("msg", "导入线程没有产出 JSON 响应（HTTP " + mx.responseCode() + "）");
                 }
-                // 成功路径里 handleConfigImport 已经把 lastImport 设成完整结果；
-                // 失败路径（4xx/5xx）的响应体就是错误对象，也要让 GET 读得到。
-                if (!res.optBoolean("ok")) lastImport = res;
+                /*
+                 * 成功路径里 handleConfigImport 已经把 lastImport 设成完整结果；
+                 * 失败路径（4xx/5xx）的响应体就是错误对象，也要让 GET 读得到。
+                 * 预览任务一律进 lastJobResult：它没有 imported 字段，
+                 * 不能覆盖"上次导入"摘要（设置页挂载时回显那份）。
+                 */
+                if (isPreviewJob) lastJobResult = res;
+                else if (!res.optBoolean("ok")) lastImport = res;
                 if (res.optBoolean("ok") && res.optBoolean("deferred")) {
                     // 站点表已经落盘；转换继续在**同一个后台线程**里跑完
                     importJobState = "converting";
@@ -18005,7 +18059,8 @@ public class ApiServer {
             } catch (Throwable err) {
                 importJobState = "error";
                 try {
-                    lastImport = new JSONObject().put("ok", false).put("msg", String.valueOf(err));
+                    JSONObject e = new JSONObject().put("ok", false).put("msg", String.valueOf(err));
+                    if (isPreviewJob) lastJobResult = e; else lastImport = e;
                 } catch (Exception ignored) {
                     // org.json 的 put 声明了受检异常；这里已经在错误路径上，别再抛
                 }
@@ -19589,6 +19644,19 @@ public class ApiServer {
     private static void handleConfigImport(HttpExchange ex) throws Exception {
         if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
             JSONObject cur = lastImport;
+            /*
+             * 读取预览也走后台任务（2026-12-09）：结果单独放 lastJobResult，
+             * 不覆盖 lastImport（那份是"上次导入"摘要，挂载时回显）。
+             *
+             * 只有轮询方带 ?job=1 才读 lastJobResult：设置页挂载时的
+             * getLastConfigImport 不带这个参数，仍拿 lastImport —— 否则一次
+             * 预览就会让"上次导入"摘要消失（预览没有 imported 字段）。
+             */
+            Map<String, String> jq = query(ex);
+            if ("1".equals(jq.get("job"))
+                    && "preview".equals(importJobKind) && lastJobResult != null) {
+                cur = lastJobResult;
+            }
             JSONObject out = cur == null ? new JSONObject() : new JSONObject(cur.toString());
             if (cur == null) {
                 out.put("ok", true);
