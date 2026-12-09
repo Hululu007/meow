@@ -80,6 +80,39 @@ HELP_TEXT = (
     "评价：引用我的回复，只发「赞」或「踩」就行"
 )
 
+HELP_TEMPLATE = (
+    "我在。这样用：\n"
+    "1. 从 @ 列表里选中 MeowBot，再写问题（手打 @ 不会触发）\n"
+    "2. 可以问：导入源包、播不了、片库、转码、TV 遥控器、备份\n"
+    "3. 引用我的回复、只发「赞」或「踩」，就能评价这次回答\n"
+    "4. 文档没覆盖的问题我会记下来，后续补文档"
+)
+
+QUOTE_UNSEEN_TEMPLATE = (
+    "你引用的那条消息我看不到内容（QQ 不提供按 id 取历史消息）。\n"
+    "把那条消息的文字或截图重发一次就行；也可以直接 @ 我描述问题。\n\n"
+    "用法：从 @ 列表选中 MeowBot 再提问；引用我的回复发「赞/踩」可评价。"
+)
+
+_GENERIC_RE = re.compile(
+    r"^(这是什么(内容|意思)?|这个是什么|这个什么意思|什么意思|在吗|你好|有人吗|"
+    r"help|帮助|赞|踩|👍|👎|[?？!！。.]+)$"
+)
+
+
+def _is_generic(text: str) -> bool:
+    return bool(_GENERIC_RE.match("".join((text or "").split())))
+
+
+def _refs_text(text: str) -> str:
+    """从回答里抽出「参考：」块，给图片消息补一条可点击的链接文本。"""
+    idx = (text or "").rfind("参考：")
+    if idx < 0:
+        return ""
+    block = text[idx:].strip()
+    lines = [line.strip() for line in block.splitlines() if line.strip()]
+    return "\n".join(lines)[:500]
+
 
 class SeenSet:
     """消息去重：网关重投或多分片可能让同一 msg_id 到达两次。"""
@@ -263,6 +296,16 @@ class MeowClient(botpy.Client):
             self.recent.put(message.group_openid, sent_id, "bot", text[:300], 0)
             if self.feedback and question:
                 self.feedback.record_answer(message.group_openid, sent_id, question, status)
+        # 图片里的链接点不了：补一条纯文本参考（seq=2），失败不影响图片
+        refs = _refs_text(text)
+        if refs:
+            try:
+                sent_refs = await message.reply(content=refs, msg_seq=2)
+                rid = (sent_refs or {}).get("id") if isinstance(sent_refs, dict) else getattr(sent_refs, "id", "")
+                if rid:
+                    self.recent.put(message.group_openid, rid, "bot", refs, 0)
+            except Exception:
+                log.warning("补发参考链接失败 group=%s", message.group_openid, exc_info=True)
         log.info("已发卡片图 group=%s bytes=%s", message.group_openid, len(png))
         return True
 
@@ -369,6 +412,24 @@ class MeowClient(botpy.Client):
                 )
                 return
 
+            # 泛问/无效内容：走固定模板，别让模型自由发挥
+            # （实测会回“收到，有具体问题再发我”+ 三条随机参考，反而更糊）
+            if _is_generic(user_question):
+                ref_id, ref_idx = reference(data)
+                text = QUOTE_UNSEEN_TEMPLATE if (quoted is None and (ref_id or ref_idx)) else HELP_TEMPLATE
+                await self._send(message, text, prefer_image=False)
+                event_log.event(event="help", group=group_id, user=member_id, reason="generic")
+                if self.interactions:
+                    self.interactions.record(
+                        group=group_id,
+                        user=member_id,
+                        question=user_question,
+                        status="help",
+                        delivery="text",
+                        quote=via,
+                    )
+                return
+
             bundle = await asyncio.to_thread(
                 attach.collect, self.config, getattr(message, "attachments", []) or []
             )
@@ -422,6 +483,7 @@ class MeowClient(botpy.Client):
                     images=len(images),
                     delivery=delivery,
                     quote=via,
+                    answer=answer.text,
                 )
 
             if status == "no_hit" and self.misses:
@@ -553,11 +615,17 @@ def main():
             docs_root = bundled
         else:
             raise SystemExit(f"文档目录不存在：{docs_root}")
+    # 人工沉淀的真实问答放 state/faq/*.md，以 faq/ 前缀并入索引（权重 1.9）
+    try:
+        config.faq_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        log.warning("FAQ 目录不可写：%s（%s）", config.faq_root, exc)
     store = DocStore(
         docs_root,
         embedder=Embedder(config, config.state_dir) if config.embed_enabled else None,
         weight=config.embed_weight,
         candidates=config.embed_top,
+        extra_roots=[config.faq_root],
     )
     if not store.chunks:
         raise SystemExit(f"文档目录没有可索引的 .md：{docs_root}")

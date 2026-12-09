@@ -39,12 +39,19 @@ class InteractionStore:
                 images       INTEGER NOT NULL DEFAULT 0,
                 delivery     TEXT NOT NULL DEFAULT '',
                 quote        TEXT NOT NULL DEFAULT '',
-                note         TEXT NOT NULL DEFAULT ''
+                note         TEXT NOT NULL DEFAULT '',
+                answer       TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_interactions_ts ON interactions(ts);
             """
         )
         self._db.commit()
+        # 老库补列（CREATE TABLE IF NOT EXISTS 不会改已有表）
+        try:
+            self._db.execute("ALTER TABLE interactions ADD COLUMN answer TEXT NOT NULL DEFAULT ''")
+            self._db.commit()
+        except sqlite3.Error:
+            pass
 
     def record(
         self,
@@ -63,13 +70,14 @@ class InteractionStore:
         delivery: str = "",
         quote: str = "",
         note: str = "",
+        answer: str = "",
     ) -> None:
         try:
             with self._lock:
                 self._db.execute(
                     "INSERT INTO interactions(ts, group_openid, user_openid, question, status, tools,"
-                    " hits, top, llm_ms, total_ms, reply_len, images, delivery, quote, note)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " hits, top, llm_ms, total_ms, reply_len, images, delivery, quote, note, answer)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         time.time(),
                         group or "",
@@ -86,6 +94,7 @@ class InteractionStore:
                         delivery or "",
                         quote or "",
                         note or "",
+                        (answer or "")[:800],
                     ),
                 )
                 self._db.commit()
@@ -111,7 +120,7 @@ class InteractionStore:
             with self._lock:
                 rows = self._db.execute(
                     "SELECT ts, group_openid, user_openid, question, status, tools, hits, top,"
-                    " llm_ms, total_ms, reply_len, images, delivery, quote, note"
+                    " llm_ms, total_ms, reply_len, images, delivery, quote, note, answer"
                     " FROM interactions ORDER BY ts DESC LIMIT ?",
                     (max(1, min(200, limit)),),
                 ).fetchall()
@@ -119,7 +128,7 @@ class InteractionStore:
             return []
         keys = (
             "ts", "group", "user", "question", "status", "tools", "hits", "top",
-            "llm_ms", "total_ms", "reply_len", "images", "delivery", "quote", "note",
+            "llm_ms", "total_ms", "reply_len", "images", "delivery", "quote", "note", "answer",
         )
         return [dict(zip(keys, row)) for row in rows]
 

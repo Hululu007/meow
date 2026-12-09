@@ -108,30 +108,35 @@ def _add_chunks(chunks: list[Chunk], source: str, title: str, body: str, doc_tit
             chunks.append(chunk)
 
 
-def build_index(docs_root: Path) -> tuple[list[Chunk], Counter, float, int]:
+def build_index(docs_root: Path, extra_roots=()) -> tuple[list[Chunk], Counter, float, int]:
+    """docs_root 是站点文档；extra_roots（如 state/faq）以 `faq/` 前缀并入，权重更高。"""
     chunks: list[Chunk] = []
     docs = 0
-    for md in sorted(docs_root.rglob("*.md")):
-        try:
-            raw = md.read_text(encoding="utf-8", errors="ignore")
-        except OSError as exc:
-            log.warning("读取文档失败 %s: %s", md, exc)
+    sources = [(docs_root, "")] + [(Path(p), "faq/") for p in extra_roots if p]
+    for root, prefix in sources:
+        if not root.exists():
             continue
-        docs += 1
-        text = _clean_markdown(raw)
-        rel = str(md.relative_to(docs_root)).replace("\\", "/")
+        for md in sorted(root.rglob("*.md")):
+            try:
+                raw = md.read_text(encoding="utf-8", errors="ignore")
+            except OSError as exc:
+                log.warning("读取文档失败 %s: %s", md, exc)
+                continue
+            docs += 1
+            text = _clean_markdown(raw)
+            rel = prefix + str(md.relative_to(root)).replace("\\", "/")
 
-        parts = re.split(r"(?m)^##\s+", text)
-        head = parts[0].strip()
-        h1 = re.search(r"(?m)^#\s+(.+)$", head)
-        doc_title = h1.group(1).strip() if h1 else md.stem
+            parts = re.split(r"(?m)^##\s+", text)
+            head = parts[0].strip()
+            h1 = re.search(r"(?m)^#\s+(.+)$", head)
+            doc_title = h1.group(1).strip() if h1 else md.stem
 
-        _add_chunks(chunks, rel, doc_title, head, doc_title)
+            _add_chunks(chunks, rel, doc_title, head, doc_title)
 
-        for part in parts[1:]:
-            lines = part.splitlines()
-            title = lines[0].strip() if lines else doc_title
-            _add_chunks(chunks, rel, title, part, doc_title)
+            for part in parts[1:]:
+                lines = part.splitlines()
+                title = lines[0].strip() if lines else doc_title
+                _add_chunks(chunks, rel, title, part, doc_title)
 
     df: Counter = Counter()
     for c in chunks:
@@ -173,7 +178,9 @@ def bm25_search(
         if score <= 0:
             continue
         src = c.source
-        if src == "reference/changelog.md":
+        if src.startswith("faq/"):
+            weight = 1.9  # 人工沉淀的真实问答优先于站点文档
+        elif src == "reference/changelog.md":
             weight = 0.35  # 更新日志词量大、重复多，答疑时几乎都是噪声
         elif src == "reference/roadmap.md":
             weight = 0.8
@@ -194,8 +201,12 @@ class DocStore:
     embedder 可选：给了就做“BM25 topN → 余弦重排”，没给/模型不可用时纯 BM25。
     """
 
-    def __init__(self, root: Path, embedder=None, weight: float = 0.35, candidates: int = 20):
+    def __init__(
+        self, root: Path, embedder=None, weight: float = 0.35, candidates: int = 20, extra_roots=()
+    ):
         self.root = root
+        self.roots = [root] + [Path(p) for p in extra_roots if p]
+        self.extra_roots = [Path(p) for p in extra_roots if p]
         self.embedder = embedder
         self.weight = max(0.0, min(1.0, weight))
         self.candidates = max(1, candidates)
@@ -209,9 +220,7 @@ class DocStore:
         self.rebuild(force=True)
 
     def _signature(self) -> tuple:
-        if not self.root.exists():
-            return (0, 0.0, 0)
-        files = list(self.root.rglob("*.md"))
+        files = [f for root in self.roots if root.exists() for f in root.rglob("*.md")]
         if not files:
             return (0, 0.0, 0)
         return (
@@ -234,7 +243,7 @@ class DocStore:
             sig = self._signature()
             if not force and sig == self.sig:
                 return False
-            self.chunks, self.df, self.avg_len, self.docs = build_index(self.root)
+            self.chunks, self.df, self.avg_len, self.docs = build_index(self.root, self.extra_roots)
             self.sig = sig
             log.info("索引重建：%d 篇 / %d 块 / 平均 %.0f token", self.docs, len(self.chunks), self.avg_len)
             self._prepare_embeddings()

@@ -137,6 +137,8 @@ docker compose logs -f
 | `QQBOT_CARD_FONT` | `/usr/share/fonts/truetype/wqy/wqy-microhei.ttc` | 卡片正文字体（TTC 可用） |
 | `QQBOT_CARD_MONO` | `/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf` | 命令/行内代码字体 |
 | `QQBOT_CARD_ICON` | `/app/client/apps/web/public/icon.png` | 卡片左上角图标 |
+| `QQBOT_REWRITE_ENABLED` | `1` | 短问/口语先改写成检索词（结果缓存，失败回退原问题） |
+| `QQBOT_FAQ_ROOT` | `state/faq` | 人工沉淀的问答目录，以 `faq/` 前缀并入索引（权重 1.9） |
 | `QQBOT_ASR_URL` | 空 | 语音转写 OpenAI 兼容地址（`.../audio/transcriptions`）；不配则语音只提示发文字 |
 | `QQBOT_ASR_KEY` | 空 | 语音转写 key |
 | `QQBOT_ASR_MODEL` | `whisper-1` | 语音转写模型名 |
@@ -170,6 +172,9 @@ docker compose logs -f
 - **回答反馈**：群友引用机器人的回复、只发一个 `👍/👎`（或 赞/踩）即记一票，同一人对同一条只算一次；控制台看好评率与差评最多的问题。
 - **未命中沉淀**：文档没答上的问题写进 `state/unanswered.sqlite3`（7 天内同问去重）；开启 `QQBOT_ISSUE_ENABLED` 且有 token 时自动开 issue（每天上限、正文不含用户身份），没有 token 就留在队列，控制台可见。
 - **混合检索**：`QQBOT_EMBED_ENABLED=1` 时 BM25 取 topN 再用余弦重排（`QQBOT_EMBED_WEIGHT`）；模型不可用自动退回纯 BM25。首次启动要建向量缓存，之后从 `state/embeddings-*.bin` 秒载。
+- **追问与改写**：追问（≤16 字或含“这个/那个/还有”等）会把上一轮命中的文档片段带进检索；没有上下文时，短问/口语先让模型改写成检索词（结果缓存 500 条，失败回退原问题）。
+- **问答沉淀**：`state/faq/*.md` 以 `faq/` 前缀并入索引（权重 1.9）。`tests/kb_curate.py --faq/--eval/--synonyms` 从群流水导出 FAQ 草稿（写 `state/faq-draft/`，审核后再挪进 `state/faq/`）、待标注评测题和高频未命中词。
+- **泛问模板**：`这是什么内容 / 在吗 / 赞 / 踩` 这类无效内容走固定帮助模板（怎么 @、能问什么、怎么评价），不调模型、不再给随机参考链接。
 - **文档热更新**：把 `site/docs` 挂到容器 `/docs` 并设 `QQBOT_DOCS_ROOT=/docs`，改完 md 下一条消息自动重建索引；挂载目录缺失时回退镜像内置文档，不会起不来。
 - **Agent 工具**：默认开启；第一轮强制调用 `search_docs`，之后模型可继续 `search_docs`/`read_doc`，最多 3 步。
 - **代码检索**：`search_code`/`read_code` 仅 `QQBOT_ADMIN_OPENIDS` 可用，且必须先挂载 `QQBOT_CODE_ROOTS`；只读、无 shell、排除 `.env/logs/state`。

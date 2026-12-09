@@ -38,6 +38,7 @@ class Engine:
         self.store = store
         self.facts = facts
         self.sessions = Sessions(max_turns=config.max_turns, ttl=config.session_ttl)
+        self._rewrite_cache: dict[str, str] = {}
         self._llm_slots = threading.BoundedSemaphore(4)
         self.quota = Quota(config.daily_group_limit, config.daily_user_limit)
         self.toolbox = Toolbox(config, store)
@@ -161,6 +162,29 @@ class Engine:
         meta["status"] = "agent"
         return Answer(text, meta)
 
+    def _build_query(self, question: str, history: list[dict], key: str) -> str:
+        follow_markers = ("这个", "那个", "它", "上面", "刚才", "还有", "再", "那")
+        follow_up = len(question) <= 16 or any(m in question for m in follow_markers)
+        if follow_up:
+            hits = self.sessions.get_hits(key)
+            if hits:
+                return " ".join(hits[:2] + [question])
+            prev = next((m["content"] for m in reversed(history) if m.get("role") == "user"), "")
+            if prev:
+                return f"{prev} {question}".strip()
+        # 没有上下文可借时，短问/口语先改写成检索词（结果缓存，避免重复调用模型）
+        if self.config.rewrite_enabled and len(question) <= 30:
+            rewritten = self._rewrite_cache.get(question)
+            if rewritten is None:
+                rewritten = llm.rewrite_query(self.config, question, history)
+                if rewritten:
+                    if len(self._rewrite_cache) > 500:
+                        self._rewrite_cache.pop(next(iter(self._rewrite_cache)))
+                    self._rewrite_cache[question] = rewritten
+            if rewritten:
+                return f"{rewritten} {question}"
+        return question
+
     def answer(self, group_openid: str, member_openid: str, question: str, images: list[str] | None = None) -> Answer:
         started = time.monotonic()
         question = (question or "").strip()
@@ -186,12 +210,10 @@ class Engine:
         self.store.maybe_refresh()
         key = Sessions.key(group_openid, member_openid)
         history = self.sessions.get(key)
-        search_query = question
-        if len(question) <= 16 and history:
-            prev = next((m["content"] for m in reversed(history) if m.get("role") == "user"), "")
-            if prev:
-                search_query = f"{prev} {question}"
+        search_query = self._build_query(question, history, key)
         contexts = self.store.search(search_query, top_k=self.config.top_k)
+        # 记住本轮命中的片段，下一轮追问时带进检索（而不是只拼上一句问题）
+        self.sessions.set_hits(key, [f"{c.title}：{c.body[:100]}" for c in contexts[:2]])
         meta["hits"] = len(contexts)
         meta["top"] = contexts[0].source if contexts else ""
         top_score = max((c.score for c in contexts), default=0.0)

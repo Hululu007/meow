@@ -12,6 +12,7 @@ class Sessions:
         self.max_turns = max(1, int(max_turns))
         self.ttl = ttl
         self._data: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.max_turns * 2))
+        self._hits: dict[str, list[str]] = {}
         self._ts: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -25,6 +26,17 @@ class Sessions:
                 self._data[key].clear()
                 return []
             return list(self._data[key])
+
+    def set_hits(self, key: str, hits: list[str]) -> None:
+        """记住上一轮命中的文档片段，供追问检索用。"""
+        with self._lock:
+            self._hits[key] = [h[:200] for h in (hits or [])[:3]]
+
+    def get_hits(self, key: str) -> list[str]:
+        with self._lock:
+            if time.time() - self._ts.get(key, 0) > self.ttl:
+                return []
+            return list(self._hits.get(key, []))
 
     def add(self, key: str, question: str, answer: str) -> None:
         with self._lock:

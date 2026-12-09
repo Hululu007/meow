@@ -50,6 +50,7 @@ def chat(
     tools: list[dict] | None = None,
     tool_choice=None,
     model: str | None = None,
+    max_tokens: int | None = None,
 ) -> dict | None:
     """原始 chat 调用：保留 tool_calls，供 agent 循环使用。"""
     if not config.llm_api_key:
@@ -70,7 +71,7 @@ def chat(
         for attempt in range(2):
             payload = dict(base)
             payload["model"] = name
-            payload["max_tokens"] = config.llm_max_tokens * (2 if attempt else 1)
+            payload["max_tokens"] = (max_tokens or config.llm_max_tokens) * (2 if attempt else 1)
             req = urllib.request.Request(
                 config.llm_base_url + "/chat/completions",
                 data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -92,6 +93,34 @@ def chat(
                 return message
             log.warning("模型只返回 reasoning_content（%s），重试", name)
     return None
+
+
+REWRITE_PROMPT = """把用户问题改写成适合文档检索的关键词句：
+- 保留专有名词、端名、版本号、报错词；
+- 去掉寒暄、语气词和“请问/怎么弄”这类空话；
+- 不要回答问题，不要解释，只输出改写后的查询词，不超过 40 字。"""
+
+
+def rewrite_query(config, question: str, history: list[dict] | None = None) -> str:
+    """短问/口语先改写成检索词；失败返回空串，由调用方用原问题。"""
+    if not config.llm_api_key:
+        return ""
+    context = ""
+    if history:
+        prev = [m["content"] for m in history[-4:] if m.get("role") == "user"]
+        if prev:
+            context = "上一轮问题：" + " / ".join(str(p)[:60] for p in prev[-2:]) + "\n"
+    msg = chat(
+        config,
+        [
+            {"role": "system", "content": REWRITE_PROMPT},
+            {"role": "user", "content": f"{context}当前问题：{question}"},
+        ],
+        max_tokens=80,
+    )
+    text = ((msg or {}).get("content") or "").strip()
+    text = text.replace("\n", " ").strip(" 　\"'“”")
+    return text[:80]
 
 
 def ask(

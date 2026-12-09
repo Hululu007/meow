@@ -131,6 +131,8 @@ class Config:
     notify_links: bool
     notify_state: Path
     state_dir: Path
+    faq_root: Path
+    rewrite_enabled: bool
     recent_ttl: int
     recent_max: int
 
@@ -276,6 +278,8 @@ class Config:
             notify_links=_env_bool("QQBOT_NOTIFY_LINKS", False),
             notify_state=notify_state,
             state_dir=state_dir,
+            faq_root=Path(_env("QQBOT_FAQ_ROOT") or (state_dir / "faq")),
+            rewrite_enabled=_env_bool("QQBOT_REWRITE_ENABLED", True),
             recent_ttl=_env_int("QQBOT_RECENT_TTL", 86400),
             recent_max=_env_int("QQBOT_RECENT_MAX", 5000),
         )
