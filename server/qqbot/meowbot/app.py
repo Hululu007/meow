@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -254,8 +255,13 @@ class MeowClient(botpy.Client):
                 # msg_seq 必须随同一条被动回复递增，否则后续分段会被丢弃
                 sent = await message.reply(content=segment, msg_seq=seq)
                 sent_id = (sent or {}).get("id") if isinstance(sent, dict) else getattr(sent, "id", "")
+                ref_idx = (
+                    str(((sent or {}).get("ext_info") or {}).get("ref_idx") or "")
+                    if isinstance(sent, dict)
+                    else ""
+                )
                 if sent_id:
-                    self.recent.put(message.group_openid, sent_id, "bot", segment, 0)
+                    self.recent.put(message.group_openid, sent_id, "bot", segment, (), ref_idx)
                     if self.feedback and question:
                         self.feedback.record_answer(message.group_openid, sent_id, question, status)
                 sent_any = True
@@ -292,8 +298,27 @@ class MeowClient(botpy.Client):
             log.exception("发图失败，回退文本 group=%s", message.group_openid)
             return False
         sent_id = (sent or {}).get("id") if isinstance(sent, dict) else getattr(sent, "id", "")
+        ref_idx = (
+            str(((sent or {}).get("ext_info") or {}).get("ref_idx") or "")
+            if isinstance(sent, dict)
+            else ""
+        )
         if sent_id:
-            self.recent.put(message.group_openid, sent_id, "bot", text[:300], 0)
+            # 卡片图落盘：群友引用这张图问“图片是什么内容”时，直接把原图再喂给模型
+            local_path = self._save_card(sent_id, png)
+            attachments = (
+                (
+                    {
+                        "content_type": "image/png",
+                        "url": "",
+                        "local_path": local_path,
+                        "size": len(png),
+                    },
+                )
+                if local_path
+                else ()
+            )
+            self.recent.put(message.group_openid, sent_id, "bot", text[:300], attachments, ref_idx)
             if self.feedback and question:
                 self.feedback.record_answer(message.group_openid, sent_id, question, status)
         # 图片里的链接点不了：补一条纯文本参考（seq=2），失败不影响图片
@@ -302,12 +327,31 @@ class MeowClient(botpy.Client):
             try:
                 sent_refs = await message.reply(content=refs, msg_seq=2)
                 rid = (sent_refs or {}).get("id") if isinstance(sent_refs, dict) else getattr(sent_refs, "id", "")
+                ridx = (
+                    str(((sent_refs or {}).get("ext_info") or {}).get("ref_idx") or "")
+                    if isinstance(sent_refs, dict)
+                    else ""
+                )
                 if rid:
-                    self.recent.put(message.group_openid, rid, "bot", refs, 0)
+                    self.recent.put(message.group_openid, rid, "bot", refs, (), ridx)
             except Exception:
                 log.warning("补发参考链接失败 group=%s", message.group_openid, exc_info=True)
         log.info("已发卡片图 group=%s bytes=%s", message.group_openid, len(png))
         return True
+
+    def _save_card(self, sent_id: str, png: bytes) -> str:
+        cards = self.config.state_dir / "cards"
+        try:
+            cards.mkdir(parents=True, exist_ok=True)
+            path = cards / (hashlib.sha1(sent_id.encode("utf-8")).hexdigest()[:16] + ".png")
+            path.write_bytes(png)
+            files = sorted(cards.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old in files[100:]:
+                old.unlink(missing_ok=True)
+            return str(path)
+        except OSError as exc:
+            log.warning("卡片图落盘失败：%s", exc)
+            return ""
 
     def _resolve_quote(self, group_id: str, data: dict) -> tuple[CachedMessage | None, str]:
         """按“id → ref_msg_idx → msg_elements”顺序找被引用消息，返回 (消息, 命中方式)。"""
@@ -411,6 +455,25 @@ class MeowClient(botpy.Client):
                     event="feedback", group=group_id, user=member_id, vote=vote, recorded=bool(recorded)
                 )
                 return
+
+            # 管理员手动提 issue：@MeowBot 提issue <问题>
+            if self.toolbox.is_admin(member_id):
+                m = re.match(r"^提\s*issue\s+(.+)$", user_question, re.I)
+                if m and self.misses:
+                    q = m.group(1).strip()
+                    record = self.misses.record(group_id, q, "manual")
+                    state = self.misses.maybe_report(record, force=True) if record else ""
+                    url = ""
+                    for item in self.misses.recent(10):
+                        if item.get("issue_url") and item["question"][:20].startswith(q[:20]):
+                            url = item["issue_url"]
+                            break
+                    reply = f"已提 issue：{url}" if url else "没提成功：可能重复、当天配额满或未配 token"
+                    await self._send(message, reply, prefer_image=False)
+                    event_log.event(
+                        event="issue_manual", group=group_id, user=member_id, state=state or "duplicate"
+                    )
+                    return
 
             # 泛问/无效内容：走固定模板，别让模型自由发挥
             # （实测会回“收到，有具体问题再发我”+ 三条随机参考，反而更糊）

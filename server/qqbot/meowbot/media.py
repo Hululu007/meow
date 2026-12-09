@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import logging
 import urllib.request
+from pathlib import Path
 
 log = logging.getLogger("meowbot.media")
 
@@ -33,10 +34,26 @@ def fetch_image_data_urls(attachments, max_images: int = MAX_IMAGES, max_bytes: 
             size = int(_attr(item, "size") or 0)
         except (TypeError, ValueError):
             size = 0
-        if not url.startswith(("http://", "https://")) or not mime.startswith("image/"):
+        local_path = str(_attr(item, "local_path") or "")
+        if not mime:
+            mime = "image/png" if local_path else ""
+        if not mime.startswith("image/"):
             continue
         if size and size > max_bytes:
             log.warning("图片过大，跳过：%s bytes", size)
+            continue
+        if local_path:
+            # 机器人自己发的卡片图：本地缓存，引用时直接读，不依赖 QQ 的附件 URL
+            try:
+                data = Path(local_path).read_bytes()
+                if 0 < len(data) <= max_bytes:
+                    images.append(_data_url(data, mime))
+                else:
+                    log.warning("本地卡片图不可用：%s", local_path)
+            except OSError as exc:
+                log.warning("本地卡片图读取失败：%s", exc)
+            continue
+        if not url.startswith(("http://", "https://")):
             continue
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})

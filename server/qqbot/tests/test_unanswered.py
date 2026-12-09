@@ -80,3 +80,18 @@ class MissStoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForceReportTest(unittest.TestCase):
+    def test_force_bypasses_support_filter(self):
+        import tempfile
+        from unittest import mock
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = MissStore(Path(tmp.name) / "u.sqlite3", enabled=True, token="t", daily=5)
+        self.addCleanup(store.close)
+        record = store.record("g", "哈哈", "manual")
+        self.assertEqual(store.maybe_report(record), "")
+        with mock.patch.object(store, "_create_issue", return_value=(True, "https://x/9", 9)):
+            self.assertEqual(store.maybe_report(record, force=True), "reported")

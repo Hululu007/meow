@@ -90,3 +90,21 @@ class AttachmentsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LocalImageTest(unittest.TestCase):
+    def test_local_card_image(self):
+        import tempfile
+
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + b"x" * 20)
+            path = fh.name
+        try:
+            bundle = collect(
+                FakeConfig(),
+                [{"content_type": "image/png", "url": "", "local_path": path, "size": 28}],
+            )
+            self.assertEqual(len(bundle.images), 1)
+            self.assertTrue(bundle.images[0].startswith("data:image/png;base64,"))
+        finally:
+            Path(path).unlink(missing_ok=True)

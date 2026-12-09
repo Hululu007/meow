@@ -94,3 +94,11 @@ class AttachmentsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LocalAttachmentTest(unittest.TestCase):
+    def test_keeps_local_path_without_url(self):
+        items = normalize_attachments([{"content_type": "image/png", "local_path": "/tmp/a.png", "size": 3}])
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["local_path"], "/tmp/a.png")
+        self.assertEqual(items[0]["url"], "")

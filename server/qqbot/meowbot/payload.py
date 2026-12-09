@@ -57,20 +57,22 @@ def normalize_attachments(items) -> tuple[dict, ...]:
         else:
             get = lambda name, item=item: getattr(item, name, None)  # noqa: E731
         url = str(get("url") or "")
-        if not url:
+        local_path = str(get("local_path") or "")
+        if not url and not local_path:
             continue
         try:
             size = int(get("size") or 0)
         except (TypeError, ValueError):
             size = 0
-        out.append(
-            {
-                "content_type": str(get("content_type") or ""),
-                "url": url,
-                "size": size,
-                "filename": str(get("filename") or ""),
-            }
-        )
+        item = {
+            "content_type": str(get("content_type") or ""),
+            "url": url,
+            "size": size,
+            "filename": str(get("filename") or ""),
+        }
+        if local_path:
+            item["local_path"] = local_path
+        out.append(item)
         if len(out) >= 4:
             break
     return tuple(out)

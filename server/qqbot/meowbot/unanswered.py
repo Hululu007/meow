@@ -140,12 +140,15 @@ class MissStore:
 
     # -- 提 issue -----------------------------------------------------------
 
-    def maybe_report(self, record: dict | None) -> str:
-        """返回 ''（未处理）/ 'queued' / 'reported' / 'failed'。"""
+    def maybe_report(self, record: dict | None, force: bool = False) -> str:
+        """返回 ''（未处理）/ 'queued' / 'reported' / 'failed'。
+
+        force=True 用于管理员手动「提issue」，跳过“像不像求助”的过滤。
+        """
         if not record:
             return ""
         question = record["question"]
-        if not looks_like_support(question, self.min_chars):
+        if not force and not looks_like_support(question, self.min_chars):
             return ""
         if not self.enabled:
             return "queued"
