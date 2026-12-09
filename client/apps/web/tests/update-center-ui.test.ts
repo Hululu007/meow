@@ -148,8 +148,12 @@ describe('模块链参与 git 加速', () => {
     // 两种形态都算"按候选试"，所以两条都要锁住，避免有人只删掉其中一条。
     expect(src).toContain("downloadCandidates(src).join('|')")
     expect(src).toContain("for (const c of pipe.split('|'))")
-    expect(src).toContain('b.moduleDownloadCandidates(src, tok, assetCands)')
-    expect(src).toContain("downloadCandidates(String(chk.url)).join('|')")
+    // 2026-12-09：下载候选改成「保留对象 + candidatePipe」——
+    // 原生成功后回传命中下标，JS 才能把成功线路写进记忆（见 noteDownloadState）。
+    expect(src).toContain('setDownloadCandidates(assetCands)')
+    expect(src).toContain('b.moduleDownloadCandidates(src, tok, candidatePipe(assetCands))')
+    expect(src).toContain('downloadCandidateObjects(String(chk.url))')
+    expect(src).toContain('noteDownloadState({ state: st.state, used: st.used })')
     // 轮询超时必须有结论，不能停在「下载中 100%」
     expect(src).toContain('安装超时')
   })

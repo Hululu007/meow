@@ -31,16 +31,39 @@ const prefs = read('client', 'apps', 'web', 'src', 'stores', 'prefs.ts')
 const danmaku = read('client', 'apps', 'web', 'src', 'components', 'player', 'danmaku.ts')
 
 describe('直播页：底栏显隐与「分类-台」联动', () => {
-  it('TV 壳横屏不渲染底栏（身份 + 方向，不再用 isBigScreenLandscape）', () => {
+  it('TV 壳横屏且无触摸证据时不渲染底栏（手机例外，2026-12-09）', () => {
     expect(live).toContain('v-if="!showGuide && !tvLandscape"')
-    expect(live).toContain('const tvLandscape = computed(() => isTvEnv() && landscape.value)')
-    expect(live).toContain("from '@/compat/deviceForm'")
+    // 手机/平板跑 TV 壳（横屏直播）要保留底栏：没有遥控器 OK 键能呼出控制栏
+    const at = live.indexOf('const tvLandscape = computed(')
+    expect(at).toBeGreaterThan(-1)
+    const expr = live.slice(at, at + 400)
+    expect(expr).toContain('isTvEnv()')
+    expect(expr).toContain('landscape.value')
+    expect(expr).toContain('!enteredAsMobile')
+    expect(expr).toContain('!isMobileForm()')
+    // 横屏进页的手机形态已变 tv-large，靠"真的触摸过"兜底
+    expect(expr).toContain('!pointerSeen.value')
+    // 竖屏进页 → 自动转横屏前先记住形态（转完后手机和电视视口可能一样）
+    expect(live).toContain('const enteredAsMobile = isMobileForm()')
+    expect(live).toMatch(/import \{[^}]*isMobileForm[^}]*\} from '@\/compat\/deviceForm'/)
+  })
+
+  it('首次触摸放出底栏时，紧跟的 click 不再 toggle 把它藏掉', () => {
+    const at = live.indexOf('function onStagePointerDown(')
+    expect(at).toBeGreaterThan(-1)
+    const down = live.slice(at, at + 900)
+    expect(down).toContain('firstTouchRevealAt = Date.now()')
+    const clickAt = live.indexOf('function onStageClick()')
+    expect(clickAt).toBeGreaterThan(-1)
+    const click = live.slice(clickAt, clickAt + 900)
+    expect(click).toContain('firstTouchRevealAt')
+    expect(click).toContain('wake()')
   })
 
   it('点画面只切底栏显隐，不暂停', () => {
     const at = live.indexOf('function onStageClick()')
     expect(at).toBeGreaterThan(-1)
-    const body = live.slice(at, at + 1400)
+    const body = live.slice(at, at + 2200)
     // TV 横屏没有底栏可切，直接不处理
     expect(body).toContain('if (tvLandscape.value) return')
     expect(body).toContain('hideCtrl()')

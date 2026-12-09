@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { resolveForm } from '../src/compat/deviceProfile'
+import { isMobileForm } from '../src/compat/deviceForm'
 
 const ROOT = join(__dirname, '..')
 const SRC = join(ROOT, 'src')
@@ -195,5 +196,24 @@ describe('④ iOS 壳身份（IPA 内嵌 JVM 网关）', () => {
       .filter((p) => /\.(ts|vue)$/.test(p))
       .filter((p) => /export function isIosShell\s*\(/.test(readFileSync(p, 'utf8')))
     expect(defs.map((p) => relative(SRC, p).split('\\').join('/'))).toEqual(['compat/shell.ts'])
+  })
+
+  it('isMobileForm：phone/tablet 是移动端，desktop/tv-large 不是', () => {
+    const root = document.documentElement
+    const old = root.dataset.form
+    try {
+      for (const [f, want] of [
+        ['phone', true],
+        ['tablet', true],
+        ['desktop', false],
+        ['tv-large', false],
+      ] as const) {
+        root.dataset.form = f
+        expect(isMobileForm(), f).toBe(want)
+      }
+    } finally {
+      if (old === undefined) delete root.dataset.form
+      else root.dataset.form = old
+    }
   })
 })

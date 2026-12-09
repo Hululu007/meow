@@ -1281,35 +1281,11 @@ public class TvBridge {
         try {
             String src = (source == null || source.trim().isEmpty())
                     ? com.meow.tv.runtime.RuntimeModuleCatalog.SOURCE : source.trim();
-            String tk = token == null ? "" : token;
-            // 诊断：清单地址一律落一条日志。踩过"改了更新源但页面缓存了旧 bundle"
-            // 与"候选列表算错"，没有这行只能靠猜（2026-11-13 .77 实测）。
-            android.util.Log.i("MeowTv", "moduleCheck src=" + src
-                    + " pipe=" + (urlsPipe == null || urlsPipe.trim().isEmpty() ? "-" : "yes"));
-            String pipe = urlsPipe == null ? "" : urlsPipe.trim();
-            String text = pipe.isEmpty()
-                    ? AppUpdater.fetchManifest(src, tk)
-                    : AppUpdater.fetchManifestAny(pipe, tk);
-            // 源可能给的是"仓库/release 端点"而不是 packages.json 本身
-            // （与 App 更新同一个源）。那种情况先解析出 packages.json 资产再拉。
-            if (text == null || !text.contains("\"packages\"")) {
-                String asset = moduleManifestAssetUrl(text, tk);
-                if (!asset.isEmpty()) text = AppUpdater.fetchManifest(asset, tk);
-            }
-            // 公开源兜底：官方静态清单（主仓 updates 分支，jsDelivr 优先）
-            if ((text == null || !text.contains("\"packages\"")) && tk.trim().isEmpty()) {
-                for (String mirror : MODULE_MIRROR_SOURCES) {
-                    String alt = AppUpdater.fetchManifest(mirror, "");
-                    if (alt != null && alt.contains("\"packages\"")) {
-                        text = alt;
-                        break;
-                    }
-                }
-            }
+            String text = fetchCatalogText(src, token, urlsPipe);
             // 清单没拿到就必须给真实原因：直接交给 pick("") 会抛
             // JSONException("End of input at character 0 of")，页面只能显示
             // 这句对用户无意义的 JSON 解析错（2026-11-12 实测踩到）。
-            if (text == null || !text.contains("\"packages\"")) {
+            if (text == null) {
                 moduleCatalogJson = "";
                 String why = AppUpdater.lastError();
                 return "{\"ok\":false,\"error\":\"拉清单失败："
@@ -1327,6 +1303,42 @@ public class TvBridge {
             moduleCatalogJson = "";
             return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
         }
+    }
+
+    /**
+     * 拉 packages.json 原文（模块/载荷/清单兜底共用）。
+     *
+     * <p>node 与 python 是两条独立版本线，但清单是同一份 —— 这里只负责"拿到原文"，
+     * 谁都不缓存；缓存由各自的 pick 入口写（见 {@link #moduleCheckFromText} 与
+     * {@link #pyModuleCheckFromText}）。失败返回 null，原因在 {@link AppUpdater#lastError()}。
+     */
+    private String fetchCatalogText(String src, String token, String urlsPipe) {
+        String tk = token == null ? "" : token;
+        // 诊断：清单地址一律落一条日志。踩过"改了更新源但页面缓存了旧 bundle"
+        // 与"候选列表算错"，没有这行只能靠猜（2026-11-13 .77 实测）。
+        android.util.Log.i("MeowTv", "moduleCheck src=" + src
+                + " pipe=" + (urlsPipe == null || urlsPipe.trim().isEmpty() ? "-" : "yes"));
+        String pipe = urlsPipe == null ? "" : urlsPipe.trim();
+        String text = pipe.isEmpty()
+                ? AppUpdater.fetchManifest(src, tk)
+                : AppUpdater.fetchManifestAny(pipe, tk);
+        // 源可能给的是"仓库/release 端点"而不是 packages.json 本身
+        // （与 App 更新同一个源）。那种情况先解析出 packages.json 资产再拉。
+        if (text == null || !text.contains("\"packages\"")) {
+            String asset = moduleManifestAssetUrl(text, tk);
+            if (!asset.isEmpty()) text = AppUpdater.fetchManifest(asset, tk);
+        }
+        // 公开源兜底：官方静态清单（主仓 updates 分支，jsDelivr 优先）
+        if ((text == null || !text.contains("\"packages\"")) && tk.trim().isEmpty()) {
+            for (String mirror : MODULE_MIRROR_SOURCES) {
+                String alt = AppUpdater.fetchManifest(mirror, "");
+                if (alt != null && alt.contains("\"packages\"")) {
+                    text = alt;
+                    break;
+                }
+            }
+        }
+        return (text != null && text.contains("\"packages\"")) ? text : null;
     }
 
     /**
@@ -1360,7 +1372,9 @@ public class TvBridge {
     /**
      * 用清单原文产出**载荷**的 pick 结果（与 {@link #moduleCheckFromText} 同因同治）。
      *
-     * <p>不写 moduleCatalogJson：那是模块下载复用的缓存，载荷自己会再 pick 一次。
+     * <p>写 moduleCatalogJson（2026-12-09 改）：载荷与模块是同一份 packages.json，
+     * 写进去后紧接着的 payloadDownloadCandidates 才能复用原文、不再同步拉一次
+     * （否则点「下载并安装」仍会在 JS 线程上再跑一轮网络）。
      */
     @JavascriptInterface
     public String payloadCheckFromText(String text) {
@@ -1368,6 +1382,7 @@ public class TvBridge {
             if (text == null || !text.contains("\"packages\"")) {
                 return "{\"ok\":false,\"error\":\"清单内容不完整\"}";
             }
+            moduleCatalogJson = text;
             org.json.JSONObject pick =
                     com.meow.tv.runtime.RuntimePayloadHost.pick(text);
             org.json.JSONObject out = new org.json.JSONObject(pick.toString());
@@ -1523,30 +1538,58 @@ public class TvBridge {
 
     @JavascriptInterface
     public String pyModuleCheck(String source, String token) {
-        try {
-            if (!moduleCatalogJson.isEmpty() && moduleCatalogJson.contains("\"packages\"")) {
-                org.json.JSONObject pick = com.meow.tv.runtime.RuntimeModuleCatalog
-                        .pick(moduleCatalogJson, "tv-python");
-                org.json.JSONObject out = new org.json.JSONObject(pick.toString());
-                out.put("ok", true);
-                return out.toString();
-            }
-        } catch (Throwable ignored) {
+        // 缓存热（node 或 py 任一条检查过）就直接 pick；冷启动/上次检查失败时
+        // **自己拉一次**，不再像以前那样回一句「清单内容不完整」等 node 来救。
+        if (!moduleCatalogJson.isEmpty() && moduleCatalogJson.contains("\"packages\"")) {
+            return pyPickJson(moduleCatalogJson, "cache");
         }
-        return pyModuleCheckFromText(moduleCatalogJson);
+        return pyModuleCheckCandidates(source, token, "");
+    }
+
+    /**
+     * 带候选地址的 Python 清单检查（与 {@link #moduleCheckCandidates} 同形）。
+     *
+     * <p>为什么必须有：Python 模块的清单和 node 是同一份，但安装入口不能被 node
+     * 的检查历史绑架 —— 冷启动直接点「下载并安装」时，前端没有可复用的缓存，
+     * 而 {urlsPipe} 里的 GitHub 加速候选又只有这条通道能传给原生。
+     */
+    @JavascriptInterface
+    public String pyModuleCheckCandidates(String source, String token, String urlsPipe) {
+        try {
+            String src = (source == null || source.trim().isEmpty())
+                    ? com.meow.tv.runtime.RuntimeModuleCatalog.SOURCE : source.trim();
+            String text = fetchCatalogText(src, token, urlsPipe);
+            if (text == null) {
+                String why = AppUpdater.lastError();
+                return "{\"ok\":false,\"error\":\"拉清单失败："
+                        + AppUpdater.escape(why == null || why.isEmpty() ? "清单内容不完整" : why)
+                        + "\"}";
+            }
+            return pyPickJson(text, src);
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"" + AppUpdater.escape(t.getMessage()) + "\"}";
+        }
     }
 
     @JavascriptInterface
     public String pyModuleCheckFromText(String text) {
+        // 与 moduleCheckFromText 同款：必须写缓存 —— 前端 netJob 拿到的原文在这里
+        // 落进 moduleCatalogJson，紧接着的 pyModuleDownloadCandidates 才能复用。
+        return pyPickJson(text, "netjob");
+    }
+
+    /** 文本 → tv-python pick（唯一实现，三个入口共用；同时写清单缓存）。 */
+    private String pyPickJson(String text, String sourceTag) {
         try {
             if (text == null || !text.contains("\"packages\"")) {
                 return "{\"ok\":false,\"error\":\"清单内容不完整\"}";
             }
+            moduleCatalogJson = text;
             org.json.JSONObject pick = com.meow.tv.runtime.RuntimeModuleCatalog
                     .pick(text, "tv-python");
             org.json.JSONObject out = new org.json.JSONObject(pick.toString());
             out.put("ok", true);
-            out.put("source", "netjob");
+            out.put("source", sourceTag);
             return out.toString();
         } catch (Throwable t) {
             // x86_64 设备常见：Chaquopy 只编了 arm64/v7a，清单里没有匹配项
@@ -1714,12 +1757,25 @@ public class TvBridge {
     @JavascriptInterface
     public String payloadDownloadCandidates(String source, String token, String urlsPipe) {
         try {
-            // ★ 清单检查**不能**吃 urlsPipe：那是给 zip 用的候选列表（下载地址），
-            //   拿它当清单候选会让 fetchManifestAny 去"下载一个 zip 当 manifest"，
-            //   内容里没有 "packages" → 检查必失败（2026-11-13 .77 端到端实测踩到：
-            //   页面永远报"拉清单失败"，zip 只被取到一次就再也没动静）。
-            String chk = payloadCheckCandidates(source, token, "");
-            if (chk.contains("\"ok\":false")) return chk;
+            /*
+             * ★ 清单检查**不能**吃 urlsPipe：那是给 zip 用的候选列表（下载地址），
+             *   拿它当清单候选会让 fetchManifestAny 去"下载一个 zip 当 manifest"，
+             *   内容里没有 "packages" → 检查必失败（2026-11-13 .77 端到端实测踩到：
+             *   页面永远报"拉清单失败"，zip 只被取到一次就再也没动静）。
+             *
+             * 清单缓存能复用就复用（2026-12-09）：
+             * 页面的「下载并安装」现在先走异步检查（netJob + payloadCheckFromText，
+             * 后者会把原文写进 moduleCatalogJson），紧接着才调这里。原来这里
+             * **无条件**再同步拉一次清单 —— 网络跑在 WebView 的 JS 线程上，等于
+             * 把刚修掉的"点按钮整页冻住"又从后门放回来。
+             * 缓存为空（老页面/直接调用）才退回同步拉取。
+             */
+            if (moduleCatalogJson == null
+                    || moduleCatalogJson.isEmpty()
+                    || !moduleCatalogJson.contains("\"packages\"")) {
+                String chk = payloadCheckCandidates(source, token, "");
+                if (chk.contains("\"ok\":false")) return chk;
+            }
             org.json.JSONObject pick = com.meow.tv.runtime.RuntimePayloadHost.pick(moduleCatalogJson);
             String url = pick.optString("url", "");
             String sha = pick.optString("sha256", "");

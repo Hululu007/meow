@@ -31,17 +31,21 @@ describe('弹幕载荷独立资产', () => {
     expect(src).toMatch(/Find-Asset 'danmu-api-\*\.zip'/)
   })
 
-  it('设置页有独立一块，且模块未安装时不可点', () => {
+  it('设置页有独立一块，且模块未安装时不可点并说明依赖的是 Node', () => {
     const src = read('client/apps/web/src/views/SettingsView.vue')
     expect(src).toContain('data-danmu-payload')
     expect(src).toMatch(/:disabled="!modState\.installed \|\| payBusy"/)
-    expect(src).toContain('需先安装运行时模块')
+    expect(src).toContain('需先安装 Node 运行时')
+    // 函数入口也要挡：更新中心/脚本绕过禁用按钮时不能白下 10MB 再失败
+    expect(src).toContain('请先安装 Node 运行时')
   })
 
   it('更新中心有只读行并跳到运行时分区', () => {
     const src = read('client/apps/web/src/components/common/UpdateCenter.vue')
     expect(src).toContain('data-update-row="payload"')
     expect(src).toContain("scrollTo('[data-danmu-payload]')")
+    // 没装 node 时先说依赖，不显示「未安装」误导用户以为能单独装
+    expect(src).toContain('需先装 Node 运行时')
   })
 
   it('NodeService 先用下载目录、再回 assets', () => {

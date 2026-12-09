@@ -1,4 +1,4 @@
-import { hasAnyFinePointer, resolveForm } from './deviceProfile'
+import { formOf, hasAnyFinePointer, resolveForm } from './deviceProfile'
 import { isTvShell } from './shell'
 
 /**
@@ -28,6 +28,25 @@ export function isBigScreenLandscape(): boolean {
   if (typeof window === 'undefined') return false
   // 现算而不是读 data-form：它决定返回键显隐，resize 后不能等 100ms 去抖。
   return resolveForm(window.innerWidth, window.innerHeight, hasAnyFinePointer(), isTvShell()) === 'tv-large'
+}
+
+/**
+ * 手机 / 平板形态（触屏移动端），不是遥控器大屏。
+ *
+ * <p>用途：判断「这块屏该按手机 App 操作，而不是按电视遥控器操作」。
+ * TV APK 也会装在手机上 —— 这类设备横屏进直播页时如果只按
+ * 「TV 壳 + 横屏」就藏控制栏，手机没有任何遥控器 OK 键能把它呼出来
+ * （2026-12-09 用户报：安卓手机跑 TV 壳，直播页没有底栏；iOS 正常，
+ * 因为 iOS 壳根本不是 `isTvEnv()`）。
+ *
+ * <p>为什么用形态而不是 `(pointer: coarse)`：MuMu TV 这类模拟器带触摸
+ * 模拟，`pointer: coarse` 在真电视和模拟器上不可区分；而 `resolveForm`
+ * 已经用「短边 + 是否电视壳 + 指针」收口过（手机竖屏 phone、手机横屏
+ * tablet、真电视/投影仪 tv-large）。
+ */
+export function isMobileForm(): boolean {
+  const f = formOf()
+  return f === 'phone' || f === 'tablet'
 }
 
 /**

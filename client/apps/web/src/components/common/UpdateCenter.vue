@@ -85,6 +85,8 @@ const moduleFound = computed(() => !!moduleLatest.value)
 const pluginCount = computed(() => pluginUpdates.value.length)
 const payloadLabel = computed(() => {
   if (checking.payload) return '检查中…'
+  // 载荷跑在 Node 运行时上；没装 node 时先讲清依赖，别显示「未安装」让人以为能单独装。
+  if (!moduleInstalled.value) return '需先装 Node 运行时'
   if (!payloadInstalled.value) return '未安装'
   if (payloadLatest.value) return `发现 v${payloadLatest.value.version}`
   if (!payloadUpdateChecked.value) return '未检查'

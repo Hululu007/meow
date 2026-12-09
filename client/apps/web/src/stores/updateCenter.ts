@@ -168,6 +168,81 @@ function initLast(): void {
 }
 initLast()
 
+/*
+ * 检查结果持久化（2026-12-09）。
+ *
+ * 只存「时间」不存「结果」时，重启后各端会退回「未检查」——哪怕 5 分钟前
+ * 刚查过、结论是「有新版本」。用户看到的是"每次打开都要重新查一遍"，
+ * 而自动检查有 24h 节流，等于最长一天都显示不出已知的新版本。
+ *
+ * 存的是各渠道的 latest（版本/大小/sha/url）与插件更新列表；7 天过期，
+ * 期间任何一次真实检查都会覆盖它。安装动作本身会触发下一次检查，
+ * 所以不会长期显示已装过的旧版本。
+ */
+const RESULT_KEY = 'meow.update.lastResult'
+const RESULT_TTL_MS = 7 * DAY
+
+function saveResults(kind: UpdateKind): void {
+  try {
+    const raw = (JSON.parse(localStorage.getItem(RESULT_KEY) || '{}') || {}) as Record<
+      string,
+      unknown
+    >
+    const at = (raw.at && typeof raw.at === 'object' ? raw.at : {}) as Record<string, number>
+    at[kind] = Date.now()
+    raw.at = at
+    if (kind === 'module') raw.module = moduleLatest.value
+    else if (kind === 'python') raw.python = pythonLatest.value
+    else if (kind === 'payload') raw.payload = payloadLatest.value
+    else if (kind === 'plugins') raw.plugins = pluginUpdates.value
+    else if (kind === 'fpk') raw.fpk = fpkLatest.value
+    localStorage.setItem(RESULT_KEY, JSON.stringify(raw))
+  } catch {
+    /* 配额满/隐私模式：退化成"每次重新检查"，不影响功能 */
+  }
+}
+
+function initResults(): void {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RESULT_KEY) || '{}') as Record<string, any>
+    const fresh = (k: UpdateKind): boolean => {
+      const t = Number(raw?.at?.[k] || 0)
+      return t > 0 && Date.now() - t < RESULT_TTL_MS
+    }
+    /*
+     * ★ 有新鲜时间戳就算「查过了」，即使 latest 是 null。
+     *
+     * latest 只在「有新版本」时才有值；只恢复它的话，"已是最新"的结论
+     * 重启后又变回「未检查」，等于这条持久化只解决一半。
+     * mark() 只在成功路径调用（失败走 setError），所以 fresh(at) 足以
+     * 证明上次是成功检查。
+     */
+    if (fresh('module')) {
+      moduleLatest.value = (raw.module as ModuleLatest) || null
+      moduleUpdateChecked.value = true
+    }
+    if (fresh('python')) {
+      pythonLatest.value = (raw.python as ModuleLatest) || null
+      pythonUpdateChecked.value = true
+    }
+    if (fresh('payload')) {
+      payloadLatest.value = (raw.payload as NonNullable<typeof payloadLatest.value>) || null
+      payloadUpdateChecked.value = true
+    }
+    if (fresh('plugins')) {
+      pluginUpdates.value = Array.isArray(raw.plugins) ? (raw.plugins as PluginLatest[]) : []
+      pluginChecked.value = true
+    }
+    if (fresh('fpk')) {
+      fpkLatest.value = (raw.fpk as NonNullable<typeof fpkLatest.value>) || null
+      fpkChecked.value = true
+    }
+  } catch {
+    /* 坏数据（旧格式/手改）忽略，等下一次真实检查覆盖 */
+  }
+}
+initResults()
+
 function mark(kind: UpdateKind): void {
   lastCheckedAt[kind] = Date.now()
   try {
@@ -175,6 +250,7 @@ function mark(kind: UpdateKind): void {
   } catch {
     /* 配额满不影响检查结果 */
   }
+  saveResults(kind)
 }
 
 /** 壳检查由 appUpdate store 负责，检查完在这里记一次时间 */
@@ -243,7 +319,7 @@ function tvBridge(): any {
  * 单地址通道才会再解析一层资产。用户手填 `api.github.com/.../releases/latest`
  * 时必须保留那条路径。
  */
-async function callBridgeManifest(
+export async function bridgeManifestCheck(
   b: any,
   methods: { pipe: string; fromText: string },
   src: string,
@@ -310,6 +386,11 @@ export function hydrateModuleState(): void {
     moduleChecked.value = true
     moduleInstalled.value = !!state.installed
     moduleCurrent.value = String(state.version || '')
+    // 已卸载：清掉水合出来的「可更新」，否则会显示"未安装 + 有新版本"
+    if (!state.installed) {
+      moduleLatest.value = null
+      moduleUpdateChecked.value = false
+    }
   } catch {
     /* 桥返回异常就保持“未检查”，不猜安装状态 */
   }
@@ -332,6 +413,11 @@ export function hydratePythonState(): void {
     pythonChecked.value = true
     pythonInstalled.value = !!state.installed
     pythonCurrent.value = String(state.version || '')
+    // 已卸载：清掉水合出来的「可更新」（理由同 node 模块）
+    if (!state.installed) {
+      pythonLatest.value = null
+      pythonUpdateChecked.value = false
+    }
   } catch {
     /* 桥返回异常就保持“未检查” */
   }
@@ -381,7 +467,7 @@ export async function checkModule(silent = false): Promise<boolean> {
     const METHODS = { pipe: 'moduleCheckCandidates', fromText: 'moduleCheckFromText' }
     let chk: Record<string, unknown>
     if (typeof b.moduleCheckCandidates === 'function') {
-      chk = await callBridgeManifest(b, METHODS, src, tok, cands)
+      chk = await bridgeManifestCheck(b, METHODS, src, tok, cands)
     } else {
       try {
         chk = JSON.parse(String(b.moduleCheck(src, tok) || '{}')) as Record<string, unknown>
@@ -393,7 +479,7 @@ export async function checkModule(silent = false): Promise<boolean> {
     const backup = getBackupUpdateSource()
     if (chk.ok === false && backup && backup !== src) {
       if (typeof b.moduleCheckCandidates === 'function') {
-        chk = await callBridgeManifest(b, METHODS, backup, tok, downloadCandidates(backup))
+        chk = await bridgeManifestCheck(b, METHODS, backup, tok, downloadCandidates(backup))
       } else {
         try {
           chk = JSON.parse(String(b.moduleCheck(backup, tok) || '{}')) as Record<string, unknown>
@@ -430,8 +516,9 @@ export async function checkModule(silent = false): Promise<boolean> {
 /**
  * TV Python 运行时模块（`com.meow.runtime.python`）：与 node 模块完全独立的版本线。
  *
- * <p>桥只有两参版本（`pyModuleCheck(src, tok)`，没有 Candidates 变体）——
- * 与「设置 → 运行时」里的安装按钮走同一条路；显式备用源照旧在主源失败时再试。
+ * <p>清单与 node 是同一份，但检查必须能**独立发起**：冷启动时内存缓存是空的，
+ * 新版壳有 `pyModuleCheckCandidates`（非阻塞 netJob + GitHub 加速候选），老壳退回
+ * 同步 `pyModuleCheck`。两条路都不再依赖「node 先检查过」。
  */
 export async function checkPython(silent = false): Promise<boolean> {
   if (!hasTvModule() || checking.python) return false
@@ -452,6 +539,7 @@ export async function checkPython(silent = false): Promise<boolean> {
     }
     const src = (await getUpdateSource()) || ''
     const tok = getUpdateToken()
+    const METHODS = { pipe: 'pyModuleCheckCandidates', fromText: 'pyModuleCheckFromText' }
     const run = (s: string): Record<string, unknown> => {
       try {
         return JSON.parse(String(b.pyModuleCheck(s, tok) || '{}')) as Record<string, unknown>
@@ -459,9 +547,19 @@ export async function checkPython(silent = false): Promise<boolean> {
         return { ok: false, error: '检查失败' }
       }
     }
-    let chk = run(src)
+    let chk: Record<string, unknown>
+    if (typeof b.pyModuleCheckCandidates === 'function') {
+      chk = await bridgeManifestCheck(b, METHODS, src, tok, downloadCandidates(src))
+    } else {
+      chk = run(src)
+    }
     const backup = getBackupUpdateSource()
-    if (chk.ok === false && backup && backup !== src) chk = run(backup)
+    if (chk.ok === false && backup && backup !== src) {
+      chk =
+        typeof b.pyModuleCheckCandidates === 'function'
+          ? await bridgeManifestCheck(b, METHODS, backup, tok, downloadCandidates(backup))
+          : run(backup)
+    }
     if (chk.ok === false) throw new Error(String(chk.error || '检查失败'))
     const latestVersion = String(chk.version || '')
     if (!latestVersion) throw new Error('清单里没有 Python 模块版本')
@@ -536,6 +634,11 @@ export function refreshPayloadState(): void {
     payloadChecked.value = true
     payloadInstalled.value = !!st.installed
     payloadCurrent.value = String(st.version || '')
+    // 已卸载：清掉水合出来的「可更新」（理由同 node 模块）
+    if (!st.installed) {
+      payloadLatest.value = null
+      payloadUpdateChecked.value = false
+    }
   } catch {
     /* 桥坏了就当没有 */
   }
@@ -556,14 +659,14 @@ export async function checkPayload(silent = false): Promise<boolean> {
     }
     const src = (await getUpdateSource()) || ''
     const tok = getUpdateToken()
-    // 与 checkModule 同款：候选一次交给原生并发竞速（见 callBridgeManifest 的注释）
+    // 与 checkModule 同款：候选一次交给原生并发竞速（见 bridgeManifestCheck 的注释）
     const cands = downloadCandidates(src)
     const METHODS = { pipe: 'payloadCheckCandidates', fromText: 'payloadCheckFromText' }
-    let chk: Record<string, unknown> = await callBridgeManifest(b, METHODS, src, tok, cands)
+    let chk: Record<string, unknown> = await bridgeManifestCheck(b, METHODS, src, tok, cands)
     // 显式备用源：主源失败才试（与应用更新同一份 Prefs）
     const backup = getBackupUpdateSource()
     if (chk.ok === false && backup && backup !== src) {
-      chk = await callBridgeManifest(b, METHODS, backup, tok, downloadCandidates(backup))
+      chk = await bridgeManifestCheck(b, METHODS, backup, tok, downloadCandidates(backup))
     }
     if (chk.ok === false) throw new Error(String(chk.error || '检查失败'))
     const latest = String(chk.version || '')

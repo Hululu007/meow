@@ -145,6 +145,38 @@ describe('checkPython 行为（假桥）', () => {
     expect(m.pythonInstalled.value).toBe(false)
     expect(m.pythonUpdateChecked.value).toBe(false)
   })
+
+  it('冷缓存也能独立检查：走 Candidates 通道，不依赖 node 先检查', async () => {
+    let called = 0
+    ;(window as unknown as { meowTv: Record<string, unknown> }).meowTv = {
+      // node 的入口如果被调用就说明又把 py 绑回 node 了
+      moduleCheck: () => {
+        throw new Error('不该依赖 node 检查')
+      },
+      pyModuleState: () =>
+        JSON.stringify({ installed: true, version: '0.1.23', running: true, abi: 'x86_64' }),
+      pyModuleCheck: () => {
+        throw new Error('有 Candidates 时不该走两参同步老路')
+      },
+      pyModuleCheckCandidates: (_src: string, _tok: string, _pipe: string) => {
+        called++
+        return JSON.stringify({
+          ok: true,
+          version: '0.5.6',
+          size: 22095844,
+          sha256: 'feedface',
+          url: 'https://example.test/tv-python-x86_64-0.5.6.apk',
+          abi: 'x86_64',
+        })
+      },
+    }
+    const m = await import('../src/stores/updateCenter')
+    const has = await m.checkPython(true)
+    expect(has).toBe(true)
+    expect(called).toBeGreaterThan(0)
+    expect(m.pythonLatest.value?.version).toBe('0.5.6')
+    expect(m.pythonLatest.value?.abi).toBe('x86_64')
+  })
 })
 
 /**

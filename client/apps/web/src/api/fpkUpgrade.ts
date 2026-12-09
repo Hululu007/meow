@@ -800,8 +800,9 @@ async function downloadFpkOne(
    * 低速换线（只对大文件）。
    *
    * 之前 Web 只有 60s 停滞检测：线路 **90KB/s** 也算"在走"，22MB 会一路爬完
-   * （代码里就记着实测 90KB/s）。PC 用 curl --speed-limit、TV 用 5s×200KB，
-   * 这里补上同口径：ACCEL_LIMITS（32KB/s × 8s 滚动窗口）。
+   * （代码里就记着实测 90KB/s）。PC 用 curl --speed-limit，TV 原生 AppUpdater
+   * 也是同一套 ACCEL_LIMITS（32KB/s × 8s 滚动窗口，2026-12-09 起从
+   * 「5s/200KB 一次性判定」改过来——那个判据会被开头的突发流量绕过）。
    * 小文件不做——换线比重下更慢。
    */
   const slowCheck = !accelSlowDisabled() && (size || total || 0) >= ACCEL_LIMITS.slowMinBytes

@@ -74,7 +74,7 @@ async function loadMpegts(): Promise<MpegtsCtor | null> {
 </script>
 
 <script setup lang="ts">
-import { isBigScreenLandscape, showPlayerBackButton } from '@/compat/deviceForm'
+import { isBigScreenLandscape, isMobileForm, showPlayerBackButton } from '@/compat/deviceForm'
 import { isDesktopShell } from '@/compat/shell'
 /**
  * 直播页。
@@ -235,23 +235,55 @@ function syncLandscape() {
   landscape.value = window.innerWidth > window.innerHeight
 }
 /**
- * TV 壳 + 横屏 = 遥控器电视/投影仪：**不渲染底栏**（2026-12-01 用户口径）。
+ * 真的产生过指针输入（鼠标/触摸/触控笔）。
+ *
+ * <p>两个用途：① TV 壳接了鼠标/触摸时要给页内返回键（R6 红线）；
+ * ② 直播底栏的"是不是遥控器设备"佐证 —— 媒体查询 `any-pointer: fine`
+ *   在投影仪/MuMu 上不可信（没接鼠标也报 fine），而"真的点过屏"无法造假。
+ */
+const pointerSeen = ref(false)
+/** 首次触摸把底栏"从无到有"渲染出来的时刻：紧跟的 click 不该再 toggle 一次 */
+let firstTouchRevealAt = 0
+function notePointer() {
+  pointerSeen.value = true
+}
+
+/**
+ * 进直播页那一刻的形态快照（**自动转横屏之前**）。
+ *
+ * <p>手机竖屏是 phone/tablet；电视/投影仪是 tv-large（接了鼠标则是 desktop）。
+ * 手机进直播页会被自动转成横屏，转完后视口可能和电视长得一模一样
+ * （`.76` 与 `.77` 的横屏 CSS 视口都是 1138×640），只靠"当前形态"会把手机
+ * 误判成电视。所以在 setup 时就记住一次。
+ */
+const enteredAsMobile = isMobileForm()
+
+/**
+ * TV 壳 + 横屏 + 没有触摸/指针证据 = 遥控器电视/投影仪：不渲染底栏
+ * （2026-12-01 用户口径；2026-12-09 补手机例外）。
  *
  * <p>原来用 `isBigScreenLandscape()`：它把「短边 ≥480 + 无指针」也算进去，
  * 而 MuMu TV 的 CSS 视口只有 1138×640（短边 640 够，但有的投影仪短边 <480，
  * 且 `any-pointer: fine` 在这类 WebView 上不可信）→ 判据为假 → 底栏照样渲染，
  * 关闭「分类-台」后 wake() 一唤就冒出来。用户要的是**身份 + 方向**：
  * TV 壳横屏就藏，PC/Web 横屏不受影响。
+ *
+ * <p>★ 2026-12-09 手机例外，三道保险缺一不可：
+ *   · `enteredAsMobile` —— 竖屏进页 → 自动转横屏的主路径，一进页就知道是手机，
+ *     底栏从第一帧就在（不等用户点击）；
+ *   · `!isMobileForm()` —— 本来就横着进页时，若形态仍报 phone/tablet 也放行；
+ *   · `!pointerSeen` —— 手机横屏进页形态已变成 tv-large 时的兜底：用户一碰屏幕
+ *     （换台/调音量/点画面）就认定是触屏设备、放出底栏；真电视纯遥控器不会触发，
+ *     电视插了鼠标也会放出（与 R6 返回键红线一致）。
  */
-const tvLandscape = computed(() => isTvEnv() && landscape.value)
-/**
- * 真的产生过指针输入（鼠标/触摸/触控笔）。
- * 与点播播放器同一个用途：TV 壳接了鼠标时要给页内返回键（R6 红线）。
- */
-const pointerSeen = ref(false)
-function notePointer() {
-  pointerSeen.value = true
-}
+const tvLandscape = computed(
+  () =>
+    isTvEnv() &&
+    landscape.value &&
+    !enteredAsMobile &&
+    !isMobileForm() &&
+    !pointerSeen.value,
+)
 /** 触屏设备判定（与点播播放器 VideoPlayer 同款） */
 const isTouch = ref(
   typeof window !== 'undefined' &&
@@ -1813,6 +1845,14 @@ function suppressNextClick() {
 }
 
 function onStagePointerDown(e: PointerEvent) {
+  /*
+   * 手机横屏进页时底栏原本因 tvLandscape 不渲染；这次触摸会让它出现。
+   * 记住时刻，紧跟的 click 不再 toggle（否则刚出现的底栏会被立刻藏掉）。
+   * 判据用"触摸前"的 tvLandscape（此时 pointerSeen 还是 false）。
+   */
+  if (!pointerSeen.value && e.pointerType === 'touch' && tvLandscape.value) {
+    firstTouchRevealAt = Date.now()
+  }
   // R6：真的产生过指针输入（电视接了鼠标/触摸）→ 页内返回键要显示
   notePointer()
   if (!isTouch.value || e.pointerType === 'mouse') return
@@ -2157,6 +2197,16 @@ let clickTimer: number | undefined
 function onStageClick() {
   // 竖滑手势结束后浏览器会补发一次 click —— 不能当成"暂停"
   if (Date.now() < suppressClickUntil) return
+  /*
+   * 首次触摸刚把底栏放出来（手机横屏进页的兜底路径）：这一次 click 只负责
+   * "显示"，不再 toggle —— 否则用户点一下反而把刚出现的底栏又藏掉。
+   */
+  if (firstTouchRevealAt && Date.now() - firstTouchRevealAt < 600) {
+    firstTouchRevealAt = 0
+    clearTimeout(clickTimer)
+    wake()
+    return
+  }
   clearTimeout(clickTimer)
   /*
    * 移动端还没全屏：单击画面 = 直接进全屏横屏（2026-11-25 用户要求）。
@@ -3087,9 +3137,10 @@ onBeforeUnmount(() => {
 
     <div
       v-else-if="!groups.length && !playlists.length"
-      class="absolute inset-0 grid place-items-center px-6 text-center text-sm text-ink-3"
+      class="absolute inset-0 overflow-y-auto px-6 text-center text-sm text-ink-3"
     >
-      <div>
+      <div class="flex min-h-full">
+      <div class="m-auto max-w-2xl py-8">
         还没有可用的直播源。
       <p class="mt-2 text-xs leading-relaxed">
         spider jar 里没有一个类实现
@@ -3133,14 +3184,16 @@ onBeforeUnmount(() => {
         </button>
       </div>
       </div>
+      </div>
     </div>
 
     <!--
       groups 空但配置里有播放列表：自动展开要么在进行中（别把"没结果"说成"没有结果"），
       要么失败了。两种情况都要有话，否则画面区永远空白，用户以为直播坏了。
     -->
-    <div v-else-if="!groups.length" class="absolute inset-0 grid place-items-center px-6">
-      <div class="max-w-md text-center">
+    <div v-else-if="!groups.length" class="absolute inset-0 overflow-y-auto px-6">
+      <div class="flex min-h-full">
+      <div class="m-auto w-full max-w-md py-8 text-center">
         <template v-if="playlistBusy">
           <div class="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
           <p class="mt-3 text-xs text-ink-3">源站没有返回频道，正在打开播放列表…</p>
@@ -3197,6 +3250,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </template>
+      </div>
       </div>
     </div>
 

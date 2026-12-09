@@ -57,6 +57,7 @@ import {
   raceFirst,
   rememberAccelWinner,
   warmUpdateHosts,
+  type AccelCandidate,
   type GitAccelPrefs,
 } from './gitAccel'
 
@@ -204,14 +205,76 @@ export function downloadCandidates(
   accel: GitAccelPrefs = currentAccel(),
   opts: { index?: boolean } = {},
 ): string[] {
+  return downloadCandidateObjects(url, accel, opts).map((c) => c.url)
+}
+
+/**
+ * 同 {@link downloadCandidates}，但保留候选对象（proxyId）。
+ *
+ * <p>TV 原生下载器只能拿到 `|` 分隔的 URL 列表，成功时回传命中的**下标**；
+ * 要把"哪条线路成功"写进成功记忆（`meow.accel.best`）就必须在 JS 侧留住
+ * 同一份候选对象，按 `used` 反查。见 {@link noteDownloadState}。
+ */
+export function downloadCandidateObjects(
+  url: string,
+  accel: GitAccelPrefs = currentAccel(),
+  opts: { index?: boolean } = {},
+): AccelCandidate[] {
   const seen = new Set<string>()
-  const out: string[] = []
+  const out: AccelCandidate[] = []
   for (const c of gitAccelCandidates(url, accel, { for: 'appUpdate', ...opts })) {
     if (seen.has(c.url)) continue
     seen.add(c.url)
-    out.push(c.url)
+    out.push(c)
   }
-  return out.length ? out : [url]
+  return out.length ? out : [{ url, baseUrl: url }]
+}
+
+/* ---------------------------------------------------------------- 原生下载结果跟踪
+ *
+ * TV 的下载是原生线程，JS 只能轮询 `appUpdateState()`。原生回传 `used`
+ * （命中的候选下标）后，这里负责：
+ *   · 成功 → rememberAccelWinner('file', 命中候选) + 前面失败的候选进冷却
+ *   · 失败 → 全部候选进冷却（下一次先试代理，不再从直连吃满 8 秒）
+ *
+ * 一次只允许一个原生下载（AppUpdater.busy），所以模块级单例够用。
+ */
+let pendingDownloadCands: AccelCandidate[] | null = null
+
+/** 记录本次下载的候选（调用原生下载前必须调一次） */
+export function setDownloadCandidates(cands: AccelCandidate[]): void {
+  pendingDownloadCands = cands.slice()
+}
+
+/** 候选列表转成原生要的 `|` 分隔串 */
+export function candidatePipe(cands: AccelCandidate[]): string {
+  return cands.map((c) => c.url).join('|')
+}
+
+/**
+ * 轮询到终态时调一次（ready / failed / cancelled），把线路结果写回记忆。
+ *
+ * <p>幂等：重复调用只是重复写同一个 id / 同一个冷却时间，无副作用。
+ */
+export function noteDownloadState(st: { state?: unknown; used?: unknown }): void {
+  const cands = pendingDownloadCands
+  if (!cands || !cands.length) return
+  const state = String(st?.state || '')
+  if (state === 'ready') {
+    const used = Number(st?.used)
+    if (Number.isInteger(used) && used >= 0 && used < cands.length) {
+      rememberAccelWinner('file', cands[used])
+      for (let i = 0; i < used; i++) markAccelResult(cands[i], false)
+    }
+    pendingDownloadCands = null
+    return
+  }
+  if (state === 'failed') {
+    for (const c of cands) markAccelResult(c, false)
+    pendingDownloadCands = null
+    return
+  }
+  if (state === 'cancelled') pendingDownloadCands = null
 }
 
 /** TV 原生桥（只需这几个方法；老壳可能没有） */
@@ -1397,7 +1460,8 @@ export async function startDownload(update: AppUpdate): Promise<void> {
   // 私有仓的标准下载链接一律 404（实测），有 token 时先换成 API 资产端点
   const resolved = await toDownloadableUrl(update.url, token)
   // 再补上代理候选：GitHub 直连经常 TLS 超时，让原生逐个试
-  const urls = downloadCandidates(resolved)
+  const cands = downloadCandidateObjects(resolved)
+  const urls = cands.map((c) => c.url)
 
   const inv = tauriInvoke()
   if (inv) {
@@ -1413,7 +1477,9 @@ export async function startDownload(update: AppUpdate): Promise<void> {
   }
   const b = tvBridge()
   if (!b?.appUpdateDownload) throw new Error('当前端不支持自动下载')
-  const r = String(b.appUpdateDownload(urls.join('|'), update.sha256, token, fileNameFor(update)))
+  // 留住候选对象：原生成功后回传命中下标，靠它写成功线路记忆
+  setDownloadCandidates(cands)
+  const r = String(b.appUpdateDownload(candidatePipe(cands), update.sha256, token, fileNameFor(update)))
   if (r && r !== '已开始下载') throw new Error(r)
 }
 
@@ -1444,6 +1510,8 @@ export async function readProgress(): Promise<NativeProgress> {
   if (b?.appUpdateState) {
     try {
       const j = JSON.parse(b.appUpdateState())
+      // 终态时把命中/失败的线路写回记忆（成功线路下次排前面）
+      noteDownloadState({ state: j.state, used: j.used })
       return {
         stage: String(j.state || 'idle'),
         percent: Number(j.percent) || 0,

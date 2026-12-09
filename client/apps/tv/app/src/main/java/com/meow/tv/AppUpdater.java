@@ -56,6 +56,14 @@ public final class AppUpdater {
     static final AtomicInteger percent = new AtomicInteger(0);
     static volatile long received = 0;
     static volatile long total = 0;
+    /**
+     * 本次下载命中的候选下标（-1 = 还没命中）。
+     *
+     * <p>JS 侧靠它把「哪条线路成功了」写进 `meow.accel.best`：
+     * 原生只拿到 URL 列表、不持有 proxyId，所以只能回传下标，
+     * 由 JS 用同一份候选对象反查（见 appUpdate.ts 的 noteDownloadState）。
+     */
+    static volatile int usedIndex = -1;
 
     private static final AtomicBoolean cancel = new AtomicBoolean(false);
     /** 同一时刻只允许一个下载：并发写同一个 apk 没有意义，还会互相覆盖 */
@@ -82,6 +90,53 @@ public final class AppUpdater {
                 .build();
     }
 
+    /**
+     * 探测用客户端：短超时。
+     *
+     * <p>候选里可能有"TCP 握手黑洞"（被墙的直连、挂掉的代理）。真下载用
+     * {@link #http()} 的 15s/30s，一个黑洞候选最坏要等 45 秒；4~6 个候选
+     * 串行就是几分钟，用户看到的是"点了更新一直转圈"。
+     *
+     * <p>先发一个 Range: bytes=0-0 的小请求，**任何 HTTP 响应都算可达**
+     * （403/405 只说明它不喜欢 Range，不代表下载走不通），只有网络异常
+     * （connect/read 超时、TLS 失败）才跳过这条候选。单条最多 5+6 秒。
+     */
+    private static OkHttpClient probeHttp() {
+        return new OkHttpClient.Builder()
+                .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+                .build();
+    }
+
+    /**
+     * 探测候选是否可达。
+     *
+     * @return null = 有响应（可以继续真下载）；否则是网络层错误描述
+     */
+    private static String probe(String url, String token) {
+        Response resp = null;
+        try {
+            Request.Builder rb = new Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "meow-tv-updater")
+                    .header("Range", "bytes=0-0");
+            if (!token.isEmpty() && tokenAllowedFor(url)) {
+                rb.header("Authorization", "Bearer " + token);
+            }
+            if (url.contains("/releases/assets/")) {
+                rb.header("Accept", "application/octet-stream");
+            }
+            resp = probeHttp().newCall(rb.build()).execute();
+            // 只要拿到状态行就算"网络通"：状态码交给真下载去判
+            return null;
+        } catch (Throwable t) {
+            return t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : "（" + t.getMessage() + "）");
+        } finally {
+            if (resp != null) resp.close();
+        }
+    }
+
     private static void reset() {
         state = "idle";
         message = "";
@@ -89,6 +144,7 @@ public final class AppUpdater {
         percent.set(0);
         received = 0;
         total = 0;
+        usedIndex = -1;
     }
 
     /**
@@ -362,12 +418,24 @@ public final class AppUpdater {
                 // 换地址前清掉半截文件，避免把两份内容拼在一起
                 //noinspection ResultOfMethodCallIgnored
                 apk.delete();
+                /*
+                 * 先短超时探测一次：黑洞候选（被墙直连 / 挂掉的代理）在
+                 * tryOne 里要等 15s connect 或 30s read，4~6 条串行就是几分钟。
+                 * 探测只判"网络层通不通"，任何 HTTP 响应都放行。
+                 */
+                String probeErr = probe(fUrls[i].trim(), fToken);
+                if (probeErr != null) {
+                    android.util.Log.w("MeowUpd", "probe failed: " + probeErr);
+                    lastErr = "线路不可达（" + probeErr + "）";
+                    continue;
+                }
                 String r = tryOne(fUrls[i].trim(), want, fToken, apk);
                 if (r == null) {
+                    usedIndex = i;
                     lastPath = apk.getAbsolutePath();
                     state = "ready";
                     android.util.Log.i("MeowUpd", "ready " + apk.getName()
-                            + " " + apk.length() + "B");
+                            + " " + apk.length() + "B via #" + i);
                     percent.set(100);
                     message = "下载完成，校验通过";
                     busy = false;
@@ -426,23 +494,30 @@ public final class AppUpdater {
             long got = 0;
             byte[] buf = new byte[64 * 1024];
             /*
-             * ★ 慢启动保护（2026-11-13 用户报「MuMu 更新过慢」）。
+             * ★ 低速换线（rolling 口径，2026-12-09 修）。
              *
              * 候选列表是「直连 + 若干加速代理」，直连排第一。国内直连
-             * github.com 的 release 资产经常"能连上但只有几十 KB/s"——
-             * 不报错，所以原来的"失败才换线路"永远不会触发，20MB 的包
-             * 就这样慢慢爬完。
+             * github.com 的 release 资产经常"能连上但只有几 KB/s"——不报错，
+             * 所以"失败才换线路"永远不会触发。
              *
-             * 判据：前 5 秒内下载量 < 200KB（约 40KB/s）就放弃这条线路，
-             * 交给外层换下一个候选。已经下到的字节由外层删除后重下。
+             * ★ 原来的「前 5 秒不足 200KB」是一次性判定，被实测绕过：直连在
+             *   握手阶段先憋 15~20 秒，然后一次性给出 300KB+ 的突发，`got`
+             *   当场超过 200KB，判定被永久关掉；之后限速到 ~5KB/s 也不换线，
+             *   22MB 的 Python 运行时 11 分钟才下 33%，加速候选一次都没轮到。
              *
-             * ★ 三个端是同一件事的三种实现（原生 OkHttp / PC 的 curl / Web 的 fetch），
-             * 阈值口径收在前端 `ACCEL_LIMITS`（PC 与 Web 用 32KB/s × 8s 滚动窗口）。
-             * 这里保持 5s×200KB 的**快速**判定：TV 上一次更新要等太久用户会直接拔电。
+             * 现在与 PC 的 curl `--speed-limit 32768 --speed-time 8` 及前端
+             * `ACCEL_LIMITS` 同一口径：**8 秒滚动窗口**，窗口内平均速度
+             * < 32KB/s 就放弃这条线路。突发只在第一个窗口里"摊薄"，
+             * 紧接着的窗口就会判死并换下一条。
+             *
+             * 只对 >5MB 的包判定（小文件换线重下不划算）；total 未知时也判定。
+             * 已下载的字节由外层删掉后换线重下。
              */
-            final long slowStartAt = System.currentTimeMillis();
-            final long SLOW_WINDOW_MS = 5000L;
-            final long SLOW_MIN_BYTES = 200L * 1024L;
+            final long SLOW_SPEED_BPS = 32L * 1024L;
+            final long SLOW_WINDOW_MS = 8000L;
+            final long SLOW_MIN_BYTES = 5L * 1024L * 1024L;
+            long winStartAt = System.currentTimeMillis();
+            long winStartGot = 0L;
             try (InputStream in = body.byteStream();
                  FileOutputStream out = new FileOutputStream(apk)) {
                 int n;
@@ -452,9 +527,19 @@ public final class AppUpdater {
                     md.update(buf, 0, n);
                     got += n;
                     received = got;
-                    if (got < SLOW_MIN_BYTES
-                            && System.currentTimeMillis() - slowStartAt > SLOW_WINDOW_MS) {
-                        return "线路太慢（5 秒仅 " + (got / 1024) + "KB，已换下一条）";
+                    if (total >= SLOW_MIN_BYTES || total <= 0) {
+                        long now = System.currentTimeMillis();
+                        long elapsed = now - winStartAt;
+                        if (elapsed >= SLOW_WINDOW_MS) {
+                            long speed = (got - winStartGot) * 1000L / elapsed;
+                            if (speed < SLOW_SPEED_BPS) {
+                                android.util.Log.w("MeowUpd", "slow line: "
+                                        + (speed / 1024) + "KB/s over " + elapsed + "ms, switching");
+                                return "线路太慢（" + (speed / 1024) + "KB/s，已换下一条）";
+                            }
+                            winStartAt = now;
+                            winStartGot = got;
+                        }
                     }
                     if (total > 0) {
                         int pct = (int) Math.min(99, got * 100 / total);
@@ -541,6 +626,7 @@ public final class AppUpdater {
     public static String stateJson() {
         return "{\"state\":\"" + state + "\",\"percent\":" + percent.get()
                 + ",\"received\":" + received + ",\"total\":" + total
+                + ",\"used\":" + usedIndex
                 + ",\"message\":\"" + escape(message) + "\""
                 + ",\"path\":\"" + escape(lastPath) + "\"}";
     }

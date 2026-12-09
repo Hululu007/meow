@@ -119,16 +119,20 @@ import {
 // ★ 检查/下载/进度状态全部来自 stores/appUpdate：启动弹框和这一页共用同一份，
 //   各留一份会出现「弹框说发现新版本、这里仍显示已是最新」。
 import {
+  candidatePipe,
   clearUpdateCache,
   cancelAppUpdateCheck,
   currentVersion as currentAppVersion,
+  downloadCandidateObjects,
   downloadCandidates,
   fetchTextViaNativeJob,
   getBackupUpdateSource,
   getUpdateSource,
   getUpdateToken,
   isNewer,
+  noteDownloadState,
   setBackupUpdateSource,
+  setDownloadCandidates,
   setUpdateSource,
   APP_PACKAGE_ID,
   APP_PC_ID,
@@ -158,6 +162,7 @@ import {
 // TV 上开机不跑模块/插件/fpk 的后台检查（App.vue 的说明），改到这里：
 // 用户真的进设置页/更新中心了再查一次（内部仍有 24h 节流）。
 import {
+  bridgeManifestCheck,
   checkPayload,
   hasTvModule,
   isTvShell,
@@ -4710,11 +4715,48 @@ async function pyModInstall() {
   try {
     const src = (await getUpdateSource()) || ''
     const tok = getUpdateToken()
-    let chk: Record<string, any> = {}
-    try {
-      chk = JSON.parse(String(b.pyModuleCheck(src, tok) || '{}'))
-    } catch {
-      chk = { ok: false, error: '检查失败' }
+    /*
+     * 与 modInstall 同一套清单通道：新壳走 netJob（非阻塞 + GitHub 加速候选），
+     * 老壳逐条同步试。
+     *
+     * ★ 这里以前只有同步 `pyModuleCheck` —— 冷启动缓存为空时它连请求都不发，
+     *   直接回「清单内容不完整」，于是 Python 模块永远装不上（.76 实测）。
+     */
+    const checkOne = (u: string) =>
+      JSON.parse(
+        String(
+          (b.pyModuleCheckCandidates ? b.pyModuleCheckCandidates(u, tok, '') : b.pyModuleCheck(u, tok)) ||
+            '{}',
+        ),
+      ) as Record<string, any>
+    const checkPipe = async (pipe: string): Promise<Record<string, any>> => {
+      if (b.netJobStart && b.netJobPoll) {
+        try {
+          const text = await fetchTextViaNativeJob('manifest-any', pipe, tok)
+          if (typeof b.pyModuleCheckFromText === 'function') {
+            return JSON.parse(String(b.pyModuleCheckFromText(text) || '{}')) as Record<string, any>
+          }
+          let legacy: Record<string, any> = { ok: false }
+          for (const c of pipe.split('|')) {
+            legacy = checkOne(c)
+            if (legacy.ok !== false) break
+          }
+          return legacy
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : String(e) }
+        }
+      }
+      let out: Record<string, any> = { ok: false }
+      for (const c of pipe.split('|')) {
+        out = checkOne(c)
+        if (out.ok !== false) break
+      }
+      return out
+    }
+    let chk: Record<string, any> = await checkPipe(downloadCandidates(src).join('|'))
+    const backup = getBackupUpdateSource()
+    if (chk.ok === false && backup && backup !== src) {
+      chk = await checkPipe(downloadCandidates(backup).join('|'))
     }
     if (chk.ok === false) {
       pyModMsg.value = '检查失败：' + (chk.error || '未知错误')
@@ -4735,11 +4777,14 @@ async function pyModInstall() {
       return
     }
     pyModMsg.value = `下载中（${fmtSize(Number(chk.size) || 0)}，${chk.abi}）…`
-    const assetCands = downloadCandidates(String(chk.url)).join('|')
-    b.pyModuleDownloadCandidates(src, tok, assetCands)
+    const assetCands = downloadCandidateObjects(String(chk.url))
+    setDownloadCandidates(assetCands)
+    b.pyModuleDownloadCandidates(src, tok, candidatePipe(assetCands))
     for (let i = 0; i < 260; i++) {
       await new Promise((r) => setTimeout(r, 700))
       const st = JSON.parse(b.appUpdateState())
+      // 终态时记住哪条线路成功/失败（下次检查直接排前面）
+      noteDownloadState({ state: st.state, used: st.used })
       if (st.state === 'ready') {
         pyModMsg.value = '下载完成，请在系统弹窗确认安装'
         return
@@ -4971,13 +5016,19 @@ async function modInstall() {
     }
     modMsg.value = `下载中（${fmtSize(Number(chk.size) || 0)}，${chk.abi}）…`
     // APK 同理：把清单里 url 的候选线路一起传下去（原生逐个试、sha256 不变）
-    const assetCands = chk.url ? downloadCandidates(String(chk.url)).join('|') : ''
-    if (b.moduleDownloadCandidates) b.moduleDownloadCandidates(src, tok, assetCands)
-    else b.moduleDownload(src, tok)
+    const assetCands = chk.url ? downloadCandidateObjects(String(chk.url)) : []
+    if (b.moduleDownloadCandidates) {
+      setDownloadCandidates(assetCands)
+      b.moduleDownloadCandidates(src, tok, candidatePipe(assetCands))
+    } else {
+      b.moduleDownload(src, tok)
+    }
     let settled = false
     for (let i = 0; i < 260; i++) {
       await new Promise((r) => setTimeout(r, 700))
       const st = JSON.parse(b.appUpdateState())
+      // 终态时记住哪条线路成功/失败（下次检查直接排前面）
+      noteDownloadState({ state: st.state, used: st.used })
       // ★ 原生状态机是 idle|downloading|verifying|ready|failed|cancelled
       //   （AppUpdater.java:52），**没有 'done'**。这里曾经写成 'done'，
       //   下载到 100% 后轮询永远不命中，3 分钟超时后安装器根本不拉起
@@ -5035,24 +5086,42 @@ if (tvMode && tvModule) refreshPayload()
  *
  * 与模块安装同一套状态机（idle|downloading|verifying|ready|failed|cancelled），
  * 到 ready 后调 payloadApply 而不是系统安装器 —— 载荷不需要装 APK。
+ *
+ * <p>★ 依赖是 **Node 运行时**（不是 Python）：载荷是 danmu_api 的业务代码，跑在
+ * node 模块上。按钮在没装 node 时是禁用的，但这里再挡一道——更新中心/脚本/老状态
+ * 都可能绕过按钮直接把调用打到这来，不该白下 10MB 再失败。
  */
 async function payloadInstall() {
   const b = bridge()
   if (!b || payBusy.value) return
+  if (!modState.value.installed) {
+    payMsg.value = '请先安装 Node 运行时（上面的「下载并安装」），装好后再装弹幕组件'
+    return
+  }
   payBusy.value = true
   payMsg.value = '检查清单…'
   try {
     const src = (await getUpdateSource()) || ''
     const tok = getUpdateToken()
-    const checkOne = (u: string) =>
-      JSON.parse(String(b.payloadCheckCandidates(u, tok, '') || '{}')) as Record<string, unknown>
-    let chk: Record<string, unknown> = { ok: false }
-    for (const c of downloadCandidates(src)) {
-      chk = checkOne(c)
-      if (chk.ok !== false) break
-    }
+    /*
+     * 检查走非阻塞通道（netJobStart + 轮询），与「更新中心」的 checkPayload 同款。
+     *
+     * ★ 原来这里是同步循环 `payloadCheckCandidates(u, tok, '')`：网络跑在
+     *   WebView 的 JS 线程上，直连被墙时点「下载并安装」整页冻住十几秒，
+     *   用户以为按钮没反应（node/py 已改异步，载荷当时漏了）。
+     */
+    const METHODS = { pipe: 'payloadCheckCandidates', fromText: 'payloadCheckFromText' }
+    let chk: Record<string, unknown> = await bridgeManifestCheck(
+      b,
+      METHODS,
+      src,
+      tok,
+      downloadCandidates(src),
+    )
     const backup = getBackupUpdateSource()
-    if (chk.ok === false && backup && backup !== src) chk = checkOne(backup)
+    if (chk.ok === false && backup && backup !== src) {
+      chk = await bridgeManifestCheck(b, METHODS, backup, tok, downloadCandidates(backup))
+    }
     if (chk.ok === false) {
       payMsg.value = '检查失败：' + String(chk.error || '未知错误')
       return
@@ -5069,12 +5138,13 @@ async function payloadInstall() {
       return
     }
     payMsg.value = `下载中（${fmtSize(Number(chk.size) || 0)}）…`
-    const assetCands = chk.url ? downloadCandidates(String(chk.url)).join('|') : ''
+    const assetCands = chk.url ? downloadCandidateObjects(String(chk.url)) : []
+    setDownloadCandidates(assetCands)
     // ★ AppUpdater.start 成功时返回的是**人话**（"已开始下载"），不是 JSON；
     //   失败时返回的也是人话（"已有下载在进行…"）。直接 JSON.parse 会抛，
     //   整个下载流程就此中断（2026-11-13 .77 端到端实测踩到：日志里 ready 了
     //   但 payloadApply 从没被调用，页面停在"安装失败：Unexpected token"）。
-    const rawStart = String(b.payloadDownloadCandidates(src, tok, assetCands) || '')
+    const rawStart = String(b.payloadDownloadCandidates(src, tok, candidatePipe(assetCands)) || '')
     let started: Record<string, unknown> = { ok: true }
     try {
       const o = JSON.parse(rawStart) as Record<string, unknown>
@@ -5090,6 +5160,8 @@ async function payloadInstall() {
     for (let i = 0; i < 200; i++) {
       await new Promise((r) => setTimeout(r, 700))
       const st = JSON.parse(b.appUpdateState())
+      // 终态时记住哪条线路成功/失败（下次检查直接排前面）
+      noteDownloadState({ state: st.state, used: st.used })
       if (st.state === 'ready') {
         payMsg.value = '校验通过，安装中…'
         const applied = JSON.parse(String(b.payloadApply() || '{}')) as Record<string, unknown>
@@ -8223,7 +8295,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span class="text-xs font-medium text-ink-2">弹幕组件</span>
           <span class="text-[11px] text-ink-3">
-            <template v-if="!modState.installed">需先安装运行时模块</template>
+            <template v-if="!modState.installed">需先安装 Node 运行时</template>
             <template v-else-if="payloadInstalled">v{{ payloadCurrent }}</template>
             <template v-else>未安装</template>
           </span>
@@ -8244,7 +8316,7 @@ onBeforeUnmount(() => {
           </button>
           <span v-if="payMsg" class="text-[11px] text-accent">{{ payMsg }}</span>
           <span v-else-if="!modState.installed" class="text-[11px] text-ink-3">
-            模块装好后即可安装
+            先装 Node 运行时，装好后即可安装
           </span>
         </div>
       </div>

@@ -1016,6 +1016,19 @@ for ($i = 0; $i -lt $ks.Count; $i++) {
     [void]$sb.AppendLine("      `"size`": $($p.size),")
     [void]$sb.AppendLine("      `"sha256`": $(Esc ([string]$p.sha256)),")
     [void]$sb.AppendLine("      `"url`": $(Esc ([string]$p.url)),")
+    # 每个条目的安装门槛（min_sdk / min_app_version）必须原样输出。
+    # ★ 2026-12-09 修：这两项在下面的模块循环里已经赋值（模块 APK 的 minSdk=26、
+    #   首个支持运行时模块的壳版本 1.1.0），但渲染清单时被白名单漏掉 →
+    #   TvBridge 读到的门槛恒为空，老壳会去装"要求更高壳版本"的模块，
+    #   只能等系统安装失败/运行期 AbstractMethodError 才知道。
+    # 顶层 min_app_version 保持 0.6.0：那是"能读懂这份清单"的最低壳版本，
+    # 不是模块门槛；抬高它会让老壳连插件更新都看不到。
+    if ($null -ne $p.min_sdk -and [int]$p.min_sdk -gt 0) {
+        [void]$sb.AppendLine("      `"min_sdk`": $([int]$p.min_sdk),")
+    }
+    if ($p.min_app_version) {
+        [void]$sb.AppendLine("      `"min_app_version`": $(Esc ([string]$p.min_app_version)),")
+    }
     $reqJson = if ($p.requires -and @($p.requires).Count -gt 0) {
         '[' + ((@($p.requires) | ForEach-Object { Esc ([string]$_) }) -join ',') + ']'
     } else { '[]' }

@@ -35,8 +35,16 @@ describe('详情页：去掉快捷集数胶囊 + 长集名自适应', () => {
 })
 
 describe('直播页：返回位置/动作对齐点播 + TV 横屏不渲染底栏', () => {
-  it('底栏判据改成 TV 壳 + 横屏（身份 + 方向）', () => {
-    expect(live).toContain('const tvLandscape = computed(() => isTvEnv() && landscape.value)')
+  it('底栏判据改成 TV 壳 + 横屏（身份 + 方向；手机/平板/触摸例外）', () => {
+    const at = live.indexOf('const tvLandscape = computed(')
+    expect(at).toBeGreaterThan(-1)
+    const expr = live.slice(at, at + 400)
+    expect(expr).toContain('isTvEnv()')
+    expect(expr).toContain('landscape.value')
+    expect(expr).toContain('!enteredAsMobile')
+    expect(expr).toContain('!isMobileForm()')
+    expect(expr).toContain('!pointerSeen.value')
+    expect(live).toContain('const enteredAsMobile = isMobileForm()')
     expect(live).toContain('v-if="!showGuide && !tvLandscape"')
     expect(live).toContain('if (tvLandscape.value) return')
   })
