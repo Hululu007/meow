@@ -242,6 +242,19 @@ Check '版本号一致（10 处）' {
     ($out | Select-Object -Last 1)
 }
 
+# 源导入镜像版本真源：source-pack.json 的 version 必须有、且是语义化版本。
+# 曾经没有这个字段 → 手工 tag 各推各的（2.2.0 号大内容旧、2.1.2 号小内容新），
+# 用户在 OECT pin 了错的 tag 就拿不到 18no。build-push-docker.ps1 读它构建。
+Check '源镜像版本真源存在' {
+    $sp = Join-Path $root 'deploy\docker\default-sources\source-pack.json'
+    if (-not (Test-Path $sp)) { throw '缺 deploy/docker/default-sources/source-pack.json' }
+    $json = [IO.File]::ReadAllText($sp, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $v = [string]$json.version
+    if (-not $v) { throw 'source-pack.json 缺 version 字段（源镜像没有版本真源）' }
+    if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "source-pack.json version 不是语义化版本：$v" }
+    "源镜像版本：$v"
+}
+
 # ---------------------------------------------------------------- 5. compose 有效
 Check 'compose 配置有效' {
     if ($Fast) { return '跳过（-Fast）' }
