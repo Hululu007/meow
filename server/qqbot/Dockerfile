@@ -16,10 +16,16 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && apt-get install -y --no-install-recommends ripgrep ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
+# 卡片字体：文泉驿 MicroHei（TTC，Apache-2.0）+ DejaVu Sans Mono（命令块）
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-wqy-microhei fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY server/qqbot/bot.py ./bot.py
 COPY server/qqbot/meowbot ./meowbot
 COPY site/docs ./site/docs
 COPY client/apps/web/package.json ./client/apps/web/package.json
+COPY client/apps/web/public/icon.png ./client/apps/web/public/icon.png
 
 RUN useradd --create-home --uid 10001 meow \
     && mkdir -p /app/logs /app/state \

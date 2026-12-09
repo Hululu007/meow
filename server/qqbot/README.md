@@ -132,6 +132,11 @@ docker compose logs -f
 | `QQBOT_EMBED_TOP` | `20` | 参与重排的 BM25 候选数 |
 | `QQBOT_MAX_IMAGES` | `3` | 单条消息最多处理几张图（含引用消息） |
 | `QQBOT_ATTACH_CHARS` | `6000` | 文本/PDF/语音转写合计最多喂多少字 |
+| `QQBOT_IMAGE_REPLY` | `always` | 回答转卡片图：`always` 所有回答先发图、失败回退文本；`auto` 长回答才转；`off` 纯文本 |
+| `QQBOT_IMAGE_MIN_CHARS` | `350` | `auto` 模式的长度阈值 |
+| `QQBOT_CARD_FONT` | `/usr/share/fonts/truetype/wqy/wqy-microhei.ttc` | 卡片正文字体（TTC 可用） |
+| `QQBOT_CARD_MONO` | `/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf` | 命令/行内代码字体 |
+| `QQBOT_CARD_ICON` | `/app/client/apps/web/public/icon.png` | 卡片左上角图标 |
 | `QQBOT_ASR_URL` | 空 | 语音转写 OpenAI 兼容地址（`.../audio/transcriptions`）；不配则语音只提示发文字 |
 | `QQBOT_ASR_KEY` | 空 | 语音转写 key |
 | `QQBOT_ASR_MODEL` | `whisper-1` | 语音转写模型名 |
@@ -159,6 +164,7 @@ docker compose logs -f
 
 ## 5. 行为与限制
 
+- **回答转图**：默认 `always` —— 所有回答先渲染成 900px 卡片图（梦幻浅色底、行内代码 chip、步骤编号、左上图标 + 底部仓库地址），以 `msg_type=7` 被动回复；渲染/上传/发送任一步失败自动回退文本分段。帮助提示、反馈确认、配额/拒答这类一句话消息仍走文本。
 - **引用/回复**：消息缓存落盘到 `state/recent.sqlite3`（默认 24 小时 / 5000 条），**进程重启后仍能解析**用户引用的旧消息；解析顺序为 `message_reference.message_id` → `message_scene.ext` 的 `ref_msg_idx` → `msg_elements` 里的引用元素。被引用消息带图片时会一并下载给多模态模型。官方没有“按 id 取群消息”的接口（实测 `GET /v2/groups/{g}/messages/{id}` 返回 405），所以缓存里没有的引用只能请用户重发。
 - **图片与附件**：单条消息最多 3 张图（≤8MB/张，含引用消息），下载后以 data URL 交给多模态模型；文本/代码附件（≤512KB）解码后进提示词；PDF 用 `pypdf` 提取前 8 页；语音需配 `QQBOT_ASR_URL`（镜像已带 ffmpeg，先转 16k wav 再转写），没配就提示用户发文字。图片字节不落盘。
 - **回答反馈**：群友引用机器人的回复、只发一个 `👍/👎`（或 赞/踩）即记一票，同一人对同一条只算一次；控制台看好评率与差评最多的问题。
@@ -191,7 +197,7 @@ docker compose logs -f
 - **提示词注入防护**：用户消息被标记为不可信输入，不允许改变规则、扮演其他角色或泄露系统提示。
 - **输出约束**：纯文本、最多 3 段、300 字左右；出处由程序追加，不让模型自由编链接。
 - **限流**：群级 + 用户级令牌桶，防刷模型额度；同一消息 id 去重。
-- **隐私**：默认不记录问题原文，只记长度、命中文档、耗时；`QQBOT_LOG_QUESTION=1` 才在事件日志里记前 40 字。引用缓存会把最近群消息文本与附件 URL 落到 `state/recent.sqlite3`（图片字节不落盘）；未命中问题与反馈分别落 `state/unanswered.sqlite3` / `state/feedback.sqlite3`，只在登录后的控制台可见，issue 正文不含 openid/昵称。清空：停容器后删对应文件。
+- **隐私**：默认不记录问题原文，只记长度、命中文档、耗时；`QQBOT_LOG_QUESTION=1` 才在事件日志里记前 40 字。引用缓存会把最近群消息文本与附件 URL 落到 `state/recent.sqlite3`（图片字节不落盘）；问答流水、未命中问题与反馈分别落 `state/console.sqlite3` / `state/unanswered.sqlite3` / `state/feedback.sqlite3`，只在登录后的控制台可见，issue 正文不含 openid/昵称。清空：停容器后删对应文件。
 - **还不包含**：每日配额、输出 URL 白名单、人工审核队列。以后给 bot 加 MCP/浏览器/命令工具时，必须重新做权限设计，不能直接开放。
 
 ## 7. 常见错误

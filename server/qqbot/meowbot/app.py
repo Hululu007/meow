@@ -17,13 +17,14 @@ from botpy.message import GroupMessage
 
 from . import log as event_log
 from . import attachments as attach
-from . import view, watchdog
+from . import render, richmedia, view, watchdog
 from .cache import CachedMessage, RecentMessages
 from .config import Config
 from .embed import Embedder
 from .engine import Engine
 from .facts import Facts
 from .feedback import FeedbackStore, detect_vote
+from .interactions import InteractionStore
 from .notify import Notifier
 from .payload import msg_idx as payload_msg_idx
 from .payload import normalize_attachments, quoted_from_elements, reference
@@ -75,7 +76,8 @@ HELP_TEXT = (
     "我在。直接 @ 我问就行，例如：\n"
     "· 怎么导入源包 / 播不了怎么办\n"
     "· 片库怎么添加 / 怎么转码\n"
-    "· TV 遥控器怎么用 / 怎么备份数据"
+    "· TV 遥控器怎么用 / 怎么备份数据\n"
+    "评价：引用我的回复，只发「赞」或「踩」就行"
 )
 
 
@@ -113,6 +115,7 @@ class MeowClient(botpy.Client):
         notifier,
         feedback=None,
         misses=None,
+        interactions=None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -123,6 +126,7 @@ class MeowClient(botpy.Client):
         self.notifier = notifier
         self.feedback = feedback
         self.misses = misses
+        self.interactions = interactions
         self._notify_task = None
         self.seen = SeenSet()
         self.recent = RecentMessages(
@@ -189,20 +193,78 @@ class MeowClient(botpy.Client):
     async def _send_active(self, group_openid: str, content: str):
         await self.api.post_group_message(group_openid=group_openid, msg_type=0, content=content)
 
-    async def _send(self, message: GroupMessage, text: str, question: str = "", status: str = ""):
+    async def _send(
+        self,
+        message: GroupMessage,
+        text: str,
+        question: str = "",
+        status: str = "",
+        prefer_image: bool = True,
+    ) -> str:
+        tried_image = False
+        start_seq = 1
+        if prefer_image and render.want_image(
+            text, self.config.image_reply, self.config.image_min_chars
+        ):
+            # 图片占 msg_seq=1；即使发图失败也从未占用过的 2 开始，避免“重复发送”
+            tried_image = True
+            start_seq = 2
+            if await self._send_image(message, text, question, status):
+                return "image"
+        # 文本兜底时补一句评价指引：群友不知道可以引用回复发「赞/踩」
+        if question and status not in ("quota", "blocked", "empty"):
+            text = f"{text}\n\n（引用本条回复发「赞」或「踩」可评价）"
         segments = split_reply(text, self.config.segment_len, self.config.max_segments)
-        for seq, segment in enumerate(segments, 1):
+        sent_any = False
+        for seq, segment in enumerate(segments, start_seq):
             try:
                 # msg_seq 必须随同一条被动回复递增，否则后续分段会被丢弃
                 sent = await message.reply(content=segment, msg_seq=seq)
-                sent_id = getattr(sent, "id", "") or ""
+                sent_id = (sent or {}).get("id") if isinstance(sent, dict) else getattr(sent, "id", "")
                 if sent_id:
                     self.recent.put(message.group_openid, sent_id, "bot", segment, 0)
                     if self.feedback and question:
                         self.feedback.record_answer(message.group_openid, sent_id, question, status)
+                sent_any = True
             except Exception:
                 log.exception("发送分段失败 group=%s seq=%s", message.group_openid, seq)
                 break
+        if not sent_any:
+            return "failed"
+        return "text_fallback" if tried_image else "text"
+
+    async def _send_image(
+        self, message: GroupMessage, text: str, question: str, status: str
+    ) -> bool:
+        """渲染 → 上传 → msg_type=7；任何一步失败返回 False，由调用方回退文本。"""
+        try:
+            png = await asyncio.to_thread(
+                render.render_png,
+                text,
+                font_path=self.config.card_font,
+                mono_path=self.config.card_mono,
+                icon_path=self.config.card_icon,
+            )
+        except Exception:
+            log.exception("卡片渲染失败，回退文本 group=%s", message.group_openid)
+            return False
+        info = await richmedia.upload_image(self.api, message.group_openid, png)
+        if not info:
+            return False
+        try:
+            sent = await richmedia.send_image(
+                self.api, message.group_openid, info, message.id, 1
+            )
+        except Exception:
+            log.exception("发图失败，回退文本 group=%s", message.group_openid)
+            return False
+        sent_id = (sent or {}).get("id") if isinstance(sent, dict) else getattr(sent, "id", "")
+        if sent_id:
+            self.recent.put(message.group_openid, sent_id, "bot", text[:300], 0)
+            if self.feedback and question:
+                self.feedback.record_answer(message.group_openid, sent_id, question, status)
+        log.info("已发卡片图 group=%s bytes=%s", message.group_openid, len(png))
+        return True
 
     def _resolve_quote(self, group_id: str, data: dict) -> tuple[CachedMessage | None, str]:
         """按“id → ref_msg_idx → msg_elements”顺序找被引用消息，返回 (消息, 命中方式)。"""
@@ -301,7 +363,7 @@ class MeowClient(botpy.Client):
             if vote and quoted and quoted.is_bot and quoted.mid and self.feedback:
                 recorded = self.feedback.vote(group_id, quoted.mid, member_id, vote)
                 if recorded:
-                    await self._send(message, "已记录反馈，谢谢。")
+                    await self._send(message, "已记录反馈，谢谢。", prefer_image=False)
                 event_log.event(
                     event="feedback", group=group_id, user=member_id, vote=vote, recorded=bool(recorded)
                 )
@@ -327,7 +389,7 @@ class MeowClient(botpy.Client):
             if not question and images:
                 question = "请看一下这张图，告诉我报错或需要处理的问题。"
             if not question:
-                await self._send(message, HELP_TEXT)
+                await self._send(message, HELP_TEXT, prefer_image=False)
                 event_log.event(event="help", group=group_id, user=member_id)
                 return
 
@@ -336,7 +398,31 @@ class MeowClient(botpy.Client):
                 None, self.engine.answer, group_id, member_id, question, images
             )
             status = answer.meta.get("status") or ""
-            await self._send(message, answer.text, user_question or question, status)
+            delivery = await self._send(
+                message,
+                answer.text,
+                user_question or question,
+                status,
+                # 配额/拒答/空问题这类一句话提示保持文本，避免“已到上限”也发一张图
+                prefer_image=status not in ("quota", "blocked", "empty"),
+            )
+
+            if self.interactions:
+                self.interactions.record(
+                    group=group_id,
+                    user=member_id,
+                    question=user_question or question,
+                    status=status,
+                    tools=str(answer.meta.get("tools") or ""),
+                    hits=int(answer.meta.get("hits") or 0),
+                    top=str(answer.meta.get("top") or ""),
+                    llm_ms=int(answer.meta.get("llm_ms") or 0),
+                    total_ms=int(answer.meta.get("total_ms") or 0),
+                    reply_len=len(answer.text),
+                    images=len(images),
+                    delivery=delivery,
+                    quote=via,
+                )
 
             if status == "no_hit" and self.misses:
                 record = self.misses.record(
@@ -485,6 +571,7 @@ def main():
         user_burst=config.user_burst,
     )
     feedback = FeedbackStore(config.state_dir / "feedback.sqlite3")
+    interactions = InteractionStore(config.state_dir / "console.sqlite3")
     misses = MissStore(
         config.state_dir / "unanswered.sqlite3",
         enabled=config.issue_enabled,
@@ -507,6 +594,7 @@ def main():
     status = view.Status(config, store.docs, len(store.chunks))
     status.miss_store = misses
     status.feedback_store = feedback
+    status.interactions = interactions
     view.start(config, status)
     notifier = Notifier(config, status)
     if misses.enabled and misses.token:
@@ -526,6 +614,7 @@ def main():
         notifier=notifier,
         feedback=feedback,
         misses=misses,
+        interactions=interactions,
         intents=botpy.Intents(public_messages=True),
     )
     client.run(appid=config.appid, secret=config.secret)

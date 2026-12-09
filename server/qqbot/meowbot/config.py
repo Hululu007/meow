@@ -83,6 +83,11 @@ class Config:
     embed_top: int
     max_images: int
     attach_chars: int
+    image_reply: str
+    image_min_chars: int
+    card_font: str
+    card_mono: str
+    card_icon: str
     asr_url: str
     asr_key: str
     asr_model: str
@@ -221,6 +226,13 @@ class Config:
             embed_top=_env_int("QQBOT_EMBED_TOP", 20),
             max_images=_env_int("QQBOT_MAX_IMAGES", 3),
             attach_chars=_env_int("QQBOT_ATTACH_CHARS", 6000),
+            image_reply=_env("QQBOT_IMAGE_REPLY", "always").lower(),
+            image_min_chars=_env_int("QQBOT_IMAGE_MIN_CHARS", 350),
+            card_font=_env("QQBOT_CARD_FONT", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"),
+            card_mono=_env("QQBOT_CARD_MONO", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+            card_icon=_env(
+                "QQBOT_CARD_ICON", str(REPO_ROOT / "client" / "apps" / "web" / "public" / "icon.png")
+            ),
             asr_url=_env("QQBOT_ASR_URL"),
             asr_key=_env("QQBOT_ASR_KEY"),
             asr_model=_env("QQBOT_ASR_MODEL", "whisper-1"),

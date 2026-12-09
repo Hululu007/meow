@@ -1,0 +1,446 @@
+"""把答疑文本渲染成一张 900px 宽的卡片图（Pillow）。
+
+为什么不用 satori/Chromium：satori 是 flexbox-only，行内富文本会把一句话拆成多列；
+Chromium 在 OECT 上太重。Pillow 能精确控制行内 chip、代码块和中文换行，字体用
+文泉驿 MicroHei（TTC，Apache-2.0），容器里 apt 装一个包即可。
+
+排版规则：
+  · 空行断段；`1.` 开头的行是步骤；命令行成块并缩进到所属步骤下；
+  · `参考：` 之后是参考区；
+  · 宽度固定 900px，高度按内容算，上限 2400px（超出截断）。
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+log = logging.getLogger("meowbot.render")
+
+W = 900
+OUTER = 34
+CARD_PAD_X = 42
+CARD_PAD_Y = 40
+CARD_W = W - OUTER * 2
+CONTENT_W = CARD_W - CARD_PAD_X * 2
+
+BODY, LH = 31, 52
+REF, LH_REF = 23, 38
+CODE, LH_CODE = 23, 34
+MAX_H = 2400
+FOOTER_H = 68
+
+ACCENT = (0, 168, 150)
+ACCENT_SOFT = (3, 218, 197)
+INK = (76, 88, 110)
+NUM = (129, 150, 205)
+MUTED = (138, 147, 165)
+CHIP_BG = (238, 241, 251)
+CHIP_INK = (104, 118, 146)
+CODE_BG = (244, 246, 251)
+CODE_LINE = (230, 234, 243)
+SEP = (237, 240, 246)
+REPO = "github.com/upchr/meow"
+
+CMD_RE = re.compile(r"^(docker|java|curl|pwsh|powershell|sudo|\./|adb|ffmpeg|git|uname)\b")
+NO_LINE_START = "，。、；：！？）」』】…"
+
+FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "C:/Windows/Fonts/msyhl.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+)
+MONO_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "C:/Windows/Fonts/consola.ttf",
+)
+
+
+class RenderError(RuntimeError):
+    pass
+
+
+@dataclass
+class Run:
+    text: str
+    font: ImageFont.FreeTypeFont
+    color: tuple
+    chip: bool = False
+
+
+@dataclass
+class Item:
+    kind: str
+    text: str = ""
+    number: str = ""
+    lines: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Block:
+    kind: str
+    lines: list[list[tuple[Run, str]]] = field(default_factory=list)
+    number: str = ""
+    height: int = 0
+    indent: int = 0
+
+
+def want_image(text: str, mode: str, min_chars: int) -> bool:
+    """auto：长回答才转图；短回答保持文本（可复制、可搜索）。"""
+    mode = (mode or "auto").lower()
+    if mode == "always":
+        return True
+    if mode == "off":
+        return False
+    return len((text or "").strip()) >= max(80, int(min_chars))
+
+
+def _pick(candidates, override: str = "") -> str:
+    if override and Path(override).exists():
+        return override
+    for path in candidates:
+        if Path(path).exists():
+            return path
+    raise RenderError(f"找不到字体：{override or candidates}")
+
+
+def _f(path: str, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(path, size)
+
+
+def _bold(draw, xy, text, font, fill) -> None:
+    # MicroHei 只有一个字重，用 1px 双描边补出品牌字的粗度
+    draw.text(xy, text, font=font, fill=fill)
+    draw.text((xy[0] + 1, xy[1]), text, font=font, fill=fill)
+
+
+def _runs(text, base, mono, chip_font, chip_cjk):
+    out = []
+    for i, part in enumerate(re.split(r"`([^`]+)`", text)):
+        if not part:
+            continue
+        if i % 2 == 1:
+            font = chip_font if all(ord(c) < 128 for c in part) else chip_cjk
+            out.append(Run(part, font, CHIP_INK, chip=True))
+        else:
+            out.append(Run(part, base, INK))
+    return out
+
+
+def _tokens(run: Run):
+    if run.chip:
+        return [run.text]
+    out, buf = [], ""
+    for ch in run.text:
+        if "\u4e00" <= ch <= "\u9fff" or ch in NO_LINE_START:
+            if buf:
+                out.append(buf)
+                buf = ""
+            out.append(ch)
+        elif ch == " ":
+            if buf:
+                out.append(buf)
+                buf = ""
+            out.append(" ")
+        else:
+            buf += ch
+    if buf:
+        out.append(buf)
+    return out
+
+
+def _wrap(runs, max_w):
+    lines, cur, cur_w = [], [], 0.0
+    for run in runs:
+        for tok in _tokens(run):
+            tw = run.font.getlength(tok) + (12 if run.chip else 0)
+            if tw > max_w and not run.chip:
+                if cur:
+                    lines.append((cur, cur_w))
+                    cur, cur_w = [], 0.0
+                buf = ""
+                for ch in tok:
+                    if buf and run.font.getlength(buf + ch) > max_w:
+                        lines.append(([(run, buf)], run.font.getlength(buf)))
+                        buf = ch
+                    else:
+                        buf += ch
+                if buf:
+                    cur, cur_w = [(run, buf)], run.font.getlength(buf)
+                continue
+            if cur and cur_w + tw > max_w:
+                if tok in NO_LINE_START:
+                    cur.append((run, tok))
+                    cur_w += tw
+                    continue
+                lines.append((cur, cur_w))
+                cur, cur_w = [], 0.0
+            if not cur and tok == " ":
+                continue
+            cur.append((run, tok))
+            cur_w += tw
+    if cur:
+        lines.append((cur, cur_w))
+    # 末行只剩 1-2 个字时从上一行挪 token，避免“试。”这种孤字
+    if len(lines) >= 2:
+        last_runs, last_w = lines[-1]
+        chars = sum(len(t.strip()) for _, t in last_runs)
+        prev_runs, prev_w = lines[-2]
+        while chars <= 2 and len(prev_runs) > 4:
+            run, tok = prev_runs.pop()
+            if not tok.strip():
+                continue
+            last_runs.insert(0, (run, tok))
+            chars += len(tok.strip())
+            prev_w -= run.font.getlength(tok)
+            last_w += run.font.getlength(tok)
+            if last_w > max_w + 30:
+                break
+        lines[-2] = (prev_runs, prev_w)
+        lines[-1] = (last_runs, last_w)
+    return lines
+
+
+def parse(raw: str) -> list[Item]:
+    lines = raw.replace("\r", "").split("\n")
+    items: list[Item] = []
+    code_buf: list[str] = []
+    refs: Item | None = None
+    step: Item | None = None
+
+    def flush_code():
+        nonlocal code_buf
+        if code_buf:
+            items.append(Item("code", lines=code_buf))
+            code_buf = []
+
+    for raw_line in lines:
+        t = raw_line.strip()
+        if not t:
+            flush_code()
+            step = None
+            continue
+        if refs is not None:
+            refs.lines.append(t)
+            continue
+        if t.startswith("参考："):
+            flush_code()
+            refs = Item("refs")
+            items.append(refs)
+            step = None
+            continue
+        m = re.match(r"^(\d+)[.、]\s+(.*)$", t)
+        if m:
+            flush_code()
+            step = Item("step", text=m.group(2), number=m.group(1))
+            items.append(step)
+            continue
+        if CMD_RE.match(t) or "&&" in t:
+            code_buf.append(t)
+            step = None
+            continue
+        flush_code()
+        if step is not None and items and items[-1] is step:
+            step.text += " " + t
+        else:
+            step = None
+            items.append(Item("p", text=t))
+    flush_code()
+    return items
+
+
+def _build(items, fonts) -> list[Block]:
+    reg, mono, chip_font, chip_cjk, ref_reg, ref_mono, code_font = fonts
+    blocks: list[Block] = []
+    prev_kind = ""
+    for item in items:
+        if item.kind == "p":
+            for line, _ in _wrap(_runs(item.text, reg, mono, chip_font, chip_cjk), CONTENT_W):
+                blocks.append(Block("p", [line], height=LH))
+        elif item.kind == "step":
+            for i, (line, _) in enumerate(
+                _wrap(_runs(item.text, reg, mono, chip_font, chip_cjk), CONTENT_W - 44)
+            ):
+                blocks.append(Block("step", [line], item.number if i == 0 else "", LH))
+            blocks.append(Block("gap", height=8))
+        elif item.kind == "code":
+            indent = 44 if prev_kind == "step" else 0
+            inner = CONTENT_W - indent - 40
+            wrapped = []
+            for raw in item.lines:
+                wrapped.extend(_wrap([Run(raw, code_font, (55, 65, 81))], inner))
+            blocks.append(
+                Block("code", [l for l, _ in wrapped], height=len(wrapped) * LH_CODE + 36, indent=indent)
+            )
+            blocks.append(Block("gap", height=10))
+        elif item.kind == "refs":
+            blocks.append(Block("sep", height=27))
+            blocks.append(Block("refhead", height=LH_REF))
+            for raw in item.lines:
+                runs = _runs(raw.replace("`", ""), ref_reg, ref_mono, ref_mono, ref_reg)
+                for run in runs:
+                    run.color = (122, 132, 152)
+                for line, _ in _wrap(runs, CONTENT_W):
+                    blocks.append(Block("ref", [line], height=LH_REF))
+        prev_kind = item.kind
+    return blocks
+
+
+def _background(total_h: int) -> Image.Image:
+    """朦胧底版：低饱和三段渐变 + 两个大范围光晕（重模糊）。"""
+    stops = [(249, 250, 255), (240, 243, 255), (247, 242, 255)]
+    img = Image.new("RGB", (W, total_h))
+    draw = ImageDraw.Draw(img)
+    for y in range(total_h):
+        t = y / max(1, total_h - 1) * (len(stops) - 1)
+        i = min(len(stops) - 2, int(t))
+        f = t - i
+        a, b = stops[i], stops[i + 1]
+        draw.line([(0, y), (W, y)], fill=tuple(int(a[j] + (b[j] - a[j]) * f) for j in range(3)))
+
+    glow = Image.new("RGBA", (W, total_h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse([-300, -260, 560, 520], fill=(*ACCENT_SOFT, 32))
+    gd.ellipse([W - 560, total_h - 620, W + 260, total_h + 200], fill=(98, 0, 238, 28))
+    glow = glow.filter(ImageFilter.GaussianBlur(150))
+    img = Image.alpha_composite(img.convert("RGBA"), glow).convert("RGB")
+
+    spark = Image.new("RGBA", (W, total_h), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(spark)
+    import random
+
+    rnd = random.Random(7)
+    for _ in range(10):
+        x = rnd.randint(0, W)
+        y = rnd.randint(0, total_h)
+        r = rnd.choice([1, 2])
+        sd.ellipse([x, y, x + r, y + r], fill=(255, 255, 255, rnd.randint(30, 60)))
+    spark = spark.filter(ImageFilter.GaussianBlur(2.2))
+    return Image.alpha_composite(img.convert("RGBA"), spark).convert("RGB")
+
+
+def render_png(
+    text: str,
+    *,
+    font_path: str = "",
+    mono_path: str = "",
+    icon_path: str = "",
+) -> bytes:
+    """把文本渲染成 PNG 字节；字体/图标缺失时抛 RenderError，由调用方回退文本。"""
+    reg_path = _pick(FONT_CANDIDATES, font_path)
+    mono_path = _pick(MONO_CANDIDATES, mono_path)
+
+    reg = _f(reg_path, BODY)
+    mono = _f(mono_path, BODY)
+    chip_font, chip_cjk = _f(mono_path, 26), _f(reg_path, 27)
+    ref_reg, ref_mono = _f(reg_path, REF), _f(mono_path, REF)
+    code_font = _f(mono_path, CODE)
+    blocks = _build(parse(text), (reg, mono, chip_font, chip_cjk, ref_reg, ref_mono, code_font))
+
+    header_h = 46
+    card_h = CARD_PAD_Y * 2 + sum(b.height for b in blocks)
+    budget = MAX_H - (OUTER * 2 + header_h + 22 + FOOTER_H)
+    if card_h > budget:
+        # 截断：保留能放下的块，末尾补一行提示
+        kept, used = [], CARD_PAD_Y * 2
+        for block in blocks:
+            if used + block.height + LH > budget:
+                break
+            kept.append(block)
+            used += block.height
+        kept.append(
+            Block(
+                "p",
+                [[(Run("…（内容较长，完整说明见文档站）", reg, MUTED), "…（内容较长，完整说明见文档站）")]],
+                height=LH,
+            )
+        )
+        blocks = kept
+        card_h = min(budget, used + LH)
+    total_h = OUTER * 2 + header_h + 22 + card_h + FOOTER_H
+
+    img = _background(total_h)
+    draw = ImageDraw.Draw(img)
+
+    card_x, card_y = OUTER, OUTER + header_h + 22
+    shadow = Image.new("RGBA", (W, total_h), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        [card_x + 4, card_y + 8, card_x + CARD_W - 4, card_y + card_h - 4],
+        radius=26, fill=(45, 58, 112, 26),
+    )
+    img = Image.alpha_composite(img.convert("RGBA"), shadow.filter(ImageFilter.GaussianBlur(24))).convert("RGB")
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([card_x, card_y, card_x + CARD_W, card_y + card_h], radius=26, fill=(255, 255, 255))
+
+    if icon_path and Path(icon_path).exists():
+        icon = Image.open(icon_path).convert("RGBA").resize((46, 46), Image.LANCZOS)
+        img.paste(icon, (OUTER + 6, OUTER + 6), icon)
+    brand_font = _f(reg_path, 26)
+    _bold(draw, (OUTER + 6 + 46 + 12, OUTER + 16), "猫窝 · MeowTV", brand_font, INK)
+    bot_label = "MeowBot · AI"
+    _bold(draw, (W - OUTER - 8 - brand_font.getlength(bot_label), OUTER + 16), bot_label, brand_font, ACCENT)
+
+    y = card_y + CARD_PAD_Y
+    x0 = card_x + CARD_PAD_X
+    for block in blocks:
+        if block.kind == "gap":
+            y += block.height
+            continue
+        if block.kind == "sep":
+            draw.line([(x0, y + 10), (x0 + CONTENT_W, y + 10)], fill=SEP, width=1)
+            y += block.height
+            continue
+        if block.kind == "refhead":
+            draw.text((x0, y), "参考", font=ref_reg, fill=MUTED)
+            y += block.height
+            continue
+        if block.kind == "code":
+            cx = x0 + block.indent
+            cw = CONTENT_W - block.indent
+            draw.rounded_rectangle(
+                [cx, y, cx + cw, y + block.height], radius=14, fill=CODE_BG, outline=CODE_LINE, width=1
+            )
+            ty = y + 18
+            for line in block.lines:
+                tx = cx + 20
+                for run, tok in line:
+                    draw.text((tx, ty + (LH_CODE - CODE) // 2), tok, font=run.font, fill=run.color)
+                    tx += run.font.getlength(tok)
+                ty += LH_CODE
+            y += block.height
+            continue
+
+        line = block.lines[0]
+        if block.kind == "step" and block.number:
+            draw.text((x0, y), f"{block.number}.", font=reg, fill=NUM)
+        tx = x0 + (44 if block.kind == "step" else 0)
+        base_y = y + int(BODY * 0.95)
+        for run, tok in line:
+            tw = run.font.getlength(tok)
+            if run.chip:
+                draw.rounded_rectangle([tx - 6, base_y - BODY, tx + tw + 6, base_y + 8], radius=8, fill=CHIP_BG)
+            draw.text((tx, base_y), tok, font=run.font, fill=run.color, anchor="ls")
+            tx += tw + (12 if run.chip else 0)
+        y += block.height
+
+    footer_font = _f(reg_path, 20)
+    hint_font = _f(reg_path, 18)
+    fy = card_y + card_h + 12
+    draw.text(
+        ((W - footer_font.getlength(REPO)) / 2, fy),
+        REPO, font=footer_font, fill=(148, 156, 173),
+    )
+    hint = "引用本条回复发「赞」或「踩」可评价"
+    draw.text(
+        ((W - hint_font.getlength(hint)) / 2, fy + 24),
+        hint, font=hint_font, fill=(170, 177, 192),
+    )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
