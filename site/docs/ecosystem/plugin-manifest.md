@@ -47,7 +47,7 @@ my-plugin.zip
 | `dataDir` | | 数据目录，支持 `{appData}` |
 | `cwd` | | 工作目录，默认插件目录 |
 | `env` | | 环境变量，值也支持占位符 |
-| `capability` | | `backend`（后端 API）/ `danmaku`（弹幕）/ `runtime`（运行时，如 drpy）；应用只自动识别 `backend` 与 `danmaku`，其余值可装可启停但不会自动接线 |
+| `capability` | | `backend`（后端 API）/ `danmaku`（弹幕）/ `runtime`（运行时，如 drpy）/ `tool`（工具型）；只决定应用如何识别能力，是否自动接线由 `inject` 决定（drpy / pyrt 用 `runtime` + `inject` 写运行时地址） |
 | `tool` | | `true` = 工具型（只提供文件，不常驻） |
 | `autostart` | | 默认是否随应用启动（用户可在设置页覆盖） |
 | `required` | | `true` = 没有它就没有后端（apiserver）；不禁止停止，只在本应运行却没起来时提示降级 |
@@ -55,7 +55,8 @@ my-plugin.zip
 | `inject` | | 启动后自动写配置 |
 
 `capability` 的取值以官方 manifest 为准：`apiserver` 用 `backend`，`danmu-api` 用 `danmaku`，
-`drpy` / `pyrt` 用 `runtime`。`required` / `fatal` 的完整行为见开发文档 [插件系统](/dev/plugin-system)。
+`drpy` / `pyrt` 用 `runtime`，`ffmpeg` 用 `tool`。`required` / `fatal` 的完整行为见开发文档
+[插件系统](/dev/plugin-system)。
 
 ## 占位符
 
@@ -66,6 +67,8 @@ my-plugin.zip
 | `{port}` | 端口协商后的实际端口 |
 | `{dataDir}` | 数据目录绝对路径 |
 | `{appData}` | `%APPDATA%/com.meow.player` |
+| `{pathSep}` | classpath 分隔符（Windows `;`，macOS/Linux `:`，仅 `args`） |
+| `{pluginDir}` | 插件目录绝对路径（仅 `inject` 的工具型插件） |
 
 不是所有程序都支持命令行传端口。`danmu-api` 读的是环境变量：
 
@@ -109,8 +112,10 @@ my-plugin.zip
 规则：
 
 - 目标字段**已有非空值且不等于本插件地址**时跳过写入（尊重用户手填）
+- 例外：manifest 声明 `force: true` 且旧值指向另一个本机插件（`127.0.0.1` / `localhost`）时覆盖；
+  用户手填的局域网地址（`192.168.x` / 域名）永远不覆盖
 - 目标文件不存在时创建
-- `key` 是顶层键，当前支持 `danmakuApi`、`jsRuntime` 与 `pyRuntimeAddr`（Python 源运行时地址）
+- `key` 是顶层键，当前支持 `danmakuApi`、`jsRuntime`、`pyRuntimeAddr` 与 `ffmpegPath`
 
 ## 工具型插件
 

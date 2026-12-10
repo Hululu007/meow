@@ -91,7 +91,8 @@
 
 ::: warning 公开 Release 不含源包
 没有 spider jar、没有站点配置、没有弹幕载荷（TV 运行时模块除外，它是执行环境）。
-**Docker 镜像同样不含 spider jar**。装完是空壳，需要自己导入源包，见 [导入源包](/guide/source-pack)。
+**主镜像 `meow-apiserver` 同样不含 spider jar**；`meow-sources` 源服务镜像自带默认源与主爬虫。
+装完是空壳，需要自己导入源包，见 [导入源包](/guide/source-pack)。
 :::
 
 ## Docker 镜像
@@ -103,13 +104,15 @@ Web 形态不下载安装包，直接拉镜像：
 | `chrplus/meow-web` | nginx + 静态前端 |
 | `chrplus/meow-apiserver` | JVM + ffmpeg（**不含 spider jar**，需在应用内导入源包） |
 | `chrplus/meow-drpy` | JS 源运行时（**独立版本线**，不跟应用版本） |
+| `chrplus/meow-pyrt` | Python 源运行时（**独立版本线**，跑 `.py` 源） |
 | `logvar/danmu-api` | 弹幕聚合（上游镜像，独立版本线） |
 | `chrplus/meow-sources` | 源服务：内置默认源集（**独立版本线**），见 [源包与配置格式](/ecosystem/source-format) |
 
-- 默认拉 `latest`，跟随最新发布；要固定版本就在 `.env` 里把 `MEOW_VERSION` 设成具体版本。
+- 默认拉 `latest`，跟随最新发布；要固定版本：`meow-web` / `meow-apiserver` 用 `MEOW_VERSION`，
+  `meow-drpy` 用 `DRPY_VERSION`，`meow-pyrt` 用 `PYRT_VERSION`。
   `chrplus/meow-web` / `meow-apiserver` / `meow-drpy` 都含 amd64 + arm64，Docker 按本机架构自动选。
 - **升级要 `docker compose pull`**：`up -d` 看到本地已有同名镜像就不会重新拉，版本会一直停在旧的。
-- `logvar/danmu-api` 与 `chrplus/meow-sources` 是独立版本线，不受 `MEOW_VERSION` 影响。
+- `logvar/danmu-api`、`chrplus/meow-sources` 以及 drpy / pyrt 都是独立版本线，不受 `MEOW_VERSION` 影响。
 
 ## 校验
 
@@ -147,7 +150,7 @@ Get-FileHash .\MeowTV_04_win_setup_<版本>.exe -Algorithm SHA256
 
 ## 历史版本
 
-Releases 页可以展开旧版本。应用内也能看：设置 →「维护」→「关于」→ 版本历史
+Releases 页可以展开旧版本。应用内也能看：设置 →「关于」→ 版本历史
 （数据源为 updates 分支的 `history.json`）。
 跨大版本升级前建议先备份数据目录：
 

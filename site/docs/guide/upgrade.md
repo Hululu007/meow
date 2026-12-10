@@ -31,7 +31,7 @@ docker compose up -d
 
 - **默认跟随 `latest`**：`pull && up -d` 就是升级。只有在 `.env` 里钉了具体版本时，才需要先把 `MEOW_VERSION` 改成新 tag 再 pull（否则拉到的是旧版本）
 - `data/` 是挂载目录，升级不覆盖
-- 升级后 `docker compose ps` 四个容器都应是 `Up`，接口 503 说明 apiserver 没起来
+- 升级后 `docker compose ps` 五个容器都应是 `Up`，接口 503 说明 apiserver 没起来
 
 ### PC
 
@@ -48,7 +48,7 @@ docker compose up -d
 
 1. 下载新 `MeowTV_02_tv_<版本>.apk`
 2. 覆盖安装（必须同签名，release 签名不变）
-3. Node / Python 运行时在设置 →「运行时模块」里单独更新
+3. Node / Python 运行时在设置 →「运行时」里单独更新
 
 ```bash
 adb install -r MeowTV_02_tv_<版本>.apk
@@ -96,7 +96,7 @@ adb install -r MeowTV_02_tv_<版本>.apk
 - **想换掉基础包本身**（整份配置、顶层 jar、全局表都跟随新配置）：选「切换（替换）」。
 - **旧版**：并入只保留本地 jar，换源包只能用切换；两边 jar 不同时界面会禁用并入。
 
-导入前会先预览、确认后才落盘，整份替换会自动留一份备份，可在「维护 → 恢复上一次配置」撤回。
+导入前会先预览、确认后才落盘，整份替换会自动留一份备份，可在「搜索与源 → 源配置历史 → 上一次配置」撤回。
 
 ### 迁移后核对四步
 
@@ -129,6 +129,7 @@ adb install -r MeowTV_02_tv_<版本>.apk
 | mac 壳按架构读插件清单 | 1.3.9 | 1.3.8 的插件区为空，需手动导入 |
 | 资产统一 `MeowTV_0X` 唯一名 | 1.3.8 | 旧名（如 `meow-setup-*`）截止 1.3.7 |
 | 商店源 404 / 插件包结构 / 更新框等修复 | 1.3.10 | AltStore / SideStore 源恢复，TV 更新不再装错包 |
+| 飞牛 fpk 包名改为 `meowtv` | 1.4.0 | 会装成新应用；旧包可卸载，卸载向导不要选删除数据 |
 
 更早的能力（端内网关、扫码推送）没有逐版本记录，判断依据以实际界面为准。
 完整对照见 [版本兼容矩阵](/reference/compatibility)。

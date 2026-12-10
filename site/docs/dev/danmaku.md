@@ -36,7 +36,7 @@ iqiyi / tencent / danmu_api / aggregator
 - 设置页只暴露两档：「内置直连优先」写默认数组，「弹幕 API 优先」写 aggregator 开头。
 - 配了 `danmakuApi` 但没写 `danmakuOrder` 时，设置页显示「API 优先」，**后端仍是默认顺序**——
   要保存一次才真正生效。
-- 首屏预算：aggregator 排第一 → 10 s，否则 6 s（`danmakuFirstScreenMs()`）。只写一个源时同步执行，不适用预算。
+- 首屏预算：两种顺序都统一为 10 s（`danmakuFirstScreenMs()`，2026-11-19 从 6 s 提高）。只写一个源时同步执行，不适用预算。
 - 不是串行：所有源同时提交，**第一个非空结果立即返回**（通常是 iqiyi/tencent，1–3 s）。
 
 剩余源继续在后台跑；结果**明显更全**（≥1.2 倍条数）才覆盖缓存，下一次 seek / 切回 / 重进

@@ -37,7 +37,7 @@
 | `site-health.json` | 站点探活 / 降级 / 停用标记（`server/host/src/shared/routes/HealthRoutes.java`，grep `site-health.json`） | 重新探测即可 | ✅ |
 | `library.json` | 片库配置（**含密码**） | 重新配片库 | ❌ |
 | `scrape-cache.json` | 刮削结果（命中永久、未命中 10 分钟） | 重新刮 | ✅ |
-| `posters/` / `jars/` | 海报落盘（500MB 配额）与 spider jar 缓存 | 重新拉 / 下载 | ✅ |
+| `posters/` / `jars/` | 海报落盘（1GB 配额）与 spider jar 缓存 | 重新拉 / 下载 | ✅ |
 | `cache/{video,transcode,danmaku}/` | 离线分片、转码产物、弹幕缓存（30 天 TTL） | 重新下载 / 转码 / 拉取 | ✅ |
 | `cache/tasks.json` | 未完成任务 / 批次索引 | 丢「继续下载」入口，分片还在 | ⚠️ |
 

@@ -44,7 +44,7 @@
 | `proxy` | | 强制走代理的 host |
 | `hosts` | | DNS 改写 |
 | `doh` | | DNS over HTTPS |
-| `headers` | | 按 host 注入请求头 |
+| `headers` | | 默认请求头（Web / PC 扁平表，TV / Fongmi 按 host） |
 | `parkSources` | 否 | 猫窝自定义：Park 源脚本目录（源服务的 `park-sources/`），导入时按目录里的 `index.json` 下载到本地；`park:` 开头的站点靠它取脚本 |
 
 ## `spider`
@@ -84,7 +84,7 @@
 | `type` | CatVod 约定；`1` 表示 CMS 直连，`3` 表示 jar |
 | `ext` | 传给 spider 的扩展参数；drpy 的 `./json/xxx.json` 会按配置文件地址补成绝对 URL |
 | `searchable` | 是否参与聚合搜索 |
-| `hide` | 是否在列表隐藏 |
+| `hide` | 是否在列表隐藏（仅 CatVod/Fongmi 客户端生效；猫窝宿主导入时丢弃） |
 | `jar` | 可选：站点级 **dex** jar 地址；省略时由顶层 `spider` 提供 |
 
 ::: tip 站点 jar 可以省略
@@ -105,11 +105,11 @@ TV/Fongmi 在站点没有 `jar` 时会回退到顶层 `spider`；JVM 则优先 `
 
 | `type` | 行为 | 后端可行性 |
 |---|---|---|
-| `0` | WebView 嗅探 | ❌ 需要 Android WebView，Web/PC 后端不支持 |
+| `0` | WebView 嗅探 | ⚠️ Web/PC 用服务端抓 HTML 近似（苹果CMS `player_aaaa` / JSON 塞 m3u8）；纯 JS 拼地址拿不到 |
 | `1` | `GET parseUrl + target` | ✅ |
 | `2` | jar 的 `Json<Key>.parse` | 需要 jar 里有对应类 |
 | `3` | jar 的 `Mix<Key>.parse` | 同上 |
-| `4` | 超级解析（并发） | ✅ |
+| `4` | 超级解析（并发） | ❌ 猫窝后端当前不执行（`serverSideParse` 只收 0–3） |
 
 `ext.flag` 是优先适配：命中 flag 的解析器优先；若一条都没命中会回退到全部可用 type（不是硬白名单）。flag 必须原样透传。
 
@@ -146,6 +146,7 @@ TV/Fongmi 在站点没有 `jar` 时会回退到顶层 `spider`；JVM 则优先 `
 ```
 
 语义：播放的 m3u8 host **包含** `hosts` 任一项时，用 `regex` 从清单里删掉匹配片段。
+`rules` 与 `ads` 默认关闭，需在设置页打开「广告分片过滤」（`policy.filterAds=true`）才生效。
 
 ::: warning `hosts` 是子串匹配
 `"lz"` 会匹配 `hd.lz.example.com`。写得太短会误伤正常分片。
@@ -160,8 +161,8 @@ TV/Fongmi 在站点没有 `jar` 时会回退到顶层 `spider`；JVM 则优先 `
 ["raw.githubusercontent.com", "googlevideo.com", ".*nivod.*"]
 ```
 
-命中的请求强制走客户端代理：TV 端由 Fongmi 自己代理，Web / PC 由后端代理。
-**两端读同一份表**，行为才一致。支持正则（如 `.*nivod.*`）。
+命中的请求强制走客户端代理：TV / Fongmi 读这份表并自行代理；Web / PC 后端只把它
+透传给 CatVod 配置，不按此表代理。支持正则（如 `.*nivod.*`）。
 
 ## `hosts`：DNS 改写
 
@@ -183,13 +184,21 @@ TV/Fongmi 在站点没有 `jar` 时会回退到顶层 `spider`；JVM 则优先 `
 
 `ips` 是 DoH 服务的**引导 IP**，避免「解析 DoH 域名本身又要 DNS」的循环。
 
-## `headers`：按 host 注入请求头
+## `headers`：默认请求头
+
+Web / PC 后端读扁平表（全局生效，不按 host 过滤）：
+
+```json
+[{ "User-Agent": "okHttp/Mod-1.5.0.0" }]
+```
+
+TV / Fongmi 读标准 `Header[]` 结构（按 host 匹配）：
 
 ```json
 [{ "host": "hls.example.com", "header": { "User-Agent": "okHttp/Mod-1.5.0.0" } }]
 ```
 
-某些源校验特定 UA 或 Referer，在这里补。
+某些源校验特定 UA 或 Referer，在这里补；spider 自己带的头优先。
 
 ## 多仓索引
 
@@ -297,7 +306,7 @@ sources/
 |---|---|
 | 文件名 | 只接受 `<key>.js`（`[a-z0-9_-]+`）与 `sources.json`，其余忽略（防路径穿越） |
 | 内容 | `.js` 必须含 `Park.register`，否则不落盘 |
-| 落点 | 导入后存到客户端 `{appData}/park-sources`，Park 引擎按 `PARKRT_SOURCES` 读 |
+| 落点 | 导入后存到数据目录 `{dataDir}/park-sources`（PC 为 `{appData}/data/park-sources`），Park 引擎按 `PARKRT_SOURCES` 读 |
 | 更新 | 重导即更新（与 jar 同一套语义，单个文件失败跳过、不阻断导入） |
 
 `park:` 站点的脚本 key 就是文件名去掉 `.js`：`api: "park:huangdou"` → `huangdou.js`。

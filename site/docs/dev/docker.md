@@ -1,7 +1,7 @@
 # Docker 构建与部署手册
 
 > **面向**：自己部署 Meow 后端、换机器重建、排障的人。**代码位置**：`deploy/docker/`
-> 下的三个 Dockerfile、五个 compose 文件、`nginx.conf.template` 和 `.env.example`。
+> 下的五个 Dockerfile、五个 compose 文件、`nginx.conf.template` 和 `.env.example`。
 > 弹幕用官方镜像，没有自己的 Dockerfile；源服务镜像的骨架在公开库，真实默认源在私仓。
 > **公开壳不带 spider.jar**：镜像播种 `config.sites.example.json`（`sites` / `lives` /
 > `parses` 都是空数组），jar 站由用户导入源包恢复。统一入口 `config.all.json`，dex
@@ -36,7 +36,7 @@
 |---|---|---|---|
 | `web` | `Dockerfile.web` 本地构建 | nginx 1.27 + 前端构建产物 | `0.0.0.0:30010` |
 | `apiserver` | `Dockerfile.apiserver` 本地构建 | JRE 17 + `classes/` + `libs/` + ffmpeg（+ curl） | `127.0.0.1:30011` |
-| `drpy` | `Dockerfile.drpy` 本地构建 | Node 22，跑 `.js` / drpy 源 | `0.0.0.0:30013` → 9330 |
+| `drpy` | `Dockerfile.drpy` 本地构建 | Node 22，跑 `.js` / drpy 源 | `127.0.0.1:30013` → 9330 |
 | `pyrt` | `chrplus/meow-pyrt` 拉取 | CPython 3.12 + pyrt，跑 `.py` 源（独立版本线） | `0.0.0.0:30014` → 19331 |
 | `danmu_api` | `logvar/danmu-api:1.21.6` | 上游 Node 服务 | `127.0.0.1:30012` |
 
@@ -91,7 +91,7 @@ proxy_pass http://$meow_backend;
 
 **④ 可置空的变量必须用 `${VAR-默认}`，不能写成 `${VAR:-默认}`**：后者把空串也当
 “未设置”，所以 `MEOW_DANMAKU_API=` 禁用弹幕会失效。`MEOW_JS_RUNTIME`、
-`MEOW_PY_RUNTIME`、`MEOW_DANMAKU_API`、`MEOW_AUTH_TOKEN`、`MEOW_CORS` 五项用 `-`；
+`MEOW_PY_RUNTIME`、`MEOW_DANMAKU_API`、`MEOW_AUTH_TOKEN`、`MEOW_CORS`、`MEOW_LIBRARY_ROOTS` 六项用 `-`；
 端口、镜像 tag 仍用 `:-`。
 
 ---
@@ -110,7 +110,7 @@ Windows 用 Docker Desktop 即可；**宿主机不需要 JDK / Node**，编译�
 | 路径 | 说明 | 入库 |
 |---|---|---|
 | `server/host/src/` | 后端 Java 源码，镜像里编译 | ✅ |
-| `server/host/libs/` | **10 个公开依赖**：`android-json`、`asn-one-0.6.0`、`bcprov`、`gson-2.10.1`、`jsoup-1.15.3`、`mbassador-1.3.0`、`okhttp-3.14.9`、`okio-1.17.2`、`slf4j-api-1.7.36`、`smbj-0.13.0`。`spider.jar` **不入库** | ✅ |
+| `server/host/libs/` | **13 个公开依赖**：`asm-9.5`、`asm-analysis-9.5`、`asm-tree-9.5`、`android-json`、`asn-one-0.6.0`、`bcprov`、`gson-2.10.1`、`jsoup-1.15.3`、`mbassador-1.3.0`、`okhttp-3.14.9`、`okio-1.17.2`、`slf4j-api-1.7.36`、`smbj-0.13.0`。`spider.jar` **不入库** | ✅ |
 | `server/host/config.sites.example.json` | 公开壳 seed，空站点表 | ✅ |
 | `server/build/dist/.gitkeep` | 保证 `COPY server/build/dist/` 的源目录永远存在 | ✅ |
 | `client/apps/web/` | 前端源码 | ✅ |
@@ -130,7 +130,7 @@ Windows 用 Docker Desktop 即可；**宿主机不需要 JDK / Node**，编译�
 前两个**完整且独立，二选一，不是叠加**：端口、环境变量、卷、网络、`name: meow`、
 `container_name` 完全一致，唯一差别是后者多了 `build:` 段，切换时接管同一组容器。
 drpy 的 tag 来源不同——`docker-compose.yml` 用 `${DRPY_VERSION:-0.9.26}`，`.build.yml`；
-pyrt 拉取型默认 `${PYRT_VERSION:-latest}`（build.yml 钉 `0.1.4`）。
+pyrt 拉取型默认 `${PYRT_VERSION:-latest}`（build.yml 钉 `0.1.5`）。
 默认用 `${MEOW_VERSION}` 给本地产物打 tag；要跨两个文件复用同一个 drpy 镜像，在
 `.env` 里显式设 `DRPY_IMAGE`。
 
@@ -214,15 +214,9 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 **起容器 ≠ 导入源**：没有任何首启自动导入。容器起来后要在设置页手动填
 `http://<宿主IP>:18080/config.all.json`（TV / Fongmi 也在配置地址填这个）。
 
-**★ `MEOW_SOURCES_BASE` 默认是占位值，必须按导入方改**：内置源生成的 jar 下载
-绝对地址由它拼出，默认 `http://127.0.0.1:18080` 只在「导入方与源服务同主机」时
-成立——apiserver 容器去拉时 127.0.0.1 指向容器自己，症状是「站点导进来但 jar
-下载失败」：
-
-| 谁导入 | `MEOW_SOURCES_BASE` 填 |
-|---|---|
-| 只有 Docker 主栈的 apiserver（同 `meow` 网络） | `http://meow-sources:18080`（容器名可解析） |
-| TV / Fongmi / 局域网其他机器也要导入 | 宿主局域网地址，如 `http://192.168.1.20:18080` |
+**★ `MEOW_SOURCES_BASE` 默认留空**：镜像按请求 Host 自动生成 jar 绝对地址，部署时
+不用预先知道机器 IP。只有反向代理改写了 Host、或要固定公网域名 / HTTPS 时才显式填
+（例如 `http://192.168.1.20:18080`）；填错会让「站点导进来但 jar 下载失败」。
 
 两种形态的边界：
 
@@ -252,7 +246,7 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 里（`${VAR:-默认}`），`.env` 只写要改的项；查生效值用 `docker compose config`。
 
 > **语法坑**：`${VAR-默认}` 与 `${VAR:-默认}` 不同，后者把空串也当“未设置”，所以
-> “置空禁用”会失效。本项目只对四个可置空变量用 `-`（§1.1 ④）。
+> “置空禁用”会失效。本项目只对六个可置空变量用 `-`（§1.1 ④）。
 
 ### 4.2 变量全表
 
@@ -274,7 +268,7 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 | `MEOW_SOURCES_IMAGE` | `chrplus/meow-sources:latest` | A | 源服务镜像 tag，**独立版本线**；仅 sources / with-sources 读 |
 | `MEOW_SOURCES_PORT` / `MEOW_SOURCES_BIND` | `18080` / `0.0.0.0` | A | 端口冲突 / 收回本机 |
 | `MEOW_SOURCES_DIR` | `./sources`（空目录） | A | 指到完整源包目录时覆盖镜像自带的源 |
-| `MEOW_SOURCES_BASE` | `http://127.0.0.1:18080`（占位） | B | **按导入方改**，见 §3.3 |
+| `MEOW_SOURCES_BASE` | 空（按请求 Host 自动生成） | B | 反代改写 Host / 固定域名时才填，见 §3.3 |
 
 A 组只在宿主生效（镜像 tag、端口、绑定地址），B 组会传进容器。**★ `DRPY_VERSION` 不能
 跟 `MEOW_VERSION` 走**：drpy 只在主版本发版时顺带重打，中间的主版本号在远端不存在。跟着
@@ -306,7 +300,7 @@ apiserver danmu_api`。**D 只前端**：`MEOW_APISERVER` 指向远端后 `up -d
 
 1. 源包放在容器**可达**的地址（NAS / 宿主 LAN IP / `host.docker.internal`）。
    **不能写 `127.0.0.1`**：容器里的回环是容器自己，会报 `Connection refused`。
-2. 设置 →「配置源」填 **`config.all.json`**（顶层 `spider` 是 dex jar，带 `;md5;`），
+2. 设置 →「搜索与源」→「配置地址」填 **`config.all.json`**（顶层 `spider` 是 dex jar，带 `;md5;`），
    勾选「用这份配置的顶层 spider 覆盖本地」（API 传 `replaceSpider:true`）。
 3. JVM 没有 `spiderJvm` 时，`Dex2Jvm` 在导入期把 dex 转成 class 并缓存到
    `/data/jars/converted/`。升级后旧配置里的 dex 站点需**重新导入一次**触发转换。
@@ -348,8 +342,9 @@ docker compose up -d --force-recreate apiserver
 
 ## 五、启动与验证
 
-`cd deploy/docker && docker compose up -d && docker compose ps`，期望四个容器都是
-`Up (healthy)`；`start_period` 不同，刚起时 `starting` 正常：`web` 10s（`/healthz`）、
+`cd deploy/docker && docker compose up -d && docker compose ps`，期望五个容器都是 `Up`
+（其中 `web` / `apiserver` / `drpy` / `danmu_api` 带 healthcheck，`pyrt` 没有）。
+`start_period` 不同，刚起时 `starting` 正常：`web` 10s（`/healthz`）、
 `apiserver` 40s（`/api/health` 含 `"ok":true`）、`drpy` 10s（`/health`）、
 `danmu_api` 20s（`/`）。少了 `meow-drpy` 未必立刻报错——`/api/health` 的 `ok` 不看它，
 表现是 `.js`/drpy 源静默消失（§8.4）。
@@ -538,7 +533,7 @@ Dockerfile 只 `COPY server.js host.js` 时 worker 报 `CANNOT FIND MODULE` → 
 
 | 风险 | 现在的状态 | 建议 |
 |---|---|---|
-| **`/api/proxy/stream` 转发外部 URL** | 有 SSRF 过滤（拒回环、链路本地与云元数据 `169.254.169.254`，媒体档允许局域网），分片代理 8 个并发槽、proxy 限速默认 240/窗口；但**无鉴权** | 不要把 apiserver 直接暴露公网；内网也保持 `APISERVER_BIND=127.0.0.1` |
+| **`/api/proxy/stream` 转发外部 URL** | 有 SSRF 过滤（拒回环、链路本地与云元数据 `169.254.169.254`，媒体档允许局域网），分片代理 24 个并发槽、proxy 限速默认 240/窗口；但**无鉴权** | 不要把 apiserver 直接暴露公网；内网也保持 `APISERVER_BIND=127.0.0.1` |
 | apiserver 读写端点 | 读端点公开；写端点可用 `MEOW_AUTH_TOKEN` 保护 | 公网访问时前面套 Basic Auth + HTTPS |
 | web 反代同源 | 无 CORS 问题 | 对外只暴露 `WEB_PORT`，nginx 做唯一入口 |
 | danmu_api 自带 UI | 上游镜像自己的令牌 | 用就改 `data/danmu/.env` 的 `TOKEN` |

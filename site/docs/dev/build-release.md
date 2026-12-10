@@ -7,9 +7,9 @@
 
 所有构建单元、链路入口、产物清单都在 `deploy/units.json`；加一个产物 = 只改这一个文件。
 
-它分四段：`chains` 四条链路入口（pc / pc_macos / tv / docker，各带 `runner` 与理由）；`plugins` 五个插件
+它分四段：`chains` 四条链路入口（pc / pc_macos / tv / docker，各带 `runner` 与理由）；`plugins` 七个插件
 （`apiserver`/`drpy` 为 required，其余失败不阻断；每个单元用 `chain` 声明归属：
-`plugins` 链建 4 个 PC 插件，`tv-node` 归 `tv-plugins` 链）；`index` 指向
+`plugins` 链建 5 个 PC 插件，`tv-python` / `tv-node` 归 `tv-plugins` 链）；`index` 指向
 `server/build-release.ps1`（打 zip 并生成带 sha256 的 `packages.json`）；`version` 指向
 `bump-version.ps1`。
 
@@ -18,16 +18,15 @@
 改完跑自检（十余项，含 `docker compose config` 校验）：
 `powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/verify.ps1`。
 
-## 二、版本号：脚本清单里的 14 个位置
+## 二、版本号：脚本清单里的 11 个文件
 
 `powershell -NoProfile -ExecutionPolicy Bypass -File deploy/scripts/bump-version.ps1 -Version 1.2.0`
 
-覆盖 14 个位置（`deploy/docker/.env` 存在时 15 个）：三个 `package.json`、`tauri.conf.json`、
-桌面 `Cargo.toml` 与 `Cargo.lock`、`apiserver.manifest.json`、TV
-`build.gradle`、`.env.example`、**四个 compose 的兜底**（`docker-compose.yml` /
-`.build.yml` / `.with-sources.yml` / `.standalone.yml`）、fnOS 的 `fpk/manifest`。
-`standalone.yml` 是站点「下载即用」那份，靠这里自动跟进；
-`with-sources.yml` 曾因不在清单里残留过旧版本，现已纳入。
+覆盖 11 个文件：三个 `package.json`、`tauri.conf.json`、桌面 `Cargo.toml` 与
+`Cargo.lock`、`apiserver.manifest.json`、TV `build.gradle`（versionName + versionCode）、
+`docker-compose.build.yml`、fnOS 的 `fpk/manifest`、iOS 的 `Info.plist`。
+**拉取型 compose 与 `.env.example` 默认 `latest`，不再随版本走**；只有本地构建用的
+`docker-compose.build.yml` 还保留 `MEOW_VERSION` 兜底。
 `ApiServer.java` 与 `meowd` 的 Cargo 文件**故意不在清单里**：前后端版本已改为运行期读
 `VERSION` 文件（见 §六），往源码写死版本会让按源码 hash 的构建缓存每版失效。
 
@@ -50,10 +49,10 @@ plan 算好传参）：`tv-python = 0.<App 次版本>.<App 修订号>`、
 
 | tag | 构建什么 | 建 Release |
 |---|---|---|
-| `release-v*` | Web + TV + PC + apiserver 插件 + Docker 三镜像 + **fnOS fpk ×2** | ✅ draft |
+| `release-v*` | Web + TV + PC + macOS dmg + iOS IPA + 全量插件 + Docker 三镜像 + **fnOS fpk ×2** | ✅ draft |
 | `tv-v*` | TV APK（不带运行时模块） | ✅ draft |
 | `pc-v*` | PC 壳 + apiserver 插件 | ✅ draft |
-| `plugins-v*` | PC 插件 ×4（`chain: plugins`；tv-node 归 `tv-plugins-v*`） | ✅ draft |
+| `plugins-v*` | PC 插件 ×5（`chain: plugins`；tv-node 归 `tv-plugins-v*`） | ✅ draft |
 | `tv-plugins-v*` | TV 运行时模块 ×3 ABI | ✅ draft |
 | `fpk-v*` | 另一 workflow：x86/arm 套件（补包用）；全量 `release-v*` 也调它构建，但包进主 Release | ✅ draft（仅单链） |
 
@@ -88,10 +87,10 @@ CI 建 draft Release → 人工 Publish → release:published
   → index-after-publish（fpk）写 FnDepot fnpack.json + 合并写 fpk-updates 分支
 ```
 
-- **updates 分支有两个文件**：`packages.json`（更新检查）和 `history.json`
+- **updates 分支有三个文件**：`packages.json`（更新检查）、`history.json`
   （设置 → 关于 → 版本历史，由 `deploy/scripts/gen-history.ps1` 从 `CHANGELOG.md`
-  生成）。两者在同一个 orphan 提交里 force-push；`history.json` 生成失败只告警、
-  不阻塞发版。
+  生成）和 `altstore-source.json`（侧载商店源）。它们在同一个 orphan 提交里 force-push；
+  `history.json` / 侧载源生成失败只告警、不阻塞发版。
 - **draft 不产生任何用户可见清单**，必须点 Publish：`sync-packages` 与 fpk 的
   `index-after-publish` 都只在 `release: published` 跑（前者跳过 `fpk-v*`）。
   四条链同构——tag → 构建 → draft → Publish → 写索引，**草稿阶段删掉不会留下索引**。
@@ -175,7 +174,7 @@ CI 建 draft Release → 人工 Publish → release:published
 
 - **不要主动用 CI 发版**，每次都要显式确认；本地是默认路径
 - **不要改 `units.json` 以外的地方加构建单元**
-- **TV keystore 永不入库**（见 [TV 接入 · 签名](./tv-integration.md#七五签名与分发-密钥备份)）
+- **TV keystore 永不入库**（见 [TV 接入 · 签名](./tv-integration.md#八签名与分发-密钥备份)）
 - **公开 Release 不允许出现源包文件**：`spider*.jar`、`config.sites.json`、
   `node-payload-danmu.zip` 会被 `publish` 拦下
 - 打 fpk 后**必须回读包内版本串**：CI 解包比对 `manifest`、`app/bin/VERSION`、

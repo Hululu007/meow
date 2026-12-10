@@ -23,7 +23,7 @@ export type PlayErrorKind =
 
 `VideoPlayer` 的分类：`video.error` 2→`network`、3→`media`、4→`src`
 （`VideoPlayer.vue` 的 `MediaError` 映射）；hls.js 只给 detail 字符串，`classifyHlsDetail()`
-按关键字猜：4xx→`http`、5xx→`network`，`bufferAppend/bufferStalled/decode/remux`→`media`，
+按关键字猜：4xx→`http`、5xx→`network`，`bufferAppend/decode/remux`→`media`，`bufferStalled`→`stall`，
 其余→`network`（`VideoPlayer.vue`）。**宁可归 network 去换线，也不要把抖动错归成 media 白等转码**。
 
 ## 二、转码只在三类失败时走
@@ -41,8 +41,8 @@ export type PlayErrorKind =
 - 可转码的三类**先转码、只试一次**（`transcodeTried`）；其余先换线，没有未试过的线路才停
   错误页。转码前 `transcodeAvailable()` 探 ffmpeg——TV 网关常没有，文案要给可执行建议。
 - **首次响应只代表任务排上**（`state=running`、`playlist` 为空），必须每 2s 轮询 status
-  等 `playlist` 出现。URL 转码 90s 超时（`waitTranscode`，`api/library.ts:557`），
-  片库转码 600s（`waitLibraryTranscode`，`api/library.ts:513`）。
+  等 `playlist` 出现。两路共用同一套等待：基线 120s，转出有进展每次续 60s，上限 600s
+  （`api/library.ts` 的 `TRANSCODE_BASE_MS` / `TRANSCODE_EXTEND_MS` / `TRANSCODE_CAP_MS`）。
 - **返回里带 `duration`**（源真实总时长）：转码未完成时 `video.duration` 只是已转出时长，
   进度条必须用 `duration`（`api/library.ts` 的 `TranscodeResult.duration`、`VideoPlayer.vue`
   按真实时长优先取值）。
@@ -138,8 +138,8 @@ Chromium/WebView2 **解得出但渲染器稳定丢 28% 帧**（25fps 只出 17fp
 `avoid_negative_ts`、`copy` 全部无效；换 H.264 4K 或干净的 HEVC 4K 都不丢。
 
 所以自愈**不能再走原画转封装（copy）**——copy 保留码流结构，重封装后照样丢。
-现在 `VideoPlayer` 每 5 秒采样 `getVideoPlaybackQuality()`，丢帧率 >15% 且已播 12 秒
-就发 `high-drop`，父组件请求 **repair**：
+现在 `VideoPlayer` 每 3 秒采样 `getVideoPlaybackQuality()`，起播 15 秒内不判、缓冲垫 <4s 不判，
+连续两窗丢帧率 >15% 才发 `high-drop`，父组件请求 **repair**：
 
 - 后端 `hlsCommand` 的 repair 分支：**保持源分辨率**（不加任何 `-vf scale`），
   用显卡编码（NVENC → QSV → AMF，HEVC 优先），按源高度给码率
@@ -227,8 +227,8 @@ Android WebView 的 `MediaSource.isTypeSupported` 经常不报 HEVC Main10，
    成功一次把失败折半；30 天 TTL。
 3. **排序 + 分档**：`sortLinesByHealth()` 把稳定成功的排前、全失败的排后
    （未验证居中，同分保持源站顺序）；`lineBudget()` 给"连续失败 ≥2 且从未成功"
-   的线路 8s/6s 短预算，其余用播放器默认 20s/12s（未验证线路不缩短 ——
-   4K 冷启动实测 10–14s，短阈值会误杀慢源）。
+   的线路 8s/10s 短预算，"成功过但失败占多数"给 12s/10s，其余用播放器默认 20s/12s
+   （未验证线路不缩短 —— 4K 冷启动实测 10–14s，短阈值会误杀慢源）。
 
 ### 离开播放页撤销转码（#15，2026-11-24）
 
@@ -243,10 +243,10 @@ Android WebView 的 `MediaSource.isTypeSupported` 经常不报 HEVC Main10，
 - 暂停不会误杀：`Transcode.status()` 的轮询本身刷新 `lastAccess`（播完时播放器
   每 5 秒还在拉分片/清单）；退出后轮询停止，120 秒空闲看门狗仍是最后兜底。
 
-### 分片代理：12 槽 + 失败留痕
+### 分片代理：24 槽 + 失败留痕
 
-`STREAM_SLOTS` 8→12；503 带 `Retry-After: 1` 并每 10 秒记一条日志；
-代理 IOException 记 `stream` 日志（URL 先 scrub）。实测并发 14 个**不同**分片时
+`STREAM_SLOTS` 现为 24（8→12→24）；503 带 `Retry-After: 1` 并每 10 秒记一条日志；
+代理 IOException 记 `stream` 日志（URL 先 scrub）。12 槽时实测并发 14 个**不同**分片
 10 成功 + 4 个 503（是闸门而不是源站问题）；对**同一个**分片反复并发才会被源站
 掐 TLS —— 正常播放不会那样请求。
 

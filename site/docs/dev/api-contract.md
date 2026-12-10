@@ -72,8 +72,8 @@ X-Meow-Token: <token>               （可选；写操作）
   library、cache、health 写、transcode、logs、posters、scrape、search/cache、
   llm/relay、cast）需要令牌，也接受 `?token=`。
   缺失/不匹配 → `401 {"code":-1,"msg":"unauthorized: X-Meow-Token required"}`。
-- **跨源写一律 403**（`cross-origin write blocked`），与是否配 token 无关；curl / 本机脚本
-  不带 Origin，放行。
+- **跨源写**：默认 `MEOW_CORS` 未设或为 `*` 时不拦；只有配了 CORS 白名单，来源不在名单里
+  的写请求才 403（`cross-origin write blocked`）。curl / 本机脚本不带 Origin，放行。
 - 固定窗口限流（默认 10s）：`/api/parse` 30 次/窗口，`/api/proxy/*` 240 次/窗口；
   `policy.rateLimit` 可调，设 0 关闭。超限 → `429 {"code":-1,"msg":"too many requests"}`。
 
@@ -419,7 +419,7 @@ spider 对象经 `normalizePlay` 的结果，**不是** `{ok,data}` 包装：
 后续分片又 403。
 
 **行为：** SSRF 入口宽松档（允许局域网，拒回环/链路本地），重定向逐跳严格档、最多 5 跳
-（超限 502）；Range 回 `206` + `Content-Range` + `Accept-Ranges: bytes`；同时最多 8 个分片
+（超限 502）；Range 回 `206` + `Content-Range` + `Accept-Ranges: bytes`；同时最多 24 个分片
 代理，超限 `503 {"code":-1,"busy":true,"msg":"分片代理繁忙，请重试"}`。m3u8 重写：
 `/` 开头 → `origin + uri`，相对路径 → 当前清单目录 + uri，分片基准用**最终** URL。
 `ads`/`rules` 默认关闭，`policy.filterAds=true` 才生效：`ads` 命中 host 丢弃；`rules`
@@ -627,7 +627,8 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 
 ## 附录 A 端点全表
 
-`equals(path)` 显式路由 57 条 + 少量前缀兜底。路径即契约。
+`equals(path)` 显式路由约 80 条 + 少量前缀兜底；准确数量以 `ApiServer.java` 路由表为准。
+路径即契约，下表只列主要端点。
 
 | 域 | 方法 | 路径 |
 |---|---|---|

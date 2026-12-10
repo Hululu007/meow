@@ -54,7 +54,7 @@ TLS 可以放在：
 | 盲 SSRF | `GET /api/proxy/danmaku?url=` | 无 URL 校验 |
 | 正向代理 | `GET /api/proxy/stream?url=` | 有 `isSafeMediaUrl`，但公网 URL 可白嫖带宽 |
 | 改策略/导配置/导入 jar | `POST /api/policy`、`/api/config/*` | 默认无 token 时全放行 |
-| drpy 执行请求头 JS | `0.0.0.0:30013` | 默认公网可达 |
+| drpy 执行请求头 JS | `127.0.0.1:30013` | 仅回环可达 |
 
 **信任边界（v2）**：
 

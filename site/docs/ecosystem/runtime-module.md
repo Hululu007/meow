@@ -27,15 +27,16 @@ new DexClassLoader(moduleApk, odexDir, moduleApk + "!/lib/" + abi, hostLoader)
 | 模块 | 作用 | 依赖 |
 |---|---|---|
 | Node 运行时 | 给 drpy 的 `.js` 源提供执行环境 | 无 |
-| Python 运行时 | 给 `.py` 源提供执行环境（CPython 3.12 + pyrt 载荷，Chaquopy 打包） | 无 |
+| Python 运行时 | 给 `.py` 源提供执行环境（CPython 3.10 + pyrt 载荷，Chaquopy 打包；PC 端 pyrt 才是 3.12） | 无 |
 | 弹幕聚合 | 弹幕源从 1 个变 20+ | Node 运行时 |
 
-模块跑在单独的 `:node` 进程里。宿主通过 `NodeRuntimeApi` 接口调用它，
+Node 模块跑在 `:node` 进程、Python 模块跑在 `:py` 进程（端内网关在 `:spider`）。宿主分别通过
+`NodeRuntimeApi` / `PythonRuntimeApi` 接口调用，
 接口只增不改：新增方法给默认实现，或走能力探测（`instanceof` 子接口）。
 
 ## 安装
 
-1. 设置 →「运行时模块」
+1. 设置 →「运行时」
 2. 选择与设备 ABI 匹配的条目下载
 3. 校验 SHA256 后调系统安装器
 4. 安装完成，应用自动 stop 再 start，加载新模块
@@ -68,7 +69,7 @@ adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
 ```json
 "tv-node-arm64-v8a": {
   "display_name": "Node 运行时（模块）",
-  "version": "18.20.4.300",
+  "version": "18.20.4.310",
   "platform": ["android-arm64-v8a"],
   "url": "MeowTV_02_tv_node_arm64_v8a_18.20.4.310.apk",
   "sha256": "……",
@@ -78,12 +79,12 @@ adb shell getprop ro.product.cpu.abi   # arm64-v8a / armeabi-v7a / x86_64
 
 | 字段 | 说明 |
 |---|---|
-| `min_app_version` | 已定义：第一个支持运行时模块的壳版本（当前 `1.1.0`）；当前官方清单未输出该字段，下载前预检不会生效 |
-| `min_sdk` | 已定义：模块 APK 的 minSdk（当前 26，Android 8.0）；当前官方清单未输出该字段，下载前预检不会生效 |
+| `min_app_version` | 第一个支持运行时模块的壳版本（当前 `1.1.0`）；官方清单已输出，Node 模块下载前会预检 |
+| `min_sdk` | 模块 APK 的 minSdk（当前 26，Android 8.0）；官方清单已输出，Node / Python 模块下载前都会预检 |
 | `platform` | ABI 标识，客户端按设备 ABI 匹配 |
 
-`min_app_version` 与 `min_sdk` 字段已定义，但当前官方清单未输出，客户端的下载前预检
-不会生效；自建清单带上这两个字段时，客户端会在**下载前**比对，不满足直接禁用按钮并说明原因。
+官方清单已输出 `min_app_version` 与 `min_sdk`：Node 模块下载前比对两项，Python 模块当前只比对
+`min_sdk`；不满足直接禁用按钮并说明原因。
 
 ★ **模块版本随 App 版本单调**（1.3.0 起，release plan 算好传参）：
 `tv-python = 0.<App 次版本>.<App 修订号>`（1.3.0 → `0.3.0`）、

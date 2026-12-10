@@ -337,7 +337,9 @@ xcodebuild -project Meow.xcodeproj -target Meow \
   EXCLUDED_SOURCE_FILE_NAMES=Assets.xcassets build
 ```
 
-封装脚本 `scripts/build-ipa-unsigned.sh` 已包含上述参数与图标注入，日常直接跑它。
+仓库没有单独的 IPA 封装脚本；CI 的打包步骤在 `.github/workflows/_ios.yml` 的
+「Build unsigned device IPA」里，用 `-scheme Meow` + `-derivedDataPath` 构建（上面的
+`-target` 写法只用于构建机没装 Simulator runtime 的本机绕行）。
 
 ### 5.2 为什么用 `-target` 而不是 `-scheme`
 
@@ -382,7 +384,7 @@ zip -qry Meow-unsigned-local.ipa Payload
 | 平台 | `CFBundleSupportedPlatforms` 含 `iPhoneOS` |
 | 签名 | `codesign -dv` 返回 `code object is not signed at all` |
 | 文件数/体积 | 与上一版同量级（payload 未变时不应暴涨） |
-| Bundle ID / 版本 | `CFBundleIdentifier` = `com.meow.player.ios`，版本取自 `project.yml` |
+| Bundle ID / 版本 | `CFBundleIdentifier` = `com.meow.player.ios`，版本取自 `Meow/Info.plist`（由 bump-version 维护） |
 
 ---
 

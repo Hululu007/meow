@@ -51,7 +51,7 @@ cd client/apps/web && npx vitest run tests/device-profile.test.ts
 |---|---|---|---|
 | `data-shell='tv'` | `window.meowTv` 桥存在，或 UA `MeowTV`（仅首屏兜底） | `compat/shell.ts` `isTvShell()`；写入在 `compat/deviceProfile.ts` | 菜单键、返回键、设置页端分区、更新中心 fpk 排除 |
 | `hasTvModule()` | `meowTv.moduleCheck` 是函数（**能力，不是身份**） | `compat/shell.ts` | 更新中心「Node / Python 运行时 / 弹幕组件」行、设置页运行时分区 |
-| `data-shell='ios'` | `window.meowIos` 桥存在（**只看桥，不看 UA**） | `compat/shell.ts` `isIosShell()`；写入在 `compat/deviceProfile.ts` | 设置页「后端地址」改成只读（iOS 的后端是 App 进程内的 JVM 网关，改地址 = 把 App 指向别人的后端） |
+| `data-shell='ios'` | `window.meowIos` 桥存在（**只看桥，不看 UA**） | `compat/shell.ts` `isIosShell()`；写入在 `compat/deviceProfile.ts` | 设置页「后端地址」：新壳可改并保存，老壳只读（默认后端是 App 进程内 JVM 网关，改地址 = 指向别人的后端） |
 | `data-shell='tauri'` | `__TAURI_INTERNALS__` / `__TAURI__` | `compat/shell.ts` `isDesktopShell()`（`api/index.ts` 的 `isDesktop()` 只是别名） | base 解析、插件管理、桌面行为 |
 | `currentPlatform()` | 桌面 → `meowTv.appUpdaterPlatform()` → web（**会话内缓存**） | `api/appUpdate.ts` | 更新包匹配（windows-x64 / android-arm64 / x86_64 / armv7 / web） |
 | `capability` | `shell`（同步）/ `fpk`（异步探测 `/api/_shell/*` + `/app-center/*`）/ `none` | `stores/appUpdate.ts` `probeCapability()`（**单点**） | 更新通道、弹窗、FpkUpgradePanel |
@@ -168,9 +168,8 @@ cd client/apps/web && npx vitest run tests/device-profile.test.ts
 | 托盘 / 关闭行为 | — | — | — | — | **有** | — |
 | 焦点环样式 | `meow-tv-focus` | 默认不画 | 画 | 画 | 画 | 画 |
 
-**iOS 现状**：没有壳（`client/apps` 只有 desktop/fnos/tv/web），iPhone 走 Safari / 主屏 PWA，
-上面的「手机竖/横屏」两列覆盖它；IPA 壳的形态与能力契约见
-[ios-integration](./ios-integration.md)（未实现）。
+**iOS 现状**：壳已实现（`client/apps/ios`，`data-shell='ios'`），上面的「手机竖/横屏」两列也覆盖它；
+IPA 壳的形态与能力契约见 [ios-integration](./ios-integration.md)。
 
 ## 3. 混合态：为什么"划分混乱"（四个真实案例）
 
@@ -258,7 +257,7 @@ TV 的"显示差异"一半来自 CSS，另一半来自**注入脚本 `tv-nav.js`
 | `data-tv-inset-focus` | 贴边按钮的焦点框内缩（否则被 `overflow` 裁掉） | — |
 
 按键语义（播放页）：左右 = 快退/快进（`ArrowLeft/Right`），上下 = 切换音量/静音
-（`ArrowUp/Down`），OK = 播放/暂停，返回键两级（先暂停、2.5 秒内再按才退出）。
+（`ArrowUp/Down`），OK = 播放/暂停，返回键两级（第一次只弹提示、不暂停，2.5 秒内再按才退出）。
 这些分支都在 `VideoPlayer.vue` 的 `isTvEnv()` 判断里 —— 改按键行为前先看这里。
 
 **规范（5.5 的延伸）**：新增弹层时必须标 `data-tv-scope`；有明确初始焦点就标

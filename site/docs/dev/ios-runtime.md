@@ -79,8 +79,7 @@
 
 **为什么 iOS 用真 Node 而不是 TV 那套 QuickJS 重写层**：TV 的 `QuickJsSpider.java`（370 行）是兼容层，drpy 的 Node 语义（`require`、npm 依赖、Buffer、定时器）会有偏差；iOS 本来就有真 Node，直接跑仓库里的 drpy 更接近源站作者预期。
 
-**已知待解决**：drpy 的 npm 依赖（`server/drpy/package.json`）**未入库**（仓库只有 `package-lock.json` 与 `lib/`），
-需要先量出依赖体积再决定是否随包。
+**drpy 的 npm 依赖**：`server/drpy/package.json` 已入库并随包（体积裁定见 §7.1）。
 
 ---
 
@@ -115,7 +114,7 @@ iOS 不改代码，只用现成能力：
 
 | 步骤 | 产物 | 门禁 |
 |---|---|---|
-| `client/apps/ios/scripts/prepare-python-runtime.sh` | `client/apps/ios/build/python/`（解释器 + stdlib + site-packages + certifi） | 缺 `libpython3.x.dylib` → exit 1 |
+| `client/apps/ios/scripts/prepare-python-payload.sh` | `client/apps/ios/build/python/`（解释器 + stdlib + site-packages + certifi） | 缺 `libpython3.x.dylib` → exit 1 |
 | 静态 OpenSSL | `build/python/lib/libssl.a` / `libcrypto.a` | 编失败 → exit 1 |
 | lxml / pycryptodome | `build/python/site-packages/` | import 冒烟失败 → exit 1 |
 | `client/apps/ios/project.yml` | resources 增 `- path: build/python` | —— |
@@ -196,9 +195,9 @@ CPython→WASM（[pyodide/pyodide](https://github.com/pyodide/pyodide)）理论�
 
 | # | 步骤 | 落点 |
 |---|---|---|
-| 0 | 前置：合并 `feat/loader-probe`（pyrt 契约来源）到 main | —— |
+| 0 | 前置：`feat/loader-probe`（pyrt 契约来源）已合入 main | —— |
 | 1 | ✅ 量 drpy 依赖并裁定随包（实测见 §7.1） | `server/drpy/package.json` |
-| 2 | CI 备料脚本：Python-Apple-support + stdlib + 静态 OpenSSL + lxml/pycryptodome | `client/apps/ios/scripts/prepare-python-runtime.sh`（新增） |
+| 2 | CI 备料脚本：Python-Apple-support + stdlib + 静态 OpenSSL + lxml/pycryptodome | `client/apps/ios/scripts/prepare-python-payload.sh` |
 | 3 | XcodeGen 资源 + CI 步骤 + 体积门禁 | `client/apps/ios/project.yml`、`.github/workflows/_ios.yml` |
 | 4 | 原生：CPython 线程 + 端口 + 健康检查 | `client/apps/ios/Meow/PythonRuntime.swift`（新增） |
 | 5 | 原生：drpy 并进现有 node 入口 | `client/apps/ios/Meow/NodeBridge.swift`、`meow-entry.cjs` |
@@ -229,9 +228,9 @@ CPython→WASM（[pyodide/pyodide](https://github.com/pyodide/pyodide)）理论�
 
 ## 8. 前置条件与分支关系
 
-- **必须先合 `feat/loader-probe`**：pyrt 契约（协议、`/health`、分流规则）只在那里，main 上没有 `server/pyrt/`。
+- **`feat/loader-probe` 已合入 main**：pyrt 契约（协议、`/health`、分流规则）与 `server/pyrt/` 都已在 main。
 - **冲突面**：loader-probe 与 iOS 分支交叠 `client/apps/web/src/api/nativeBridge.ts`、`client/apps/web/src/views/SettingsView.vue`；
-  iOS 侧新增文件（`PythonRuntime.swift`、`prepare-python-runtime.sh`、pyrt 薄壳）不与任何分支交叠。
+  iOS 侧新增文件（`PythonRuntime.swift`、`prepare-python-payload.sh`、pyrt 薄壳）不与任何分支交叠。
 - **不碰**：`origin/updates`、`origin/fpk-updates`（CI 写的数据分支）、`private-main`、`feat/public-auth`（另开窗口）。
 
 ---

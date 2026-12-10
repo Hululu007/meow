@@ -21,11 +21,11 @@ PC 版安装包只有壳（约 6 MB）。后端、drpy、弹幕、Node 运行时
 | `drpy` | `runtime` | Node 运行时，跑 `.js` / drpy 源 | 强烈建议 |
 | `ffmpeg` | `tool` | FFmpeg 转码器（约 39 MB），装后写 `policy.json` 的 `ffmpegPath` | 否 |
 | `pyrt` | `runtime` | Python 源运行时（约 18 MB） | 否 |
-| `node` | `tool` | Node 可执行文件，弹幕聚合 / drpy 依赖它 | 清单已声明 `requires: ["node"]`，会自动级联下载 |
+| `node` | `tool` | Node 可执行文件，弹幕聚合 / drpy 依赖它 | drpy / danmu-api 声明 `requires: ["node"]`，装它们时自动级联下载 |
 
 `apiserver` 与 `danmu-api` 的 id 是**应用内置识别**的：前端靠 `capability: "backend"`
 认后端，靠 `capability: "danmaku"` 认弹幕服务。其他 id 也能装、也能被启停，
-但应用不知道它们的用途，不会自动接线。
+是否自动接线看 manifest 的 `inject`（drpy / pyrt 会写 `jsRuntime` / `pyRuntimeAddr`）。
 
 ## 怎么装
 

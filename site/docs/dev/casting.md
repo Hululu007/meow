@@ -14,7 +14,7 @@
 | 类别 | 业界叫法 | 接收端要什么 | 我们 |
 |---|---|---|---|
 | **A. 标准协议推流** | DLNA / UPnP AVTransport | 不需要装我们，任何 DLNA 电视/盒子/投影 | ✅ 已实现发送端（**默认部署不可用**，见 §3）|
-| **B. 应用内会话投屏** | App-to-App / Remote Control / 播放迁移（Spotify Connect、Jellyfin Play On、Plex Companion）| 必须装我们 | ❌ 未实现（本文第八节是设计草案）|
+| **B. 应用内会话投屏** | App-to-App / Remote Control / 播放迁移（Spotify Connect、Jellyfin Play On、Plex Companion）| 必须装我们 | ✅ 已实现（发送端 + 接收端，落地清单见 §14.1）|
 | **C. 屏幕镜像** | Miracast / AirPlay 镜像 / Cast mirroring（Android 设置里那个"投屏"）| 协议级镜像，不认内容 | ❌ 不做 |
 
 **A 与 B 的本质差别不是"原生 vs 应用"，而是"投一个地址"还是"投一个会话"**：
@@ -125,7 +125,7 @@
 | 收包 | `DatagramSocket` 400ms 超时循环到 deadline | deadline 由路由钳制在 800~8000ms，默认 2500 |
 | 去重 | 按 `LOCATION` | 合理 |
 | 设备描述 | 逐个 `httpGet`（每个 4s 超时，**串行**）| 设备多时会把发现预算吃光 |
-| 身份 | 只存 `name/host/location/controlUrl/type` | **没有 UDN**；`controlUrl` 跨重启可能变 |
+| 身份 | 存 `name/host/location/controlUrl/type` + `udn` | 有 UDN；`controlUrl` 跨重启可能变，UDN 可复用 |
 | 缓存 | 故意不缓存 | 电视刚开机时也能发现 |
 
 ### 4.2 环境坑（比协议更容易翻车）

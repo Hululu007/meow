@@ -68,7 +68,7 @@ class jar），要么把 `spider` 直接指向 class jar。
 | Android TV / 盒子 / 投影仪 | TV 客户端（APK，Android 8.0+） | ✅ 官方包 |
 | Android 手机 / 平板 | 同一个 APK，布局自动切竖屏 | ✅ 官方包 |
 | 飞牛 fnOS | 应用中心套件 | ✅ 官方包 |
-| NAS / 服务器 / Linux | Docker 四容器 + 浏览器 | ✅ 官方镜像（amd64 / arm64） |
+| NAS / 服务器 / Linux | Docker 五容器（带源服务为六容器）+ 浏览器 | ✅ 官方镜像（amd64 / arm64） |
 | macOS（Apple Silicon / Intel） | 桌面端（Tauri 壳 + 插件，arm64 / x64 dmg） | ✅ 官方包（未签名，右键打开） |
 | macOS（也可 Docker） | Docker 容器组 + 浏览器 | ⭕ 不想装客户端时可用 |
 | iPhone / iPad | IPA（未签名，自签侧载）；也可 Safari | ✅ 官方包（未签名 IPA） |

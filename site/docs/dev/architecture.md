@@ -29,8 +29,8 @@
 
 > **一个内核（JVM 宿主）+ 一份配置（CatVod 语义）+ 一套状态（后端持久化）+ 三个渲染出口（TV/PC/Web）。**
 
-内核只有一份实现：`shared/ApiServer.java`（约 1.3 万行）+ `routes/` 7 个、`core/` 15 个、
-`sources/` 4 个模块。TV 壳把同一份 `shared/` 编译进去，两端分叉压在 `platform/` 五个类里。
+内核只有一份实现：`shared/ApiServer.java`（约 1.3 万行）+ `routes/` 8 个、`core/` 24 个、
+`sources/` 4 个模块。TV 壳把同一份 `shared/` 编译进去，两端分叉压在 `platform/` 六个类里。
 
 ### 0.2 四条判断
 
@@ -78,7 +78,7 @@ Fongmi（客户端内 DexClassLoader）与 zyfun（客户端内解释适配器�
 ┌─────────┴─────────────────┴─────────────────┴──────────────────────┐
 │  L2 内核层（唯一真相来源）                                            │
 │  ApiServer：站点表 + 分派 + 归一化 + 代理/弹幕/离线缓存               │
-│  routes/ 7 模块 · sources/ 4 模块 · core/ 15 模块                    │
+│  routes/ 8 模块 · sources/ 4 模块 · core/ 24 模块                    │
 └───────────────────────────┬───────────────────────────────────────┘
 ┌───────────────────────────┴───────────────────────────────────────┐
 │  L1 执行层（按 api 形态分派，顺序敏感）                                │
@@ -113,26 +113,28 @@ CMS 直连、脚本运行时还是 jar；具体类加载走 `platform.Bridge.loa
 server/host/src/
 ├── shared/                      ← TV 也编译这一份
 │   ├── ApiServer.java           入口 + 路由表 + 分派 + 归一化（约 1.3 万行）
-│   ├── platform/                5 个类：HttpServer / HttpExchange / Headers /
-│   │                            ServerProvider / Bridge（两端差异的唯一注入点）
-│   ├── core/                    15 个：DataPaths / ConfigText / Doh / UrlSafety /
-│   │                            Jars / Dex2Jvm / Library / PosterStore / Scrape /
-│   │                            Transcode / VideoCache / Cast / CastLan / CastReceiver /
-│   │                            LogBuffer
-│   ├── routes/                  7 个：Api / StateRoutes / LibraryRoutes / CacheRoutes /
-│   │                            HealthRoutes / LogRoutes / LlmRelay
+│   ├── platform/                6 个类：HttpServer / HttpExchange / Headers /
+│   │                            ServerProvider / Bridge / IosNative（两端差异的唯一注入点）
+│   ├── core/                    24 个：DataPaths / ConfigText / Doh / UrlSafety /
+│   │                            Jars / Dex2Jvm / DexJvmFix / Library / LibraryRoots /
+│   │                            PosterStore / Scrape / Transcode / VideoCache / Cast /
+│   │                            CastLan / CastReceiver / LogBuffer / SiteCtx /
+│   │                            EgressObserver / EgressStats / Trace / TraceStore /
+│   │                            MetricStore / MemoryExchange
+│   ├── routes/                  8 个：Api / StateRoutes / LibraryRoutes / CacheRoutes /
+│   │                            HealthRoutes / LogRoutes / LlmRelay / TraceRoutes
 │   └── sources/                 4 个：CmsSource / DoubanSource / NativeSource(s)
 ├── jvm/                         JvmHttpServer（包装 com.sun.net.httpserver）
-├── android/                     52 个 android.* stub（给 jar 内代码编译用）
+├── android/                     81 个 android.* stub（给 jar 内代码编译用）
 ├── com/github/catvod/           bean / crawler / net 等编译桩
 ├── Main.java / Test.java / SpiderHost.java
 ```
 
 | 组件 | 位置 | 规模（实测） |
 |---|---|---|
-| **Web 前端** | `client/apps/web/` | 120 个 `.vue`/`.ts`，15 条路由（含投屏接收页 `/ext-play`） |
+| **Web 前端** | `client/apps/web/` | 120 个 `.vue`/`.ts`，16 条路由（含投屏接收页 `/ext-play`、诊断中心 `/diagnostics`） |
 | **PC 壳** | `client/apps/desktop/` | Tauri 2，`productName`「猫窝」 |
-| **TV 壳** | `client/apps/tv/` | 73 个 java 文件，`minSdk 26`，Media3 ExoPlayer 1.4.1 |
+| **TV 壳** | `client/apps/tv/` | 81 个 java 文件，`minSdk 26`，Media3 ExoPlayer 1.4.1 |
 
 ### 1.3 启动序列
 
@@ -145,7 +147,7 @@ server/host/src/
    载入健康表 / 搜索缓存 / 弹幕磁盘清单
 3. listen(bind, port, threads)
    platform.ServerProvider.autoDetect() → jvm.JvmHttpServer / SocketHttpServer
-   JVM：0.0.0.0:9979，16 线程（MEOW_PORT / MEOW_BIND 可覆盖）
+   JVM：0.0.0.0:9979，48 线程（MEOW_PORT / MEOW_BIND 可覆盖）
    TV ：127.0.0.1:9978，24 线程（见 §5.3）
 ```
 
@@ -299,7 +301,7 @@ api 一律拼成 `csp_<key>`、type 固定 3。CatVod 客户端必须用 `/confi
 
 ### 3.2 出口 B：`/api/*`（给 PC/Web/TV）
 
-路由是**逐条 `equals` + 少量前缀兜底**（显式 57 条，`grep -c 'equals(path)'`）。
+路由是**逐条 `equals` + 少量前缀兜底**（显式约 80 条，准确数量以 `ApiServer.java` 路由表为准）。
 顺序是正确性的一部分：所有 `/api/xxx/yyy` 形式的专用端点必须排在 `/api/{site}/{action}`
 兜底之前，否则会被当成 `site=xxx, action=yyy` 去加载不存在的类。
 
@@ -357,8 +359,9 @@ searchConcurrencyCapped, jsRuntimeBreaker, jsRuntimeFails`。
 **没有 `/api/state/history`。** 观看历史由 `progress` 派生。
 
 **两条容易改错的语义**（`StateRoutes.java:24`）：裁剪 progress 用 `ep_at`（最近观看），
-不是 `at`（创建时间），用错会删掉「早收藏、最近在看」的进度；同步 prefs 时丢弃
-`STATE_PREFS_SKIP`（音量/倍速/比例、壁纸、WebDAV 凭据），本机专属值推到别的机器只会制造故障。
+不是 `at`（创建时间），用错会删掉「早收藏、最近在看」的进度；同步 prefs 时只写
+`STATE_PREFS_SYNC` 白名单（音量/倍速/比例、壁纸、WebDAV 凭据等本机专属值不在内），
+`STATE_PREFS_SKIP` 目前只有声明、没有读取点。
 
 **凭据是硬约束：WebDAV 地址/密码只存各端本地，绝不上传、不进备份。**
 并发写用 `STATE_LOCK` 串行化；读文件失败/损坏一律当空列表——首次启动本来就没有文件，
@@ -508,7 +511,7 @@ TV 直接编译 `shared/` 的 `ApiServer`，`LocalGateway` 已删除。原来那
 | 项 | JVM / PC | TV |
 |---|---|---|
 | 监听 | `0.0.0.0:9979` | `127.0.0.1:9978`（jar 的 `Proxy` 从 9978 扫到 9999） |
-| 连接线程 | 16 | **24**（12 个时连续两次全量搜索就能把端口打死） |
+| 连接线程 | 48 | **24**（12 个时连续两次全量搜索就能把端口打死） |
 | HTTP 传输 | `JvmHttpServer` | `SocketHttpServer` |
 | 类加载 | `Class.forName` | `DexClassLoader` |
 
@@ -592,7 +595,7 @@ SSRF 最经典的打点（`302 → 169.254.169.254` 读云凭据），容忍它�
 钉进连接，但会毁掉依赖 SNI 的 CDN（实测 `421` 就是这个原因，`handleStream` 有 safeDns 退回逻辑）。
 **留窗口而不是留故障**，是这里的取舍。
 
-**并发闸**：`/api/proxy/stream` 有 8 个信号量（`STREAM_SLOTS`）。一个慢分片能占住线程最长
+**并发闸**：`/api/proxy/stream` 有 24 个信号量（`STREAM_SLOTS`）。一个慢分片能占住线程最长
 45 秒（connect 15s + read 30s）；超限直接 503，让播放器重试，而不是让整台后端排队。
 
 ### 6.3 源健康状态机

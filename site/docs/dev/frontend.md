@@ -47,17 +47,18 @@
 
 ```
 src/
-├── api/          15 个模块：index（请求封装 + 端点函数）、library、appUpdate、
+├── api/          16 个模块：index（请求封装 + 端点函数）、library、appUpdate、
 │                 fpkUpgrade、gitAccel、health、logs、nativeBridge、playExtras、
-│                 liveMerge、searchAffinity、searchRank、changelog、networkRetry、types
+│                 playerEvents、liveMerge、searchAffinity、searchRank、changelog、
+│                 networkRetry、types
 ├── ai/           意图解析、编排、工具、摘要、诊断、桥接、斜杠命令
-├── components/   27 个 .vue：common 17、layout 5（AppHeader / DesktopTopChrome /
+├── components/   32 个 .vue：common 22、layout 5（AppHeader / DesktopTopChrome /
 │                 MobileTabBar / ResizeHandles / WindowControls）、library 2、player 2、ai 1
 ├── composables/  useCardCols（按卡宽算列数）、useReturnRestore（返回恢复滚动/焦点）、
 │                 useWindowDrag（无边框窗口拖动/双击最大化）、useConfirm、useOverlayHost、
 │                 useReducedMotion
-├── stores/       16 个
-├── views/        15 个路由视图
+├── stores/       19 个
+├── views/        16 个路由视图
 ├── styles/       tokens.css（主题与断点的唯一运行时真源）
 ├── utils/        下集预取、弹幕候选标题清洗、历史分组、互斥播放、二维码
 └── tests/        测试与 src/ 平级：client/apps/web/tests，110+ 个文件
@@ -67,7 +68,7 @@ src/
 
 | 文件 | 行数 | 职责 |
 |---|---|---|
-| `views/SettingsView.vue` | 7,300+ | 设置页，16 个分区 |
+| `views/SettingsView.vue` | 11,000+ | 设置页，17 个分区 |
 | `components/player/VideoPlayer.vue` | 6,300 | 播放器核心：hls、看门狗、字幕、跳过、进度 |
 | `views/LiveView.vue` | 2,800 | 直播，自带独立的最小 hls.js 播放器 |
 | `views/PlayView.vue` | 2,100 | 取地址、解析、自动换线、转码、投屏 |
@@ -78,7 +79,8 @@ src/
 
 `stores` 一览：`app`（站点与当前源）、`prefs`（**单一 `meow.prefs` JSON**，不是按语义分键）、
 `history`、`favorites`、`favUpdates`、`sync`、`theme`、`wallpapers`、`appUpdate`、
-`updateCenter`、`watchStats`、`searchHistory`、`skipMarks`、`linePref`、`tvMenu`、`aiChat`。
+`updateCenter`、`watchStats`、`searchHistory`、`skipMarks`、`linePref`、`lineHealth`、
+`liveHealth`、`dmOffset`、`tvMenu`、`aiChat`。
 
 ### 1.2 路由表
 
@@ -96,9 +98,10 @@ src/
 | `/library` | `LibraryView` | 本地 / NAS 片库（根层级带「我的缓存」）；添加/编辑是页内弹框 `LibraryAddDialog`，不占路由 |
 | `/offline` | `OfflineView` | 22 行薄壳，`onMounted` 里 `router.replace` 重定向到 `/library?tab=cache`，兼容旧深链（`OfflineView.vue:14`） |
 | `/favorites` | `FavoritesView` | 收藏 |
-| `/settings` | `SettingsView` | 16 个导航项，按平台过滤 |
+| `/settings` | `SettingsView` | 17 个导航项，按平台过滤 |
 | `/ai` | `AiView` | AI 独立页（复用 `AiPanel` 的 inline 模式） |
 | `/logs` | `LogsView` | 运行日志；入口在设置页「维护」 |
+| `/diagnostics` | `DiagnosticsView` | 诊断中心：链路 / 指标 / 体检 / 诊断包 |
 
 深链必须写 `/#/xxx`。`scrollBehavior` 只在 `savedPosition` 存在时恢复，其余一律回顶；
 TV 的内部滚动容器由 `useReturnRestore` 单独记忆（见 `router/index.ts` 注释）。
@@ -139,15 +142,20 @@ TV 的内部滚动容器由 `useReturnRestore` 单独记忆（见 `router/index.
 
 ### 2.2 播放器（VideoPlayer.vue）
 
-**hls.js 配置**（按实测三档选定，别再回到 60/120/60MB）：
+**hls.js 配置**（`playbackPolicy.ts` 按设备分三档）：
 
-| 项 | 值 | 理由 |
-|---|---|---|
-| `maxBufferLength` / `maxMaxBufferLength` | 180 / 300 | hls.js 实际上限是 `min(max(8×maxBufferSize/码率, maxBufferLength), maxMaxBufferLength)`；60/120 时永远只领先 2 分钟 |
-| `maxBufferSize` | 120MB | 实测领先 188s、堆 15MB；240/600/200MB 会囤到撑爆 MediaSource |
-| `backBufferLength` | 60 | 回看上一句台词很常见 |
-| `fragLoadingMaxRetry` | 6 | 源站经常瞬时 5xx |
-| `MAX_RECOVER_ATTEMPTS` | 3 | `startLoad()` / `recoverMediaError()` 必须计次，否则持续 5xx 会无限重连（`VideoPlayer.vue:1398`） |
+| 档 | `maxBufferLength` / `maxMaxBufferLength` | `maxBufferSize` | `backBufferLength` |
+|---|---|---|---|
+| TV 壳 / ≤2GB | 60 / 120 | 48MB | 30s |
+| ≤4GB | 90 / 150 | 64MB | 30s |
+| 桌面高内存 | 120 / 180 | 80MB | 30s |
+
+hls.js 实际上限是 `min(max(8×maxBufferSize/码率, maxBufferLength), maxMaxBufferLength)`；
+不做全片预缓冲（会把 MediaSource 撑爆）。1.7 起旧版的 `*LoadingMaxRetry` /
+`*LoadingRetryDelay`（清单 / 档位 / 分片）已无代码读取，改用 `fragLoadPolicy` /
+`manifestLoadPolicy` / `playlistLoadPolicy`（分片首字节 15s、清单错误重试 3 次、
+分片错误重试 6 次，见 `VideoPlayer.vue`）。
+`MAX_RECOVER_ATTEMPTS` 3：`startLoad()` / `recoverMediaError()` 必须计次，否则持续 5xx 会无限重连。
 
 **错误分档**（判据在 `playError.ts`，转码决策见 [播放与转码](./playback.md)）：
 `media / network / timeout / stall / http / fake / src / unknown`。
@@ -194,11 +202,12 @@ VTT 用 `blob:` URL 喂 `<track>`，**不要**把代理地址直接当 `src`—�
 
 ### 2.4 设置页（SettingsView.vue）
 
-`NAV_ITEMS` 定义 **16 个分区**，按平台过滤：
+`NAV_ITEMS` 定义 **17 个分区**，按平台过滤：
 
-- 通用：连接、搜索与源、直播源、播放、弹幕、外观、存储、WebDAV、AI、网络与加速、更新、维护
+- 通用：连接、搜索与源、直播源、播放、弹幕、外观、存储、WebDAV、AI、网络与加速、更新、维护、关于
 - `desktopOnly`：本机插件、桌面端行为
-- `tvOnly`：本机执行、运行时模块
+- `tvOnly`：本机执行
+- 「运行时」由 `showRuntimeNav` 按端决定是否出现（PC 不单列，运行时状态在「本机插件」里）
 
 **分区顺序不是装饰**：`NAV_ITEMS` 的顺序必须与模板 `<section data-sec>` 顺序一致，
 `label` 与 `<h2 class="set-title">` 一字不差。`onScrollSpy()` 按表顺序判断高亮，

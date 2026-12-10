@@ -254,7 +254,7 @@ udevadm control --reload && udevadm trigger /dev/mpp_service /dev/rga
   `router/index.ts:40`）。添加/编辑是片库页内的原位弹框 `LibraryAddDialog`（2026-11-18 起），
   `/library/add` 仅为兼容旧书签的重定向（`router/index.ts:43`）。
 - **片库配置不在设置页**。设置页只保留应用行为；片库的增删改在片库页本身
-  （`SettingsView.vue:114-115`）。设置页现在有 16 个分区（`SettingsView.vue:3722-3738`），与缓存相关的是「存储」。
+  设置页现在有 17 个分区（`SettingsView.vue` 的 `NAV_ITEMS`），与缓存相关的是「存储」。
 - `/offline` 只是重定向到片库页的「我的缓存」页签，兼容旧书签（`OfflineView.vue:1-15`）。
 
 ### 2.2 片库页的三级结构
@@ -438,7 +438,7 @@ data/
 
 | 层 | 位置 | TTL | 说明 |
 |---|---|---|---|
-| 内存 | `TtlCache DANMAKU_CACHE` | 成功 30 分钟 / 失败 30 秒 | 上限 24 条（`ApiServer.java:8193`） |
+| 内存 | `TtlCache DANMAKU_CACHE` | 成功 30 分钟 / 失败 30 秒 | 上限 8 条（`ApiServer.java` 的 `DANMAKU_CACHE` 初始化） |
 | 磁盘 | `cache/danmaku/<md5(key)>.xml` | 30 天 | 读取时判过期，`VideoCache.DANMAKU_TTL_MS` |
 
 磁盘 key 是 `dm|剧名|集`（`ApiServer.java:7569`），文件名取它的 MD5（`:8385-8388`）；
@@ -530,8 +530,8 @@ WebView 缓存被清后，整面海报墙不会裂（`PosterStore.java:14-28`、
 - 文件名是 `sha1(url) + 扩展名`，按 URL 去重，天然支持多个片名共用一张图。
 - 索引 `posters/.index.json` 只用于淘汰时知道"哪个 URL 对应哪个文件、多久没访问"，
   丢了会变成 orphan 目录、下次写入时清掉。
-- 配额 500MB，单张超过 8MB 不存（防把视频/畸形响应当图片），淘汰到 90% 为止
-  （`PosterStore.java:52-54`、`:253`）。
+- 配额 1GB，单张超过 8MB 不存（防把视频/畸形响应当图片），淘汰到 90% 为止
+  （`PosterStore.java` 的 `MAX_BYTES` / `MAX_ONE`）。
 - 索引读取用双重检查而不是整方法 `synchronized`：热路径每张海报都调，
   实测 12 线程排队时 6 张并发每张 4.1 秒（`PosterStore.java:63-75`）。
 

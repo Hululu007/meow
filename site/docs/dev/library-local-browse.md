@@ -12,13 +12,13 @@
 
 | 端 | 目录从哪来 | 选择方式 | 现状 |
 |---|---|---|---|
-| fpk（fnOS 套件） | 用户在 **fnOS 应用设置 → 访问权限** 里授权的文件夹（`TRIM_DATA_ACCESSIBLE_PATHS`）+ 应用共享目录（`TRIM_DATA_SHARE_PATHS`） | 应用内目录树 | ❌ 只能手填 |
-| PC（Tauri） | 本机文件系统 | 系统文件夹选择器（已有）+ 应用内目录树 | 🟡 只有系统对话框 |
-| Web / Docker | 容器内的挂载点（环境变量声明） | 应用内目录树 | ❌ 只能手填，且容易填成宿主机路径 |
-| TV（Android） | 端内 `meowTv.listDirs`（SAF / 所有文件访问权限） | 内置目录浏览器（已有） | 🟡 只有 TV 有 |
+| fpk（fnOS 套件） | 用户在 **fnOS 应用设置 → 访问权限** 里授权的文件夹（`TRIM_DATA_ACCESSIBLE_PATHS`）+ 应用共享目录（`TRIM_DATA_SHARE_PATHS`） | 应用内目录树 | ✅ |
+| PC（Tauri） | 本机文件系统 | 系统文件夹选择器 + 应用内目录树 | ✅ |
+| Web / Docker | 容器内的挂载点（环境变量声明） | 应用内目录树 | ✅ |
+| TV（Android） | 端内 `meowTv.listDirs`（SAF / 所有文件访问权限） | 应用内目录树 / 端内桥 | ✅ |
 
-一句话：**后端已经在用的 `/api/library?action=ls` 能力，要从"已保存库的子目录"扩成"任何已授权根的目录树"**，
-前端只加一个统一的「选择目录」弹窗，四端共用。
+统一「选择目录」弹窗已落地：`LibraryAddDialog.vue` 的 `openPicker()` 先问后端 roots，
+拿不到再退 TV 端内桥；四端共用。
 
 ## 一、现状与缺口
 

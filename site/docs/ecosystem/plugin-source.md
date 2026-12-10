@@ -58,7 +58,7 @@ https://example.com/path/packages.json            → 直接用
 | `packages` | ✅ | **对象**，key 就是插件 id |
 | `generated_at` | | 生成时间，仅展示 |
 | `author` | | `{name, url}`，显示在连通性测试结果里 |
-| `min_app_version` | | 整份清单的最低应用版本要求 |
+| `min_app_version` | | 当前只解析、不校验；要拦旧版请用条目级 `min_app_version` |
 
 `packages` 用对象而不是数组：手写时一眼能看出装了哪个，也少一个括号错就整份废掉的风险。
 

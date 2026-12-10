@@ -18,7 +18,7 @@
 | 15 个语义工具（唯一真源） | `client/apps/web/src/ai/tools.ts`（链路/体检/动作在 `ai/traceTools.ts`） |
 | 多轮编排 + 给模型的工具 schema | `client/apps/web/src/ai/orchestrate.ts` / `summarize.ts` |
 | OpenAI 兼容调用、token/超时策略 | `client/apps/web/src/ai/llm.ts` |
-| 诊断规则库（10 条）与输出契约 | `client/apps/web/src/ai/diagnose.ts` |
+| 诊断规则库（16 条）与输出契约 | `client/apps/web/src/ai/diagnose.ts` |
 | 意图分类（规则直通层） | `client/apps/web/src/ai/intent.ts` |
 | 外部 MCP 工具桥 | `client/apps/web/src/ai/bridge.ts` |
 | 斜杠命令 | `client/apps/web/src/ai/commands.ts` |
@@ -218,7 +218,7 @@ bridge 与 orchestrate 工具集一致，漏改一边就红。
 `video.error.code` 只有 4 个枚举，「占位图」和「编码不支持」都落在
 `MEDIA_ERR_SRC_NOT_SUPPORTED(4)`，DOM 层面区分不开。可用判据是 hls.js 的
 `data.details` + `data.response.code`（`VideoPlayer.vue` 的 collectDebug 已采集）。
-`diagnose.ts` 的 `RULES` 现有 10 条：
+`diagnose.ts` 的 `RULES` 现有 16 条：
 
 | cause_code | 判据 | 建议动作 |
 |---|---|---|
@@ -232,6 +232,12 @@ bridge 与 orchestrate 工具集一致，漏改一边就红。
 | `DANMAKU_ONLY` | `readyState>=3` 但弹幕 0 条 | 不影响观看 |
 | `CORS_BLOCKED` | 后端日志 `tag=cors` 出现 blocked origin | 后端 CORS 配置 |
 | `WEBVIEW_TOO_OLD` | 样式探针 `getComputedStyle().display` 为空 | 设备内核过旧 |
+| `TRANSCODE_UNAVAILABLE` | 本端没有转码能力（iOS / Safari / 未装 ffmpeg 的 PC） | 换 MP4/HLS 源，或用带 ffmpeg 的端播放 |
+| `TRANSCODE_SOURCE_FAIL` | 后端转码拉流失败（`source_timeout` / `source_http` / `bad_source` / `short_output`） | 换线路，不要反复重试同一条 |
+| `BACKEND_BASE_MISMATCH` | ≥5 次 `/api` 网络失败，且失败地址 ≠ 设备配置地址 | 刷新页面，或到「连接设置」重存地址 |
+| `BACKEND_UNREACHABLE` | ≥5 次 `/api` 网络失败，地址一致或未配置 | 检查后端 / 本机执行后重试 |
+| `SEARCH_ALL_EMPTY` | 参与搜索的源 >0、结果 0 条 | 看日志里的源不可用，或换关键词 |
+| `SOURCES_MOSTLY_BROKEN` | 后端日志「源不可用 / 实例化失败 / ClassNotFoundException / VerifyError」≥5 条 | 重启运行时，或换源包重新导入 |
 
 优先级 `blocking`（播不了）> `degraded`（能播但体验差）> `info`；
 一次命中多条全部列出，主因判断交给 LLM 或固定优先级。
