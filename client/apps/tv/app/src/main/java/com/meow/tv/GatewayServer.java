@@ -1079,7 +1079,7 @@ public final class GatewayServer {
      */
     static void ensureLocalJsRuntime(Context ctx) {
         try {
-            int p = com.meow.tv.js.QuickJsRuntimeServer.start();
+            int p = com.meow.tv.js.QuickJsRuntimeServer.start(ctx);
             if (p <= 0) {
                 android.util.Log.i(TAG, "jsRuntime: 内置 QuickJS 未启动（本机无对应 ABI 的 .so？）");
                 return;

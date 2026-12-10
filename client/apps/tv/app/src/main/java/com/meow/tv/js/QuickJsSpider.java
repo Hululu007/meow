@@ -50,6 +50,50 @@ public final class QuickJsSpider {
     private static final String TAG = "MeowJs";
     private static final long DEFAULT_TIMEOUT_MS = 20_000;
 
+    /**
+     * P0 宿主全局：Fongmi/vbox 脚本常用的 joinUrl / getProxy。
+     *
+     * <p>`getProxy` 返回相对图片代理前缀，脚本会再拼 `&siteKey=...&url=...`；
+     * 不写死端口，Web/TV 都落在各自当前 API 源上。
+     */
+    private static final String GLOBALS_JS =
+            "var joinUrl=function(base,path){"
+                    + "if(!base)return path||'';"
+                    + "if(/^https?:\\/\\//i.test(path||''))return path;"
+                    + "return String(base).replace(/\\/+$/,'')+'/'+String(path||'').replace(/^\\/+/,'')"
+                    + "};"
+                    + "var getProxy=function(){return '/api/proxy/image?'};"
+                    + "var getProxyUrl=getProxy;";
+
+    /**
+     * P0 方言归一：vbox/Fongmi 短名 → CatVod `*Content`。
+     *
+     * <p>与 `server/drpy/host.js` 的 normalizeSpider 保持同一套判据：
+     * 已有 Content 名 → 原样；只有短名 → 加别名并适配签名；homeVod 合并进
+     * homeContent。这样同一个脚本在 TV QuickJS 与 PC/Docker drpy 上结果一致。
+     */
+    private static final String NORMALIZE_JS =
+            "(function(){"
+                    + "var s=__meow;if(!s||typeof s!=='object')return s;"
+                    + "var c=['homeContent','categoryContent','detailContent','searchContent','playerContent','localProxy'],i;"
+                    + "for(i=0;i<c.length;i++)if(typeof s[c[i]]==='function')return s;"
+                    + "var t=['home','category','detail','search','play','proxy'],has=false;"
+                    + "for(i=0;i<t.length;i++)if(typeof s[t[i]]==='function')has=true;"
+                    + "if(!has)return s;"
+                    + "var call=function(n,a){var f=s[n];return typeof f==='function'?f.apply(s,a):undefined};"
+                    + "s.homeContent=function(filter){var h=call('home',[filter]),v;"
+                    + "try{v=call('homeVod',[])}catch(e){v=undefined}"
+                    + "if(h==null)return v;if(v==null)return h;"
+                    + "try{var a=typeof h==='string'?JSON.parse(h):h,b=typeof v==='string'?JSON.parse(v):v;"
+                    + "if(a&&b&&typeof a==='object'&&typeof b==='object'){for(var k in b)a[k]=b[k];return a}}catch(e){}"
+                    + "return h};"
+                    + "s.categoryContent=function(tid,pg,filter,extend){return call('category',[tid,pg,filter,extend])};"
+                    + "s.detailContent=function(ids){return call('detail',[Array.isArray(ids)?ids[0]:ids])};"
+                    + "s.searchContent=function(wd,quick,pg){return call('search',[wd,quick,pg])};"
+                    + "s.playerContent=function(flag,id,vipFlags){return call('play',[flag,id,vipFlags])};"
+                    + "s.localProxy=function(params){return call('proxy',[params])};"
+                    + "s.__meowDialect='vbox';return s})()";
+
     /** 每个实例一个 client：cookie 与连接池按站点隔离，避免串味 */
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -79,6 +123,8 @@ public final class QuickJsSpider {
         if (source == null || source.isEmpty()) {
             throw new IOException("脚本下载失败或为空: " + api);
         }
+        source = preprocessSource(source);
+        boolean needCrypto = source.contains("CryptoJS") || source.contains("crypto-js");
         ctx = new QuickJS(() -> System.loadLibrary("quickjs-wrapper"));
         // bind 要在 owner 线程跑，但 bind() 内部会 submit；逐个 join 保证顺序
         ctx.bind("print", args -> {
@@ -92,22 +138,38 @@ public final class QuickJsSpider {
         }).join();
         // 脚本可能读的配置全局（vbox 注入约定，缺了也不报错）
         ctx.bind("__meow_siteKey", args -> siteKey).join();
+        // P0：Fongmi/vbox 常用的 joinUrl / getProxy（必须在脚本执行前挂好）
+        ctx.evaluate(GLOBALS_JS, api + "#globals").get();
+        /*
+         * CryptoJS：QuickJS 没有 assets:// 模块加载器，preprocessSource 已把
+         * `import 'assets://js/lib/crypto-js.js'` 剥掉；这里按需把同一份源码
+         * eval 成全局 CryptoJS（官方 UMD，会挂到 globalThis）。读不到只影响
+         * 需要 AES 解密的封面代理，不影响列表/搜索/播放。
+         */
+        if (needCrypto) {
+            String crypto = QuickJsRuntimeServer.assetText("js/lib/crypto-js.js");
+            if (!crypto.isEmpty()) {
+                try {
+                    ctx.evaluate(crypto, api + "#cryptojs").get();
+                } catch (Throwable t) {
+                    Log.w(TAG, "crypto-js load failed: " + t);
+                }
+            }
+        }
 
         ctx.evaluate(source, api).get();
         /*
          * 取出导出对象，挂到全局 __meow 上，后续调用都走它。
          *
-         * ★ 两种方言都要认（2026-11-27）：
+         * ★ 三种方言都要认（2026-12-10 P0 补第三种）：
          *   · CatVod / drpy 标准：执行后得到全局 `__JS_SPIDER__`
          *   · vbox / Fongmi：顶层 `var spider = { __jsEvalReturn(){...} }`
-         *   以前只认后者（注释还写着"只吃 vbox 方言"），于是纯 CatVod 形态的 .js
-         *   源在 TV 上一律报"不是 vbox 方言"，而同一份源在 PC/fpk 的 drpy 里能跑
-         *   —— 各端体验不一致。这里补上 __JS_SPIDER__ 分支，与 server/drpy/host.js
-         *   的判据顺序保持一致（先 __JS_SPIDER__，再 vbox）。
+         *   · ESM：`export default {...}`（preprocessSource 已转成 module.exports）
          */
         final String EXPORT_EXPR =
                 "(function(){"
                         + "if (typeof __JS_SPIDER__ !== 'undefined' && __JS_SPIDER__) return __JS_SPIDER__;"
+                        + "if (typeof module !== 'undefined' && module.exports && Object.keys(module.exports).length) return module.exports;"
                         + "if (typeof spider !== 'undefined' && spider && typeof spider.__jsEvalReturn === 'function') return spider.__jsEvalReturn();"
                         + "if (typeof __jsEvalReturn === 'function') return __jsEvalReturn();"
                         + "return null"
@@ -115,9 +177,44 @@ public final class QuickJsSpider {
         Object exported = ctx.evaluate(EXPORT_EXPR, api + "#export").get();
         if (exported == null) {
             throw new IllegalStateException(
-                    "脚本没有导出 __JS_SPIDER__ 或 spider.__jsEvalReturn()，不是 drpy/vbox 方言");
+                    "脚本没有导出 __JS_SPIDER__ / module.exports / spider.__jsEvalReturn()，不是可识别的 JS 方言");
         }
         ctx.evaluate("var __meow = " + EXPORT_EXPR, api + "#bind").get();
+        /*
+         * init 必须在 normalize 之前：脚本的 init 通常把 ext 写到 this 上，
+         * 适配层的方法要用原对象作 this 才能读到。
+         */
+        try {
+            ctx.evaluate(
+                    "if(__meow && typeof __meow.init === 'function')__meow.init("
+                            + org.json.JSONObject.quote(ext) + ");",
+                    api + "#init").get();
+        } catch (Throwable t) {
+            Log.w(TAG, "spider init failed: " + t);
+        }
+        // P0 方言归一：短名 → CatVod *Content（与 drpy host.normalizeSpider 同一判据）
+        ctx.evaluate("__meow = " + NORMALIZE_JS, api + "#normalize").get();
+    }
+
+    /**
+     * QuickJS 没有模块加载器，也没有 ESM 支持；这里做 P0 的最小预处理。
+     *
+     * <p>只剥**纯副作用 import**（`import 'assets://...'` / `import 'http...'`）：
+     * 目标脚本用它拿 CryptoJS，剥掉只影响加密封面代理，不影响列表/搜索/播放。
+     * 带绑定的 `import x from ...` 不剥（会让脚本在真正用到 x 时更早报错，便于定位）。
+     *
+     * <p>`export default {...}` 转成 `module.exports = {...}`，并补上 module/exports；
+     * 新式 `export default class extends Spider` 仍然不支持（会在执行时明确报错）。
+     */
+    private static String preprocessSource(String source) {
+        String s = source == null ? "" : source;
+        s = s.replaceAll(
+                "(?m)^[ \\t]*import\\s+['\"][^'\"]+['\"]\\s*;?[ \\t]*\\r?\\n?", "");
+        if (s.contains("export default")) {
+            s = s.replaceFirst("\\bexport\\s+default\\s+", "module.exports = ");
+            s = "var module={exports:{}};var exports=module.exports;\n" + s;
+        }
+        return s;
     }
 
     public String homeContent(boolean filter) throws Exception {
@@ -303,6 +400,8 @@ public final class QuickJsSpider {
                 String text = rb2 == null ? "" : rb2.string();
                 out.put("ok", resp.isSuccessful());
                 out.put("status", resp.code());
+                // Fongmi/vbox 脚本常判 `r.code`（黄果等）；与 ok/status 同值
+                out.put("code", resp.code());
                 out.put("content", text);
                 JSONObject hs = new JSONObject();
                 for (String name : resp.headers().names()) hs.put(name, resp.header(name));
@@ -315,6 +414,7 @@ public final class QuickJsSpider {
             try {
                 out.put("ok", false);
                 out.put("status", 0);
+                out.put("code", 0);
                 out.put("content", "");
                 out.put("error", String.valueOf(t.getMessage()));
             } catch (Exception ignored) {

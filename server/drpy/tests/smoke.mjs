@@ -70,6 +70,40 @@ async function main() {
   const se = await spider.search('测试')
   check('search 返回 1 条', (se.list || []).length === 1, JSON.stringify(se.list))
 
+  // P0：vbox/Fongmi 短名脚本 → CatVod *Content 归一
+  const vbox = await loadSpider(localPath('../tests/vbox-short-spider.js'), '', { req: fakeReq })
+  check(
+    'vbox 短名归一出 *Content',
+    typeof vbox.homeContent === 'function' && typeof vbox.categoryContent === 'function',
+  )
+  const vh = await vbox.homeContent(false)
+  const vhj = typeof vh === 'string' ? JSON.parse(vh) : vh
+  check('vbox homeContent 拿到分类', vhj.class?.[0]?.type_id === 'hg', JSON.stringify(vhj))
+
+  const vc = await vbox.categoryContent('hg', '1', false, {})
+  const vcj = typeof vc === 'string' ? JSON.parse(vc) : vc
+  check('vbox categoryContent 拿到列表', vcj.list?.length === 1, JSON.stringify(vcj))
+  check(
+    'vbox getProxy 指向图片代理',
+    String(vcj.list?.[0]?.vod_pic || '').startsWith('/api/proxy/image?'),
+    String(vcj.list?.[0]?.vod_pic),
+  )
+
+  const vd = await vbox.detailContent(['abc'])
+  const vdj = typeof vd === 'string' ? JSON.parse(vd) : vd
+  check('vbox detailContent 取首 id', vdj.list?.[0]?.vod_id === 'abc', JSON.stringify(vdj))
+
+  const vs = await vbox.searchContent('关键字', false, '1')
+  const vsj = typeof vs === 'string' ? JSON.parse(vs) : vs
+  check('vbox searchContent', vsj.list?.[0]?.vod_name === '关键字', JSON.stringify(vsj))
+
+  const vp = await vbox.playerContent('黄果', 'e1', [])
+  const vpj = typeof vp === 'string' ? JSON.parse(vp) : vp
+  check('vbox playerContent', vpj.url === 'https://v/e1', JSON.stringify(vpj))
+
+  const vx = await vbox.localProxy({ url: 'u' })
+  check('vbox localProxy 别名', Array.isArray(vx) && vx[0] === 200, JSON.stringify(vx))
+
   console.log('')
   console.log('===== ' + pass + '/' + (pass + fail) + ' 通过 =====')
   if (fail > 0) process.exit(1)
