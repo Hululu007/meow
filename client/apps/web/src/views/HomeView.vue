@@ -933,6 +933,12 @@ watch(
         >
           去设置页导入源
         </button>
+        <button
+          class="rounded-md bg-card px-4 py-2.5 text-sm text-ink-2 hover:bg-card-hover"
+          @click="router.push({ name: 'settings', query: { help: '1' } })"
+        >
+          先看使用指南
+        </button>
       </EmptyState>
 
       <!-- 后端活着但站点表拉不到：可重试，不要显示成"还没配置源" -->

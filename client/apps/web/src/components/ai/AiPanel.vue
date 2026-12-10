@@ -37,6 +37,7 @@ import {
   type ParsedCommand,
 } from '@/ai/commands'
 import { CAUSE_LABEL } from '@/ai/diagnose'
+import { GUIDE_BASE, GUIDE_TOPICS, findGuideTopic } from '@/help/guideTopics'
 import { llmConfig, llmReady } from '@/ai/llm'
 import { MAX_ROUNDS, orchestrate } from '@/ai/orchestrate'
 import { classifyIntent, extractTitle } from '@/ai/intent'
@@ -882,6 +883,45 @@ async function runCommand(cmd: ParsedCommand, msgId: number): Promise<void> {
     })
     return
   }
+
+  // ---------------------------------------------------------------- 指南 / 帮助
+  /*
+   * 2026-12-10：无模型用户也需要"问一句怎么用"的出口。
+   * 这里只读 `help/guideTopics.ts` 的短答，**不调模型、不调工具**；
+   * 完整正文仍在文档站，避免在 App 里再维护一份说明书。
+   */
+  if (spec.name === '指南') {
+    const hit = findGuideTopic(arg)
+    if (hit) {
+      patchMsg(msgId, {
+        text:
+          `${hit.title}\n${hit.desc}\n\n` +
+          `完整说明：${GUIDE_BASE}${hit.path}\n` +
+          '也可以打开 设置 → 搜索框左侧「指南」。',
+        trace: ['指南'],
+      })
+    } else {
+      const lines = GUIDE_TOPICS.map((t) => `· ${t.title}：${t.desc}`).join('\n')
+      patchMsg(msgId, {
+        text:
+          `可以这样问：/指南 片库、/指南 转码、/指南 SMB\n\n${lines}\n\n` +
+          `完整文档：${GUIDE_BASE}`,
+        trace: ['指南'],
+      })
+    }
+    return
+  }
+
+  if (spec.name === '帮助') {
+    const lines = COMMANDS.map(
+      (c) => `/${c.name}${c.argHint ? ' ' + c.argHint : ''} — ${c.desc}`,
+    )
+    patchMsg(msgId, {
+      text: `可用命令：\n${lines.join('\n')}\n\n不会用哪条？直接 /指南 [关键词]，例如 /指南 片库。`,
+      trace: ['帮助'],
+    })
+    return
+  }
 }
 
 async function submit() {
@@ -1393,7 +1433,8 @@ onBeforeUnmount(() => {
         <p v-if="!msgs.length" class="text-[12px] leading-relaxed text-ink-3">
           可以问：找部片（如「庆余年」）、为什么播不了、这部有没有第二季。
           <br />
-          打 <span class="text-accent">/</span> 用命令（不用模型也能跑，见 {{ COMMANDS.length }} 条命令）。
+          打 <span class="text-accent">/</span> 用命令（不用模型也能跑，共
+          {{ COMMANDS.length }} 条）；<span class="text-accent">/指南</span> 查使用说明。
         </p>
 
         <!-- 对话记录：自己的原话 + AI 的回复都要留痕 -->

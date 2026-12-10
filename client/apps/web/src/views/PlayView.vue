@@ -1571,6 +1571,11 @@ const errorSubText = computed(() => {
   return hopError.value
 })
 
+/** 转码能力缺失时，给「播放与转码」指南一个入口（设置页帮助弹框的深链） */
+function openPlaybackGuide() {
+  void router.push({ name: 'settings', query: { help: '1', topic: 'playback' } })
+}
+
 /** 播放器报错 */
 /** 当前环境能用原生播放器（仅 TV 壳） */
 const canUseNative = computed(() => {
@@ -4566,6 +4571,14 @@ onBeforeUnmount(() => {
           （errorSubText），原始技术原因只进诊断证据。
         -->
         <p v-if="errorSubText" class="mt-1.5 text-xs text-ink-3">（{{ errorSubText }}）</p>
+        <button
+          v-if="isTranscodeUnavailableText(error) || isTranscodeUnavailableText(hopError)"
+          type="button"
+          class="mt-2.5 rounded-full border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+          @click="openPlaybackGuide"
+        >
+          看《播放与转码》说明
+        </button>
         <!-- 只有"拿不到地址"才给这句；播放中途失败是另一回事 -->
         <p v-if="isFetchError" class="mt-2 text-xs text-ink-3">
           提示：这条线路没能取到播放地址（源站可能临时不可用），换个线路或换个源试试
