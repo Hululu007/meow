@@ -12,6 +12,8 @@ import { useAppStore } from '@/stores/app'
 import { pushHistory, listHistory, type HistoryItem } from '@/stores/history'
 import { getPrefs } from '@/stores/prefs'
 import { useReturnRestore } from '@/composables/useReturnRestore'
+import { useSwipeTabs } from '@/composables/useSwipeTabs'
+import { isLandscapeViewport } from '@/compat/deviceForm'
 import { cleanIntro } from '@/utils/introText'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 
@@ -626,7 +628,32 @@ function switchClass(tid: string) {
   error.value = ''
   window.scrollTo({ top: 0 })
   fillFirstScreen()
+  // 左右滑切换时新分类胶囊不一定在可视区，和焦点/转屏一样把它居中
+  void nextTick(() => {
+    const el = chipsEl.value?.querySelector<HTMLElement>('[data-chip-active="1"]')
+    if (el) centerChip(el)
+  })
 }
+
+/** 页面级左右滑（竖屏）：右滑上一分类、左滑下一分类，到头不绕回。 */
+const rootEl = ref<HTMLElement | null>(null)
+function stepClass(delta: number) {
+  const i = classes.value.findIndex((c) => c.type_id === activeTid.value)
+  const j = i + delta
+  if (i < 0 || j < 0 || j >= classes.value.length) return
+  switchClass(classes.value[j].type_id)
+}
+/*
+ * 与「我的」页签同一口径：手势切分类只在竖屏启用（横屏是看片/遥控场景，
+ * 且分类胶囊本身可横滚）。加载中禁用，避免连滑多次把请求叠起来。
+ * 手势起点落在胶囊横滚条里时 useSwipeTabs 会自己跳过（见 inHScroll），
+ * 拖胶囊仍然是滚胶囊，不会顺带切分类。
+ */
+useSwipeTabs(rootEl, {
+  enabled: () => !isLandscapeViewport() && classes.value.length > 1 && !loading.value,
+  onPrev: () => stepClass(-1),
+  onNext: () => stepClass(1),
+})
 
 // ---------------------------------------------------------------- 分类胶囊跟随
 
@@ -863,6 +890,7 @@ watch(
 
 <template>
   <div
+    ref="rootEl"
     class="mx-auto max-w-[1600px] px-6 py-6 max-sm:px-3 max-sm:py-4"
     @touchstart="onPullStart"
     @touchmove="onPullMove"
@@ -904,6 +932,12 @@ watch(
           @click="goSettingsSources"
         >
           去设置页导入源
+        </button>
+        <button
+          class="rounded-md bg-card px-4 py-2.5 text-sm text-ink-2 hover:bg-card-hover"
+          @click="router.push({ name: 'settings', query: { help: '1' } })"
+        >
+          先看使用指南
         </button>
       </EmptyState>
 

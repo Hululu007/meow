@@ -435,10 +435,36 @@ const showLiveBackBtn = computed(
  *   点播页顶栏用 `isDesktopShell() ? 'pl-24'` 让开了，直播页这两个悬浮按钮漏了，
  *   这里照点播页同样让 6rem（= pl-24，控件可见部分右缘约 80px，留出间隙）。
  */
-const backBtnLeft = computed(() =>
-  isDesktopShell()
-    ? 'left-[calc(6rem+env(safe-area-inset-left))]'
-    : 'left-[calc(1rem+env(safe-area-inset-left))] sm:left-[calc(1.25rem+env(safe-area-inset-left))]',
+const backBtnLeft = computed(() => (isDesktopShell() ? 'left-24' : 'left-4 sm:left-5'))
+
+/**
+ * 左上角返回键的垂直位置：照抄点播页顶栏按钮的 padding-top 公式。
+ *
+ * VideoPlayer：非触摸 `pt-3` / `sm:pt-4`；触摸端用行内
+ * `paddingTop: calc(env(safe-area-inset-top) + 0.75rem)` 覆盖所有断点。
+ * 直播页原来固定 `0.75rem/1rem + safe-top`，触摸横屏会比点播页低 4px。
+ */
+const backBtnTop = computed(() =>
+  isTouch.value ? 'top-[calc(0.75rem+env(safe-area-inset-top))]' : 'top-3 sm:top-4',
+)
+
+/**
+ * 顶部台名信息区的左内边距：必须给左上角悬浮返回按钮让位。
+ *
+ * ★ 桌面壳的返回按钮在 6rem（让开窗口控件），而这里原来固定 `pl-16`
+ *   （4rem），按钮右缘 9rem 直接压在台名/线路文字上（2026-12-10 用户实报）。
+ *   桌面壳给 `pl-36`（9rem = 6rem 起点 + 2.25rem 按钮宽 + 0.75rem 间隙），
+ *   与点播播放器顶栏「返回 + 标题」的间距一致；其他端按钮在 1rem/1.25rem，
+ *   标题起点 = 按钮右缘 + 0.75rem，即 `pl-16` / `sm:pl-[4.25rem]`。
+ */
+const liveHeaderPad = computed(() => (isDesktopShell() ? 'pl-36' : 'pl-16 sm:pl-[4.25rem]'))
+
+/**
+ * 台名信息区的上内边距：与点播页顶栏/返回键同一条公式。
+ * 点播页非触摸 pt-3 / sm:pt-4，触摸端 safe-top + 0.75rem（覆盖所有断点）。
+ */
+const liveHeaderTop = computed(() =>
+  isTouch.value ? 'pt-[calc(0.75rem+env(safe-area-inset-top))]' : 'pt-3 sm:pt-4',
 )
 
 /**
@@ -3154,9 +3180,8 @@ onBeforeUnmount(() => {
     -->
     <button
       v-if="!current && !showGuide"
-      class="absolute z-30 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/90 backdrop-blur transition hover:bg-white/20 active:scale-95 top-[calc(0.75rem+env(safe-area-inset-top))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
-      :class="backBtnLeft"
-      title="返回"
+      class="absolute z-30 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 active:scale-90"
+      :class="[backBtnLeft, backBtnTop]"
       aria-label="返回"
       @click="leaveLive"
     >
@@ -3409,10 +3434,9 @@ onBeforeUnmount(() => {
           -->
           <button
             v-if="showLiveBackBtn"
-            class="absolute z-40 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white backdrop-blur transition hover:bg-white/20 active:scale-95 top-[calc(0.75rem+env(safe-area-inset-top))] sm:top-[calc(1rem+env(safe-area-inset-top))]"
-            :class="backBtnLeft"
+            class="absolute z-40 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 active:scale-90"
+            :class="[backBtnLeft, backBtnTop]"
             aria-label="返回"
-            title="返回"
             @click.stop="leaveLive"
           >
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
@@ -3428,9 +3452,8 @@ onBeforeUnmount(() => {
           -->
           <div
             v-if="current && !showGuide"
-            class="meow-ctrl-mask-top pointer-events-none absolute inset-x-0 top-0 z-20 pb-8 pl-16 pr-3 transition-opacity duration-200 sm:pl-20"
-            style="padding-top: calc(0.75rem + env(safe-area-inset-top))"
-            :class="showCtrl ? 'opacity-100' : 'opacity-0'"
+            class="meow-ctrl-mask-top pointer-events-none absolute inset-x-0 top-0 z-20 pb-8 pr-3 transition-opacity duration-200"
+            :class="[showCtrl ? 'opacity-100' : 'opacity-0', liveHeaderPad, liveHeaderTop]"
           >
             <p class="truncate text-sm font-medium text-white/90 sm:text-[length:var(--fs-lg)]">{{ current.name }}</p>
             <p v-if="current.urls.length > 1" class="mt-0.5 truncate text-[11px] text-white/60 sm:text-xs">

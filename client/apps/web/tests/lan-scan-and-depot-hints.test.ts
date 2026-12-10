@@ -107,16 +107,18 @@ describe('后端网段端点：/api/net/lan', () => {
   })
 })
 
-describe('多仓：仓自带源包时说清楚"切过去会换源包"', () => {
+describe('多仓：探测提示只报站数，不重复解释换源包', () => {
   const server = readRepo('server/host/src/shared/ApiServer.java')
   const settings = read('src/views/SettingsView.vue')
 
   it('探测结果带 ownSpider / hintDetail，提示去专业化', () => {
     expect(server).toContain('o.put("ownSpider", ownSpider)')
     expect(server).toContain('o.put("hintDetail"')
-    expect(server).toContain('"按现在的源包，这个仓 0 站能用 —— 切过去会换源包"')
-    expect(server).toContain('"按现在的源包只有 " + usable + " 站能用；切过去会换源包"')
+    expect(server).toContain('"按现在的源包，这个仓 0 站能用"')
+    expect(server).toContain('"按现在的源包只有 " + usable + " 站能用"')
     expect(server).toContain('"整仓 " + script + " 站都要先装「Node 运行时」组件"')
+    // 2026-12-10 用户口径：行内提示只报站数，"切过去会换源包"重复且多余
+    expect(server, '行内提示不要再说换源包').not.toContain('切过去会换源包')
     expect(server, '不要再出现"跑不了"的旧口径').not.toContain('该壳只带 ARM 原生库')
   })
 

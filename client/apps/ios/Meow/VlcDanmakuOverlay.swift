@@ -128,6 +128,23 @@ final class VlcDanmakuOverlay: UIView {
         if enabled && playing { startLink() }
     }
 
+    /**
+     * 显式跳转（用户拖进度条 / 换集）。
+     *
+     * <p>不能只靠 tick 里的 pos 变化判断：VLC 的 time 是 1 秒级粗采样，
+     * 小拖动（<2.5s）对 SEEK_JUMP_MS 阈值不可见；而 tick 现在以墙钟插值为准，
+     * 不显式重置就会把旧位置的时钟继续带下去，弹幕与画面错位。
+     */
+    func seek(toMs pos: Int) {
+        clockMs = Double(pos)
+        clockAt = CACurrentMediaTime()
+        clockValid = true
+        lastPosMs = pos
+        clearActive()
+        resyncCursor(pos)
+        renderOnce()
+    }
+
     // MARK: - 布局
 
     override func layoutSubviews() {
@@ -216,18 +233,25 @@ final class VlcDanmakuOverlay: UIView {
             clockAt = now
         } else if playing {
             /*
-             * 缓慢校准：播放器时间与插值时钟的差值按 30% 收敛，而不是直接赋值。
-             * 直接赋值 = 每 250ms 把弹幕瞬移一次，视觉上就是"一顿一顿"。
+             * 以「墙钟插值」为准，播放器时间只当**粗采样**。
+             *
+             * ★ 2026-12-10 真机 + 录屏逐帧：VLCKit 的 time 约 1 秒才跳一次，
+             *   而 tick 是 250ms —— 每两次采样之间 drift 会累积到 -500~-750ms。
+             *   旧实现只要 |drift| > 400 就 `clockMs = pos`，于是时钟每隔
+             *   半秒被往回拽一次、跳变回来一次，弹幕就是"左右横跳"。
+             *
+             * 现在只在明显异常时才硬同步（缓冲/卡住/小拖动 >1.5s），
+             * 期内的采样滞后一律忽略：墙钟本身和 VLC 的播放速率一致，
+             * 长时间也不会漂到肉眼可见。用户拖动进度条走 seek(toMs:) 显式重置。
              */
             let predicted = clockMs + (now - clockAt) * 1000 * self.rate
             let drift = Double(pos) - predicted
-            if abs(drift) > 400 {
+            if drift < -1_500 || drift > 1_500 {
                 clockMs = Double(pos)
-                clockAt = now
             } else {
-                clockMs = predicted + drift * 0.3
-                clockAt = now
+                clockMs = predicted
             }
+            clockAt = now
         } else {
             clockMs = Double(pos)
             clockAt = now

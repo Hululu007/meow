@@ -250,14 +250,28 @@ const previewStyle = computed(() => ({
             ✕
           </button>
         </div>
-        <button
-          type="button"
-          class="block w-full truncate px-0.5 text-left text-[11px] leading-4 transition hover:text-ink"
-          :class="modelValue === 'custom' ? 'text-ink' : 'text-ink-2'"
-          @click="pick('custom')"
-        >
-          我的图片
-        </button>
+        <div class="flex items-center gap-1">
+          <button
+            type="button"
+            class="block min-w-0 flex-1 truncate px-0.5 text-left text-[11px] leading-4 transition hover:text-ink"
+            :class="modelValue === 'custom' ? 'text-ink' : 'text-ink-2'"
+            @click="pick('custom')"
+          >
+            我的图片
+          </button>
+          <!--
+            删除入口要**常显**：原来的 ✕ 只挂在缩略图的 group-hover 上，
+            手机/iPad 没有 hover，用户根本找不到删除（2026-12-10 实报）。
+          -->
+          <button
+            type="button"
+            class="shrink-0 rounded-md px-2 py-1 text-[11px] leading-4 text-ink-3 transition hover:bg-card-hover hover:text-hot"
+            title="删除我上传的图片"
+            @click="removeCustom"
+          >
+            删除
+          </button>
+        </div>
       </div>
 
       <!-- 上传入口：与其它卡片同列同高（预览框 aspect 16:9 + 名称行） -->

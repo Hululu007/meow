@@ -1,5 +1,6 @@
 package com.meow.tv.js;
 
+import android.content.Context;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -50,6 +51,11 @@ public final class QuickJsRuntimeServer {
     private static volatile ServerSocket server;
     private static volatile int port;
     private static ExecutorService pool;
+    /**
+     * 端上 assets 读取用。QuickJS 没有模块加载器，crypto-js 这类固定库
+     * 由壳在脚本执行前读出来 eval（见 QuickJsSpider.init）。
+     */
+    private static volatile Context appCtx;
 
     /*
      * 端内脚本运行时段位（19xxx，四端统一）：
@@ -69,6 +75,12 @@ public final class QuickJsRuntimeServer {
 
     /** 幂等启动。返回实际端口；已在跑就直接返回旧端口。失败返回 0。 */
     public static synchronized int start() {
+        return start(null);
+    }
+
+    /** 带 Context 启动：顺手记下 assets 读取入口（crypto-js 用）。 */
+    public static synchronized int start(Context ctx) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         if (server != null && !server.isClosed()) return port;
         for (int i = 0; i < PORT_TRIES; i++) {
             int p = PORT_MIN + i;
@@ -104,6 +116,29 @@ public final class QuickJsRuntimeServer {
     public static String baseUrl() {
         int p = port;
         return p <= 0 ? "" : "http://127.0.0.1:" + p;
+    }
+
+    /**
+     * 读 assets 里的固定 JS 库（目前只有 crypto-js）。
+     *
+     * <p>QuickJS 没有 `assets://` 模块加载器；脚本里的
+     * `import 'assets://js/lib/crypto-js.js'` 已被预处理剥掉，改由这里在
+     * 执行脚本前把源码 eval 成全局 `CryptoJS`。读不到返回空串，不影响
+     * 列表/搜索/播放，只影响需要解密的封面。
+     */
+    public static String assetText(String path) {
+        Context c = appCtx;
+        if (c == null || path == null || path.isEmpty()) return "";
+        try (InputStream in = c.getAssets().open(path)) {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toString("UTF-8");
+        } catch (Throwable t) {
+            Log.w(TAG, "read asset " + path + " failed: " + t);
+            return "";
+        }
     }
 
     public static synchronized void stop() {

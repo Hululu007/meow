@@ -132,6 +132,19 @@ describe('原生弹幕：参数与 TV / 网页渲染器对齐', () => {
   it('暂停时冻结（位置不前进就不推进位移）', () => {
     expect(DANMAKU).toContain('max(0, pos - a.bornPosMs)')
   })
+
+  it('弹幕时钟以墙钟插值为准，不被 1 秒级采样回拽（避免左右横跳）', () => {
+    /*
+     * VLCKit 的 time 实测约 1 秒才跳一次，而 tick 是 250ms：两次采样之间
+     * drift 会到 -500~-750ms。旧的 |drift|>400 硬重置会每半秒把时钟拽回去，
+     * 真机表现就是弹幕左右横跳（2026-12-10 录屏逐帧确认）。
+     */
+    expect(DANMAKU).toContain('clockMs = predicted')
+    expect(DANMAKU).not.toContain('abs(drift) > 400')
+    // 用户拖动进度条走显式重置，不依赖 pos 的粗略跳变
+    expect(DANMAKU).toContain('func seek(toMs pos: Int)')
+    expect(PLAYER).toContain('danmaku.seek(toMs: Int(sec * 1000))')
+  })
 })
 
 describe('web 桥：feature detect 与入口优先级', () => {
@@ -252,6 +265,15 @@ describe('透明 WebView 控制层', () => {
     expect(LAYER).toContain("iosNativeCmd('seek'")
   })
 
+  it('端内原生层底栏有「回播放页」，与普通播放页「原生」同一格', () => {
+    // 普通页的「原生」在原生层不能再出现（点了也只会被防套娃吞掉）
+    expect(LAYER).toContain('v-if="nativeAvailable && !iosNative"')
+    // 同位置的「回播放页」：发 close，父页面保存 positionSec 后回到播放页
+    expect(LAYER).toContain('v-if="iosNative"')
+    expect(LAYER).toContain('回播放页')
+    expect(LAYER).toContain(`iosNativeCmd('close')`)
+  })
+
   it('PlayView：native 模式不渲染 web 播放链，只渲染控制层', () => {
     expect(PLAY).toContain('const iosNativeLayer = ref(isIosNativeLayer())')
     expect(PLAY).toContain('v-else-if="iosNativeLayer || src"')
@@ -291,6 +313,19 @@ describe('透明 WebView 控制层', () => {
  * （父页面状态没恢复 + 立刻又拉起原生）。
  */
 describe('控制层：透明与状态恢复', () => {
+  it('控制层注入 platform=ios，首帧补 viewport-fit=cover（安全区 env 才生效）', () => {
+    /*
+     * index.html 首帧脚本只在 meowIos.platform === 'ios' 时把 viewport
+     * 补成 viewport-fit=cover；控制层是另一个 WebView，不注入 platform
+     * 时 env(safe-area-inset-*) 恒为 0（2026-12-10 真机：播放信息面板贴边）。
+     */
+    expect(PLAYER).toContain("window.meowIos.platform = 'ios'")
+    expect(LAYER).toContain('pt-[env(safe-area-inset-top)]')
+    expect(LAYER).toContain('pb-[env(safe-area-inset-bottom)]')
+    expect(LAYER).toContain('pl-[env(safe-area-inset-left)]')
+    expect(LAYER).toContain('pr-[env(safe-area-inset-right)]')
+  })
+
   it('网页背景在 native 层清成透明（否则整块盖住 VLC 画面）', () => {
     expect(PLAYER).toContain('meow-native-layer')
     expect(PLAYER).toContain('background:transparent!important')

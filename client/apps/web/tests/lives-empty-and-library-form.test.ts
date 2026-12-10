@@ -71,7 +71,42 @@ describe('片库添加弹框', () => {
   })
 
   it('按类型给出最短可填写法', () => {
-    expect(dlg).toContain('可只填 192.168.1.19/视频')
+    expect(dlg).toContain('可只填 192.168.1.19')
+    expect(dlg).toContain('192.168.1.19/视频')
     expect(dlg).toContain('可只填 192.168.1.19:5005')
+  })
+})
+
+describe('SMB 共享 / 目录两级浏览', () => {
+  const lib = readFileSync(
+    join(REPO, 'server', 'host', 'src', 'shared', 'core', 'Library.java'),
+    'utf8',
+  )
+
+  it('只填主机时后端先列共享，带共享名时才列目录', () => {
+    expect(lib).toContain('smbHasShare(lib) ? listSmb(lib, rel) : listSmbShares(lib)')
+    expect(lib).toContain('out.put("level", "shares")')
+    expect(lib).toContain('out.put("level", "dirs")')
+    // 共享枚举只在 JVM 端实现；TV 端反射不到时给一句人话
+    expect(lib).toContain('当前端不支持列共享，请直接填共享名')
+  })
+
+  it('前端：共享是第一级，选中共享补 base，选中目录只回填 root', () => {
+    expect(dlg).toContain("const pickerLevel = ref<'shares' | 'dirs'>('dirs')")
+    expect(dlg).toContain('function smbHostBase(')
+    expect(dlg).toContain('function smbBaseHasShare(')
+    expect(dlg).toContain("pickerLevel.value = 'shares'")
+    // 取消/返回不污染表单：临时 base 只在 chooseDir 回填
+    expect(dlg).toContain('form.value.base = pickerBase.value')
+  })
+
+  it('列目录返回的 path 必须相对库根（带 root 会被再拼一次 → 电影/电影）', () => {
+    const at = lib.indexOf('private static JSONObject listSmb')
+    expect(at).toBeGreaterThan(-1)
+    const body = lib.slice(at, lib.indexOf('private static boolean smbHasShare', at))
+    // 前端把 entry.path 原样传回 list()，后端会再拼 root；这里不能再带 root
+    expect(body).toContain('String relPath = smbRelPath(rel)')
+    expect(body).toContain('o.put("path", relPath.isEmpty() ? name : relPath + "/" + name)')
+    expect(body).not.toContain('o.put("path", sub.isEmpty()')
   })
 })

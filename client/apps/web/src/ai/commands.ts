@@ -68,6 +68,20 @@ export const COMMANDS: CommandSpec[] = [
     desc: '查后端日志，按级别与关键词收窄',
     example: '/日志 warn',
   },
+  {
+    name: '指南',
+    aliases: ['guide', '使用指南'],
+    argHint: '[关键词]',
+    desc: '查使用说明；不用模型也能用',
+    example: '/指南 片库',
+  },
+  {
+    name: '帮助',
+    aliases: ['h', 'help', '命令'],
+    argHint: '',
+    desc: '列出可用命令',
+    example: '/帮助',
+  },
 ]
 
 /**

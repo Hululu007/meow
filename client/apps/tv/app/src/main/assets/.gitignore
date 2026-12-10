@@ -4,6 +4,10 @@
 *
 !tv-nav.js
 !.gitignore
+# 手写/固定的 JS 库源码：crypto-js 给 QuickJS 当 CryptoJS 全局（MIT，198KB）。
+!js/
+!js/lib/
+!js/lib/crypto-js.js
 # 运行时模块的启动器与壳侧载荷代码（手写源码，不是第三方二进制）。
 !launch.js
 # Park wrapper：nodejs-mobile 一进程只能 node_start 一次，弹幕与 park 同进程串起（手写源码）。

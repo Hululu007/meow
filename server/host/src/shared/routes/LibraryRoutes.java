@@ -379,8 +379,9 @@ public final class LibraryRoutes {
             }
             Api.sendJson(ex, 200, r.toString());
         } catch (Exception e) {
+            // 与 browse/test 同口径：SMB/WebDAV 的英文栈翻成一句人话
             Api.sendJson(ex, 200, new JSONObject().put("ok", false)
-                    .put("msg", String.valueOf(e.getMessage())).toString());
+                    .put("msg", core.Library.explain(e)).toString());
         }
     }
     /**

@@ -160,6 +160,21 @@ TV 端有 DexClassLoader 钩子，重复安装会把钩子顶掉，导致 jar �
 `ApiServer.java`，grep `private static String call(`；三个分支分别搜
 `NativeSources.get(site)` / `CmsSource.invoke` / `isScriptApi(jsApi)`）。
 
+::: tip JS 脚本的方言边界
+`.js` 源在加载边界会做一次 P0 归一（`server/drpy/host.js` 的 `normalizeSpider` 与
+`QuickJsSpider.NORMALIZE_JS` 同一套判据）：vbox/Fongmi 短名
+（`home/category/detail/search/play/proxy`）→ CatVod `*Content`，并适配
+`detailContent(ids[])`、JSON 字符串返回；同时补 `getProxy` / `joinUrl`，TV 的
+`req` 还额外给 Fongmi 脚本常判的 `code` 字段。TV QuickJS 还会把
+`export default {...}` 转成 `module.exports`、剥掉纯副作用
+`import 'assets://...'`。脚本里引用了 `CryptoJS` / `crypto-js` 时，TV 还会从
+assets 按需加载仓库内的 crypto-js（MIT，约 198KB）成全局 `CryptoJS`，
+所以加密封面代理也能走。
+
+这只覆盖「短名 + 基础全局」的脚本；Fongmi 的 `pdfh/pdfa/aesX/md5X` 等宿主工具
+仍未实现，脚本用到时会在对应动作上报错，而不是静默空。
+:::
+
 ::: tip 为什么原生源排最前
 公开壳没有内置 jar，如果原生源排在 jar 后面，没有 jar 时整个后端会被判成「不可用」。
 原生源存在的意义就是「没 jar 也能出内容」。

@@ -549,10 +549,74 @@ function createSandbox(opts) {
   }
   sandbox.env = opts.env || {}
   sandbox.getProxyUrl = () => ''
+  /*
+   * Fongmi/vbox 的 JS 蜘蛛用 `getProxy(true)` 拿图片代理前缀（黄果等源）。
+   * 喵窝的图片代理是 `/api/proxy/image?`，脚本会再拼 `&siteKey=...&url=...`；
+   * 用相对路径是为了 Web/PC/TV 都落在各自当前的 API 源上，不写死端口。
+   * 只补别名，不改 `getProxyUrl`（老 drpy 规则依赖它为空串的判据）。
+   */
+  sandbox.getProxy = () => '/api/proxy/image?'
   sandbox.openWeb = () => {
     throw new Error('openWeb not implemented in node runtime')
   }
   return sandbox
+}
+
+/**
+ * P0 方言归一：把 vbox/Fongmi 的短名 Spider 包成 CatVod 的 `*Content`。
+ *
+ * <p>背景（2026-12-10）：Fongmi 的 jar/配置是 CatVod ABI，但它的 QuickJS
+ * 脚本沿 TVBox 那套 `home/category/detail/search/play` 短名；喵窝的
+ * worker/QuickJS 分派用 `homeContent/...`，只给 `home` 留了兜底，于是
+ * 这类脚本「首页有分类、分类/搜索/详情/播放全空」。这里在**加载边界**做
+ * 一次别名 + 签名适配，业务层仍只认 CatVod 名。
+ *
+ * <p>不判断 drpy 规则对象：它们通常有 `getRule`，包一层也不会改变行为
+ * （原方法保留、this 仍指向原对象）；真 drpy 引擎的 home/category 签名
+ * 与短名一致，包完等价。
+ */
+function normalizeSpider(exported) {
+  if (!exported || typeof exported !== 'object') return exported
+  const content = ['homeContent', 'categoryContent', 'detailContent', 'searchContent', 'playerContent', 'localProxy']
+  if (content.some((k) => typeof exported[k] === 'function')) return exported
+  const short = ['home', 'category', 'detail', 'search', 'play', 'proxy']
+  if (!short.some((k) => typeof exported[k] === 'function')) return exported
+
+  const call = (name, args) => {
+    const fn = exported[name]
+    return typeof fn === 'function' ? fn.apply(exported, args) : undefined
+  }
+  const out = Object.assign({}, exported)
+  out.homeContent = (filter) => {
+    const home = call('home', [filter])
+    let vod
+    try {
+      vod = call('homeVod', [])
+    } catch (e) {
+      // 部分 drpy 规则也有 homeVod，但签名不同；拿不到就当没有，不能拖垮 home
+      vod = undefined
+    }
+    if (home == null) return vod
+    if (vod == null) return home
+    // 两边都可能是 JSON 字符串；能合并就合并（home 的分类 + homeVod 的首屏）
+    try {
+      const h = typeof home === 'string' ? JSON.parse(home) : home
+      const v = typeof vod === 'string' ? JSON.parse(vod) : vod
+      if (h && v && typeof h === 'object' && typeof v === 'object') {
+        return Object.assign({}, h, v)
+      }
+    } catch (e) {
+      /* 不是 JSON 就按 home 原样返回 */
+    }
+    return home
+  }
+  out.categoryContent = (tid, pg, filter, extend) => call('category', [tid, pg, filter, extend])
+  out.detailContent = (ids) => call('detail', [Array.isArray(ids) ? ids[0] : ids])
+  out.searchContent = (wd, quick, pg) => call('search', [wd, quick, pg])
+  out.playerContent = (flag, id, vipFlags) => call('play', [flag, id, vipFlags])
+  out.localProxy = (params) => call('proxy', [params])
+  out.__meowDialect = 'vbox'
+  return out
 }
 
 /**
@@ -667,6 +731,8 @@ ${code}
       /* 规则没有 getRule 就算了，params 是少数规则才用 */
     }
   }
+  // P0：vbox/Fongmi 短名 → CatVod *Content（见 normalizeSpider）
+  exported = normalizeSpider(exported)
   if (process.env.DRPY_DEBUG === '1') {
     try {
       const probe = vm.runInContext(

@@ -80,6 +80,7 @@ import {
   putPlayPrefetch,
   takePlayPrefetch,
 } from '@/utils/playPrefetch'
+import { useSiteName } from '@/composables/useSiteName'
 
 /** 原生播放器是否已经兜底过一次（避免来回弹 Activity / 无限重试） */
 let nativeTried = false
@@ -159,6 +160,14 @@ let lastWatched = 0
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
+/**
+ * 站点 key → 当前站点表里的中文名（历史写盘用）。
+ *
+ * ★ 不能用 `store.currentSite?.name`：那是首页当前选中的源。从搜索/换源
+ *   进来的播放会被写成本地首页源（如豆瓣索引）的名字；等该源以后从配置里
+ *   消失，历史页按 key 查不到站点表，就会 fallback 显示这个错名。
+ */
+const siteNameOf = useSiteName()
 
 const site = route.params.site as string
 /**
@@ -1561,6 +1570,11 @@ const errorSubText = computed(() => {
   }
   return hopError.value
 })
+
+/** 转码能力缺失时，给「播放与转码」指南一个入口（设置页帮助弹框的深链） */
+function openPlaybackGuide() {
+  void router.push({ name: 'settings', query: { help: '1', topic: 'playback' } })
+}
 
 /** 播放器报错 */
 /** 当前环境能用原生播放器（仅 TV 壳） */
@@ -3681,7 +3695,7 @@ function flushToHistory(final: boolean, info?: { pos: number; dur: number }) {
   pushHistory(
     {
       site,
-      siteName: isLibraryPlay.value ? '片库' : (store.currentSite?.name || site),
+      siteName: isLibraryPlay.value ? '片库' : siteNameOf(site),
       vod_id: vodId,
       vod_name: displayTitle(),
       vod_pic: posterPic(),
@@ -4557,6 +4571,14 @@ onBeforeUnmount(() => {
           （errorSubText），原始技术原因只进诊断证据。
         -->
         <p v-if="errorSubText" class="mt-1.5 text-xs text-ink-3">（{{ errorSubText }}）</p>
+        <button
+          v-if="isTranscodeUnavailableText(error) || isTranscodeUnavailableText(hopError)"
+          type="button"
+          class="mt-2.5 rounded-full border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover"
+          @click="openPlaybackGuide"
+        >
+          看《播放与转码》说明
+        </button>
         <!-- 只有"拿不到地址"才给这句；播放中途失败是另一回事 -->
         <p v-if="isFetchError" class="mt-2 text-xs text-ink-3">
           提示：这条线路没能取到播放地址（源站可能临时不可用），换个线路或换个源试试

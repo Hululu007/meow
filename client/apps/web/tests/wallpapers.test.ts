@@ -5,7 +5,7 @@
  * （或文件名大小写、扩展名写错），设置页会出现一张点开是空白的卡片。
  * 这里逐项检查 src/thumb 在 public/wallpapers 下真实存在。
  */
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { WALLPAPERS } from '../src/stores/theme'
@@ -59,5 +59,23 @@ describe('内置壁纸清单', () => {
       expect(WALLPAPER_IDS as readonly string[]).not.toContain(id)
       expect(existsSync(resolve(DIR, `${id}.webp`)), `${id}.webp 应已删除`).toBe(false)
     }
+  })
+})
+
+describe('上传背景图的删除入口', () => {
+  const PICKER = readFileSync(
+    resolve(process.cwd(), 'src/components/common/WallpaperPicker.vue'),
+    'utf8',
+  )
+
+  it('手机没有 hover，删除必须是常显按钮而不是只靠 group-hover', () => {
+    expect(PICKER).toContain('title="删除我上传的图片"')
+    expect(PICKER).toContain('@click="removeCustom"')
+    // 常显的删除按钮不能带 group-hover:opacity-100 这类悬停才出现的条件
+    const at = PICKER.indexOf('title="删除我上传的图片"')
+    const tag = PICKER.slice(PICKER.lastIndexOf('<button', at), at)
+    expect(tag).not.toContain('group-hover:opacity-100')
+    // TV 遥控焦点要看得清、停得住：别做回 px-1 py-0.5 那种 ~20px 的小目标
+    expect(tag).toContain('px-2 py-1')
   })
 })

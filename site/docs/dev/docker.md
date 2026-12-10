@@ -110,7 +110,7 @@ Windows 用 Docker Desktop 即可；**宿主机不需要 JDK / Node**，编译�
 | 路径 | 说明 | 入库 |
 |---|---|---|
 | `server/host/src/` | 后端 Java 源码，镜像里编译 | ✅ |
-| `server/host/libs/` | **13 个公开依赖**：`asm-9.5`、`asm-analysis-9.5`、`asm-tree-9.5`、`android-json`、`asn-one-0.6.0`、`bcprov`、`gson-2.10.1`、`jsoup-1.15.3`、`mbassador-1.3.0`、`okhttp-3.14.9`、`okio-1.17.2`、`slf4j-api-1.7.36`、`smbj-0.13.0`。`spider.jar` **不入库** | ✅ |
+| `server/host/libs/` | **14 个公开依赖**：`asm-9.5`、`asm-analysis-9.5`、`asm-tree-9.5`、`android-json`、`asn-one-0.6.0`、`bcprov`、`gson-2.10.1`、`jcifs-ng-2.1.10`、`jsoup-1.15.3`、`mbassador-1.3.0`、`okhttp-3.14.9`、`okio-1.17.2`、`slf4j-api-1.7.36`、`smbj-0.13.0`。`spider.jar` **不入库** | ✅ |
 | `server/host/config.sites.example.json` | 公开壳 seed，空站点表 | ✅ |
 | `server/build/dist/.gitkeep` | 保证 `COPY server/build/dist/` 的源目录永远存在 | ✅ |
 | `client/apps/web/` | 前端源码 | ✅ |

@@ -227,6 +227,7 @@ import GitAccelPanel from '@/components/common/GitAccelPanel.vue'
 import RuntimeDepsPanel from '@/components/common/RuntimeDepsPanel.vue'
 import SourceConfigDialog from '@/components/common/SourceConfigDialog.vue'
 import AboutDialog from '@/components/common/AboutDialog.vue'
+import HelpGuideDialog from '@/components/common/HelpGuideDialog.vue'
 
 /** 与组件内部页签一致（不在 SFC 里导出类型，避免 script setup 的导出限制） */
 type SourcePanelTab = 'history' | 'depot' | 'backup'
@@ -1853,6 +1854,41 @@ function openGuide() {
 function openChangelog() {
   void openExternal(CHANGELOG_URL, '更新日志地址')
 }
+
+// ---------------------------------------------------------------- 帮助与指南
+/**
+ * 应用内「帮助与指南」弹框。
+ *
+ * 入口有三处共用：
+ *  · 设置搜索行左侧「? 指南」；
+ *  · 其它页面的 `/settings?help=1[&topic=playback]` 深链（首页空态 / 转码错误）；
+ *  · 关于区的「教程指南」仍保留，直接开文档站。
+ */
+const helpOpen = ref(false)
+const helpTopic = ref('')
+
+function openHelp(topic = '') {
+  helpTopic.value = topic
+  helpOpen.value = true
+}
+
+function openGuideDoc(url: string) {
+  void openExternal(url, '教程地址')
+}
+
+watch(
+  () => [route.query.help, route.query.topic] as const,
+  ([help, topic]) => {
+    if (help !== '1') return
+    openHelp(typeof topic === 'string' ? topic : '')
+    // 弹出后清掉参数：刷新/后退不会反复弹
+    const q = { ...route.query }
+    delete q.help
+    delete q.topic
+    void router.replace({ query: q })
+  },
+  { immediate: true },
+)
 
 // ---------------------------------------------------------------- 关于：版本历史弹框 + 本版说明
 const aboutOpen = ref(false)
@@ -7318,6 +7354,32 @@ onBeforeUnmount(() => {
       -->
       <div class="relative wide:col-span-2">
         <div class="flex items-center gap-2 rounded-xl border border-line bg-card-sunken px-3 py-2">
+          <!--
+            「? 指南」：设置搜索行左侧的常驻帮助入口（2026-12-10 用户点单）。
+            button 会被 tv-nav 收录；搜索输入框仍在它右侧，方向键左右可达。
+          -->
+          <button
+            type="button"
+            class="flex shrink-0 items-center gap-1 rounded-full bg-field px-2.5 py-1.5 text-xs text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            title="帮助与指南"
+            aria-label="帮助与指南"
+            @click="openHelp()"
+          >
+            <svg
+              class="h-4 w-4 shrink-0"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M9.5 9a2.5 2.5 0 0 1 4.86.83c0 1.67-2.36 2.17-2.36 3.67" />
+              <path d="M12 17h.01" />
+            </svg>
+            <span>指南</span>
+          </button>
+          <span class="h-5 w-px shrink-0 bg-line" aria-hidden="true" />
           <svg class="h-4 w-4 shrink-0 text-ink-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="7" />
             <path d="m20 20-3.5-3.5" />
@@ -8385,11 +8447,19 @@ onBeforeUnmount(() => {
           <span class="max-sm:hidden">源配置历史</span>
         </button>
         <!--
+          顺序（2026-12-10 用户口径）：读取紧贴地址框，可撤回退到最右。
           可撤回胶囊：备份存在时才有。点是直达「上一次配置」页，
           不是另一个"更新提醒"——这就是它和裸黄点的本质区别。
           undo-pop 只在备份刚产生的那一次播放（见 backupFresh），
           平时是静止胶囊，不当告警徽标用。
         -->
+        <button
+          class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
+          :disabled="cfgBusy"
+          @click="doPreviewImport()"
+        >
+          {{ cfgBusy ? '读取中…' : '读取' }}
+        </button>
         <button
           v-if="cfgBackup.exists"
           :class="backupFresh ? 'undo-pop' : ''"
@@ -8399,13 +8469,6 @@ onBeforeUnmount(() => {
           @click="openSourcePanel('backup')"
         >
           可撤回
-        </button>
-        <button
-          class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
-          :disabled="cfgBusy"
-          @click="doPreviewImport()"
-        >
-          {{ cfgBusy ? '读取中…' : '读取' }}
         </button>
         <!-- 读取是后台任务：慢源下几十秒，光"读取中…"看不出在干活还是卡死 -->
         <span v-if="cfgBusy && cfgReadPhase" class="text-[11px] text-ink-3">
@@ -8420,6 +8483,13 @@ onBeforeUnmount(() => {
           单仓/多仓都由「读取」自动识别；多仓会先列仓、再自动探测各仓可用站数。
         -->
         <span>多仓索引也直接点「读取」：自动列出仓并探测各仓能用几站，再挑一个仓切换。</span>
+        <button
+          type="button"
+          class="text-accent transition hover:underline"
+          @click="openHelp('source-pack')"
+        >
+          看《源包》说明
+        </button>
       </div>
 
       <!--
@@ -8877,8 +8947,13 @@ onBeforeUnmount(() => {
           class="flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5"
           :class="e.ok === false ? 'bg-field/50' : 'bg-field'"
         >
+          <!--
+            竖屏不截断仓名（2026-12-10 用户报「多仓源显示看不全名字」）：
+            原来 truncate + flex-1，窄屏上仓名/地址会被省略号吃掉，手机上又
+            没有 hover 看不到 title。改成可换行，整行高度让给完整名字。
+          -->
           <span
-            class="min-w-0 flex-1 truncate text-xs"
+            class="min-w-0 flex-1 break-words text-xs"
             :class="e.ok === false ? 'text-ink-3' : 'text-ink'"
             :title="e.url"
           >
@@ -8960,10 +9035,19 @@ onBeforeUnmount(() => {
           :key="p.id"
           class="flex flex-wrap items-center gap-2 rounded-md border border-line bg-field px-2.5 py-2 text-xs"
         >
-          <span class="font-medium text-ink">{{ p.name }}</span>
+          <span class="min-w-0 break-words font-medium text-ink">{{ p.name }}</span>
           <span class="text-ink-3">{{ p.sites }} 站 · 第 {{ p.order }} 个追加</span>
           <span v-if="p.jvmOnly" class="text-warn">仅 JVM</span>
-          <span class="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-3" :title="p.url">
+          <!--
+            地址不再 truncate（2026-12-10 用户报「看不全名字」）。
+            手机/竖屏没有 hover，title 看不到；原来 flex-1 + truncate 只能看到
+            `http://192.168.1.2...`，两台主机的区别恰好被吃掉。现在窄屏由
+            flex-wrap 把它挤到下一行、flex-1 占满整行，再长就用 break-all 折行。
+          -->
+          <span
+            class="min-w-[12rem] flex-1 break-all font-mono text-[10px] leading-snug text-ink-3"
+            :title="p.url"
+          >
             {{ p.url }}
           </span>
           <button
@@ -11141,6 +11225,14 @@ onBeforeUnmount(() => {
       :version="appVersion"
       @close="aboutOpen = false"
       @open-changelog="openChangelog"
+    />
+
+    <!-- 帮助与指南：搜索行左侧 / ?help=1 深链（首页空态、转码错误）共用 -->
+    <HelpGuideDialog
+      :open="helpOpen"
+      :initial-topic="helpTopic"
+      @close="helpOpen = false"
+      @open-doc="openGuideDoc"
     />
 
     <!-- ══════════ 站点明细弹层 ══════════
