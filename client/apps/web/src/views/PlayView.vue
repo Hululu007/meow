@@ -80,6 +80,7 @@ import {
   putPlayPrefetch,
   takePlayPrefetch,
 } from '@/utils/playPrefetch'
+import { useSiteName } from '@/composables/useSiteName'
 
 /** 原生播放器是否已经兜底过一次（避免来回弹 Activity / 无限重试） */
 let nativeTried = false
@@ -159,6 +160,14 @@ let lastWatched = 0
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
+/**
+ * 站点 key → 当前站点表里的中文名（历史写盘用）。
+ *
+ * ★ 不能用 `store.currentSite?.name`：那是首页当前选中的源。从搜索/换源
+ *   进来的播放会被写成本地首页源（如豆瓣索引）的名字；等该源以后从配置里
+ *   消失，历史页按 key 查不到站点表，就会 fallback 显示这个错名。
+ */
+const siteNameOf = useSiteName()
 
 const site = route.params.site as string
 /**
@@ -3681,7 +3690,7 @@ function flushToHistory(final: boolean, info?: { pos: number; dur: number }) {
   pushHistory(
     {
       site,
-      siteName: isLibraryPlay.value ? '片库' : (store.currentSite?.name || site),
+      siteName: isLibraryPlay.value ? '片库' : siteNameOf(site),
       vod_id: vodId,
       vod_name: displayTitle(),
       vod_pic: posterPic(),

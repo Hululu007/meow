@@ -8877,8 +8877,13 @@ onBeforeUnmount(() => {
           class="flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5"
           :class="e.ok === false ? 'bg-field/50' : 'bg-field'"
         >
+          <!--
+            竖屏不截断仓名（2026-12-10 用户报「多仓源显示看不全名字」）：
+            原来 truncate + flex-1，窄屏上仓名/地址会被省略号吃掉，手机上又
+            没有 hover 看不到 title。改成可换行，整行高度让给完整名字。
+          -->
           <span
-            class="min-w-0 flex-1 truncate text-xs"
+            class="min-w-0 flex-1 break-words text-xs"
             :class="e.ok === false ? 'text-ink-3' : 'text-ink'"
             :title="e.url"
           >
@@ -8960,10 +8965,19 @@ onBeforeUnmount(() => {
           :key="p.id"
           class="flex flex-wrap items-center gap-2 rounded-md border border-line bg-field px-2.5 py-2 text-xs"
         >
-          <span class="font-medium text-ink">{{ p.name }}</span>
+          <span class="min-w-0 break-words font-medium text-ink">{{ p.name }}</span>
           <span class="text-ink-3">{{ p.sites }} 站 · 第 {{ p.order }} 个追加</span>
           <span v-if="p.jvmOnly" class="text-warn">仅 JVM</span>
-          <span class="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-3" :title="p.url">
+          <!--
+            地址不再 truncate（2026-12-10 用户报「看不全名字」）。
+            手机/竖屏没有 hover，title 看不到；原来 flex-1 + truncate 只能看到
+            `http://192.168.1.2...`，两台主机的区别恰好被吃掉。现在窄屏由
+            flex-wrap 把它挤到下一行、flex-1 占满整行，再长就用 break-all 折行。
+          -->
+          <span
+            class="min-w-[12rem] flex-1 break-all font-mono text-[10px] leading-snug text-ink-3"
+            :title="p.url"
+          >
             {{ p.url }}
           </span>
           <button

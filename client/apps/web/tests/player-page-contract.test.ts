@@ -232,15 +232,15 @@ describe('直播播放页：左上角返回（对齐点播）', () => {
     expect(src).toContain('pointerSeen')
     const i = src.indexOf('v-if="showLiveBackBtn"')
     const seg = src.slice(i, i + 1000)
-    // 水平位置走 backBtnLeft：桌面壳让开左上角窗口控件（与点播页 pl-24 同款 6rem），
-    // 其余端保持 1rem / 1.25rem（issue #22：写死会让 PC 返回键被红绿灯热区吃掉）
-    expect(seg).toContain(':class="backBtnLeft"')
-    expect(seg).toContain('sm:top-[calc(1rem+env(safe-area-inset-top))]')
+    // 水平/垂直位置都与点播页顶栏按钮一致：桌面壳 6rem，其余端 1rem / sm:1.25rem；
+    // 垂直非触摸 top-3/sm:top-4，触摸 safe-top + 0.75rem
+    // （issue #22：写死 1rem 会让 PC 返回键被红绿灯热区吃掉）
+    expect(seg).toContain('[backBtnLeft, backBtnTop]')
     expect(src).toContain("import { isDesktopShell } from '@/compat/shell'")
-    expect(src).toContain("'left-[calc(6rem+env(safe-area-inset-left))]'")
-    expect(src).toContain(
-      'left-[calc(1rem+env(safe-area-inset-left))] sm:left-[calc(1.25rem+env(safe-area-inset-left))]',
-    )
+    expect(src).toContain("'left-24'")
+    expect(src).toContain("'left-4 sm:left-5'")
+    expect(src).toContain("'top-3 sm:top-4'")
+    expect(src).toContain("'top-[calc(0.75rem+env(safe-area-inset-top))]'")
   })
 
   it('点击是离开直播页，不是退出全屏（用户报返回无效的根因）', () => {
@@ -384,10 +384,11 @@ describe('直播页：空态 / 错误态的出口', () => {
 
   it('空态和错误态有「返回」（顶栏被 isLive 藏了，屏幕上原本没有出口）', () => {
     expect(src, '缺少 leaveLive').toMatch(/function leaveLive\(\)/)
+    // 空态按钮的样式/属性对齐点播页顶栏按钮（无 title，只有 aria-label）
     expect(src, '没有返回按钮').toMatch(
-      /v-if="!current && !showGuide"[\s\S]{0,400}title="返回"/,
+      /v-if="!current && !showGuide"[\s\S]{0,400}aria-label="返回"/,
     )
-    expect(src, '返回没接 leaveLive').toMatch(/title="返回"[\s\S]{0,200}leaveLive/)
+    expect(src, '返回没接 leaveLive').toMatch(/aria-label="返回"[\s\S]{0,200}leaveLive/)
   })
 
   it('错误态有「去设置」（文案让用户去设置，就得有入口）', () => {

@@ -31,10 +31,20 @@ import { haptic } from '@/utils/haptic'
 import { cacheGet, cacheSet } from '@/utils/resourceCache'
 import { isFnosAppWebView } from '@/compat/shell'
 import { useAmbient } from '@/composables/useAmbient'
+import { useSiteName } from '@/composables/useSiteName'
 
 const route = useRoute()
 const router = useRouter()
 const store = useAppStore()
+/**
+ * 站点 key → 当前站点表里的中文名。
+ *
+ * ★ 写历史必须按「这次打开的 site」取名，不能用 `store.currentSite`：
+ *   那个是首页当前选中的源（比如豆瓣索引），从搜索/换源进来时会把
+ *   「干饭」的记录写成「豆瓣」；一旦该源以后从配置里消失，历史页查不到 key，
+ *   就会 fallback 显示成错误的「豆瓣」（2026-12-10 用户实报）。
+ */
+const siteNameOf = useSiteName()
 const site = route.params.site as string
 const id = route.params.id as string
 
@@ -258,7 +268,7 @@ async function load(silent = false) {
     pushHistory(
       {
         site,
-        siteName: store.currentSite?.name || site,
+        siteName: siteNameOf(site),
         vod_id: v.vod_id || id,
         vod_name: v.vod_name || '',
         vod_pic: v.vod_pic || '',

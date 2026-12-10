@@ -12,7 +12,8 @@ import { join } from 'node:path'
  * 依然吃 pointerdown）；直播页返回键原本也在 `left-4`，正好落在热区里。
  * 点播页顶栏用 `isDesktopShell() ? 'pl-24'` 让开了，直播页两个悬浮按钮漏了。
  *
- * 本测试锁住：桌面壳下返回键右移到 7rem（窗口控件热区右缘 104px 之外）。
+ * 本测试锁住：桌面壳下返回键与点播页顶栏按钮同位置（6rem = pl-24，
+ * 窗口控件热区右缘 104px 之外），其余端 1rem / sm:1.25rem。
  */
 const REPO = join(__dirname, '..', '..', '..', '..')
 
@@ -42,19 +43,37 @@ describe('直播页返回键：桌面壳避开窗口控件热区', () => {
     expect(live).toContain('const backBtnLeft = computed(')
     expect(live).toContain('isDesktopShell()')
     // 与点播页顶栏同款 pl-24（6rem），不是随手给的 7rem/8rem
-    expect(live).toContain("'left-[calc(6rem+env(safe-area-inset-left))]'")
+    expect(live).toContain("'left-24'")
   })
 
-  it('空态与播放中两个悬浮返回键都绑定 backBtnLeft', () => {
+  it('空态与播放中两个悬浮返回键都绑定 backBtnLeft + backBtnTop', () => {
     // 两个按钮（!current 空态 + showLiveBackBtn 播放中）都必须用动态 class
-    expect(live.split(':class="backBtnLeft"').length - 1).toBe(2)
+    expect(live.split('[backBtnLeft, backBtnTop]').length - 1).toBe(2)
   })
 
-  it('不再在按钮上写死 left-[calc(1rem…)]', () => {
+  it('其余端的 1rem / 1.25rem 只出现在 backBtnLeft 计算式里', () => {
     // 写死会绕过桌面壳让位；只允许出现在 backBtnLeft 计算式里
-    const hardcoded = live.split(
-      'left-[calc(1rem+env(safe-area-inset-left))] sm:left-[calc(1.25rem+env(safe-area-inset-left))]',
-    ).length - 1
-    expect(hardcoded).toBe(1)
+    expect(live.split("'left-4 sm:left-5'").length - 1).toBe(1)
+  })
+
+  it('两个悬浮返回键的样式与点播页一致（背景/悬停/白图标/按压缩放，不挂 blur）', () => {
+    // 点播页按钮：bg-white/10 + hover:bg-white/20，白色靠 .meow-ctrl-bar 继承，
+    // 按压缩放 0.9 来自 .meow-ctrl-bar button:active。直播页不在那条 bar 里，
+    // 所以显式写 text-white + active:scale-90，渲染结果与点播页一致。
+    // 不挂 backdrop-blur（老内核会刷成实色）、没有 title（点播页也没有）。
+    for (const anchor of ['v-if="!current && !showGuide"', 'v-if="showLiveBackBtn"']) {
+      const i = live.indexOf(anchor)
+      expect(i, `找不到 ${anchor}`).toBeGreaterThan(0)
+      const seg = live.slice(i, i + 400)
+      const m = seg.match(/class="([^"]+)"/)
+      expect(m, `${anchor} 后面没有 class`).not.toBeNull()
+      const cls = m![1]
+      expect(cls).toContain('bg-white/10')
+      expect(cls).toContain('hover:bg-white/20')
+      expect(cls).toContain('text-white')
+      expect(cls).toContain('active:scale-90')
+      expect(cls).not.toContain('backdrop-blur')
+      expect(seg).not.toContain('title="返回"')
+    }
   })
 })

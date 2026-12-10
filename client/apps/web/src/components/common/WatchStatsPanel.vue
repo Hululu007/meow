@@ -367,7 +367,7 @@ function goHome() {
           data-tv-first
           data-tv-scroll
           tabindex="0"
-          class="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-2 outline-none"
+          class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pb-4 pt-2 outline-none"
         >
           <!-- ── 指标卡：5 项，参考 zcode 的"应用用量"那一排 ── -->
           <div class="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -449,8 +449,15 @@ function goHome() {
                   {{ w }}
                 </span>
               </div>
-              <!-- 格子矩阵：53 列均分 -->
-              <div class="min-w-0 flex-1">
+              <!--
+                格子矩阵：53 列均分。
+                ★ 右侧留 32px 余量（pr-8）：月份刻度是绝对定位的
+                `whitespace-nowrap` 文字，最后一列贴到 100% 时「12月」会
+                伸出容器（竖屏实测 scrollWidth 365 > clientWidth 348），
+                overflow-y-auto 会把 overflow-x 也算成 auto，弹框就能左右滑。
+                留出的 padding 属于容器自身宽度，刻度溢出落在这里不会产生滚动。
+              -->
+              <div class="min-w-0 flex-1 pr-8">
                 <div class="flex gap-[3px]">
                   <div
                     v-for="c in HEAT_WEEKS"
