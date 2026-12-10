@@ -79,6 +79,14 @@ describe('「可撤回」胶囊替代裸黄点', () => {
     expect(settings).toContain('可撤回')
   })
 
+  it('读取在可撤回左侧（地址框旁先读取，可撤回退到最右）', () => {
+    const iRead = settings.indexOf('@click="doPreviewImport()"')
+    const iUndo = settings.indexOf(`@click="openSourcePanel('backup')"`)
+    expect(iRead).toBeGreaterThan(-1)
+    expect(iUndo).toBeGreaterThan(-1)
+    expect(iRead).toBeLessThan(iUndo)
+  })
+
   it('入场动画只在备份刚产生时播一次，平时静止', () => {
     expect(settings).toContain('backupFresh')
     expect(settings).toContain('meow.cfgBackup.seenAt')

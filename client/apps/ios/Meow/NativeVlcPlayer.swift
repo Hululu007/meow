@@ -340,6 +340,11 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
             if let total = durationMs(), total > 0 {
                 player.position = Float(min(1, max(0, sec * 1000 / total)))
             }
+            /*
+             * 弹幕时钟是墙钟插值（VLC 的 time 只有 1 秒级粒度），
+             * 拖动后必须显式告诉弹幕层，否则它会沿旧位置继续播。
+             */
+            danmaku.seek(toMs: Int(sec * 1000))
             LaunchLog.write("[vlc] seek \(Int(sec))s")
         case "rate":
             let r = (value as? NSNumber)?.floatValue ?? 1

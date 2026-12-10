@@ -206,6 +206,15 @@ describe('片库页自己带增删改入口', () => {
     expect(LIB_VIEW).not.toContain('>已配置<')
   })
 
+  it('编辑 / 删除是带底色的原生 button（与添加片库同款，TV 方向键可聚焦）', () => {
+    // tv-nav 的 FOCUSABLE 只收 button / a / [tabindex]，且焦点框要能看出边界
+    const at = LIB_VIEW.indexOf('@click="goEdit(top.id')
+    const tag = LIB_VIEW.slice(LIB_VIEW.lastIndexOf('<button', at), at)
+    expect(tag).toContain('type="button"')
+    expect(tag).toContain('rounded-md bg-card')
+    expect(LIB_VIEW).toMatch(/<button[\s\S]{0,220}@click="removeLib\(top\.id/)
+  })
+
   it('编辑复用同一个弹框（edit-id），不另起一套表单', () => {
     // 2026-11-18 起添加/编辑改成片库页原位弹框，不再走 /library/add 路由
     expect(LIB_VIEW).toContain('addEditId.value = id')

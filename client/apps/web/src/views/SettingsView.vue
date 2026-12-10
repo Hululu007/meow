@@ -8385,11 +8385,19 @@ onBeforeUnmount(() => {
           <span class="max-sm:hidden">源配置历史</span>
         </button>
         <!--
+          顺序（2026-12-10 用户口径）：读取紧贴地址框，可撤回退到最右。
           可撤回胶囊：备份存在时才有。点是直达「上一次配置」页，
           不是另一个"更新提醒"——这就是它和裸黄点的本质区别。
           undo-pop 只在备份刚产生的那一次播放（见 backupFresh），
           平时是静止胶囊，不当告警徽标用。
         -->
+        <button
+          class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
+          :disabled="cfgBusy"
+          @click="doPreviewImport()"
+        >
+          {{ cfgBusy ? '读取中…' : '读取' }}
+        </button>
         <button
           v-if="cfgBackup.exists"
           :class="backupFresh ? 'undo-pop' : ''"
@@ -8399,13 +8407,6 @@ onBeforeUnmount(() => {
           @click="openSourcePanel('backup')"
         >
           可撤回
-        </button>
-        <button
-          class="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-on-accent transition hover:bg-accent-dim disabled:opacity-40"
-          :disabled="cfgBusy"
-          @click="doPreviewImport()"
-        >
-          {{ cfgBusy ? '读取中…' : '读取' }}
         </button>
         <!-- 读取是后台任务：慢源下几十秒，光"读取中…"看不出在干活还是卡死 -->
         <span v-if="cfgBusy && cfgReadPhase" class="text-[11px] text-ink-3">

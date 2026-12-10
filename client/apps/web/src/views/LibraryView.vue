@@ -1677,15 +1677,17 @@ onBeforeUnmount(() => {
                 <span class="break-words font-medium text-ink-2">{{ top.name }}</span>
                 <span v-if="top.error" class="ml-2 break-words text-hot">{{ top.error }}</span>
               </div>
-              <div class="flex shrink-0 items-center gap-0.5">
+              <div class="flex shrink-0 items-center gap-1">
                 <button
-                  class="rounded px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
+                  type="button"
+                  class="rounded-md bg-card px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink max-sm:px-2.5 max-sm:py-1"
                   @click="goEdit(top.id, $event)"
                 >
                   编辑
                 </button>
                 <button
-                  class="rounded px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-hot"
+                  type="button"
+                  class="rounded-md bg-card px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-hot max-sm:px-2.5 max-sm:py-1"
                   @click="removeLib(top.id, top.name)"
                 >
                   删除

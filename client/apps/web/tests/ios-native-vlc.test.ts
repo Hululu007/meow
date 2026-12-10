@@ -133,11 +133,17 @@ describe('原生弹幕：参数与 TV / 网页渲染器对齐', () => {
     expect(DANMAKU).toContain('max(0, pos - a.bornPosMs)')
   })
 
-  it('时钟只向前校准（负漂移不回拉，避免左右横跳）', () => {
-    // VLC 的 time 以 0.25 秒粒度刷新，读到旧值时 drift 为负；旧实现按 30%
-    // 往回拉会让 clock 每 tick 倒退一次，真机表现就是弹幕左右横跳。
-    expect(DANMAKU).toContain('clockMs = max(predicted, next)')
-    expect(DANMAKU).not.toContain('drift * 0.3')
+  it('弹幕时钟以墙钟插值为准，不被 1 秒级采样回拽（避免左右横跳）', () => {
+    /*
+     * VLCKit 的 time 实测约 1 秒才跳一次，而 tick 是 250ms：两次采样之间
+     * drift 会到 -500~-750ms。旧的 |drift|>400 硬重置会每半秒把时钟拽回去，
+     * 真机表现就是弹幕左右横跳（2026-12-10 录屏逐帧确认）。
+     */
+    expect(DANMAKU).toContain('clockMs = predicted')
+    expect(DANMAKU).not.toContain('abs(drift) > 400')
+    // 用户拖动进度条走显式重置，不依赖 pos 的粗略跳变
+    expect(DANMAKU).toContain('func seek(toMs pos: Int)')
+    expect(PLAYER).toContain('danmaku.seek(toMs: Int(sec * 1000))')
   })
 })
 
