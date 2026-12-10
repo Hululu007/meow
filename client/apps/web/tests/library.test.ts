@@ -58,6 +58,21 @@ describe('文件名解析', () => {
     expect(p.episode).toBe(7)
   })
 
+  it('方括号里的集号（115 动漫发布命名）', () => {
+    const p = parseVideoName(
+      '[GM-Team][国漫][火旺][Huo Wang][2026][01][HEVC][GB][4K].mp4',
+    )
+    expect(p.episode).toBe(1)
+    expect(p.year).toBe(2026)
+    // 不要因为集号没识别出来，把 `01` 留在片名里
+    expect(p.title).not.toMatch(/\b01\b/)
+  })
+
+  it('方括号年份 / 画质 / 区间不当集号', () => {
+    expect(parseVideoName('[Group][Title][2026][1080p][4K].mp4').episode).toBe(0)
+    expect(parseVideoName('[Group][Title][01-03][HEVC].mp4').episode).toBe(0)
+  })
+
   it('解析不出时退回原名，不返回空标题', () => {
     const p = parseVideoName('随机文件.mp4')
     expect(p.title.length).toBeGreaterThan(0)
@@ -99,6 +114,19 @@ describe('按片名归组', () => {
       { path: 'p/readme.txt', name: 'readme.txt', dir: false, size: 1 },
     ])
     expect(groups.length).toBe(1)
+  })
+
+  it('115 动漫：方括号集号归成一部剧，而不是每集一张卡', () => {
+    const folder = '[GM-Team][国漫][火旺][Huo Wang][2026][01-03][HEVC][GB][4K]'
+    const files = ['01', '02', '03'].map((ep, i) => ({
+      path: `动漫/${folder}/[GM-Team][国漫][火旺][Huo Wang][2026][${ep}][HEVC][GB][4K].mp4`,
+      name: `[GM-Team][国漫][火旺][Huo Wang][2026][${ep}][HEVC][GB][4K].mp4`,
+      dir: false,
+      size: (i + 1) * 100,
+    }))
+    const groups = groupByTitle(files, folder)
+    expect(groups.length, '每集各成一组 —— 方括号集号没被识别').toBe(1)
+    expect(groups[0].files.map((f) => f.episode)).toEqual([1, 2, 3])
   })
 })
 

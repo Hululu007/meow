@@ -90,6 +90,13 @@
   （`Library.java:391-393`）。
 - `user` 为空时用匿名认证；`domain` 可选，空则由 smbj 按 WORKGROUP 兜底
   （`Library.java:445-456`）。
+- **只填主机时先列共享**：`smb://host` 没有共享名，`Library.browse()` 走
+  `listSmbShares()`，反射调用 JVM 专属的 `jvm/SmbShareLister`（jcifs-ng，
+  真实 SMB2/3 `NetShareEnum`）。前端选中共享后把 `smb://host/共享名` 补进 base，
+  再走正常的目录浏览；选中目录才回填 `root`。
+- **jcifs-ng 只进 JVM 端**：TV 的 sourceSets 不编 `jvm/`，反射不到时回
+  「当前端不支持列共享，请直接填共享名」，避免为了一个入口把 bcprov 塞进 APK；
+  共享内列目录仍由 smbj 负责。
 
 ### 1.5 本地目录：白名单根
 

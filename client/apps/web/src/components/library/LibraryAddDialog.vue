@@ -145,9 +145,29 @@ function onBaseBlur() {
   form.value.base = normalizeBase(form.value.base)
 }
 
+/**
+ * `smb://host/share...` → `smb://host`。
+ *
+ * 浏览共享时用它从「共享内」退回「共享列表」；只改浏览中的临时 base，
+ * 不动表单，取消不会污染用户已填的地址。
+ */
+function smbHostBase(base: string): string {
+  const m = String(base || '').match(/^smb:\/\/([^/]+)/i)
+  return m ? `smb://${m[1]}` : String(base || '').replace(/[\\/]+$/, '')
+}
+
+/** base 里是否已经带了共享名（smb://host 没有；smb://host/share 有）。 */
+function smbBaseHasShare(base: string): boolean {
+  const s = String(base || '').replace(/^smb:\/\//i, '')
+  const i = s.indexOf('/')
+  return i >= 0 && i + 1 < s.length && !!s.slice(i + 1).replace(/\/+$/, '')
+}
+
 /** 地址框下方的写法提示：按类型给"最短可填形式" */
 const baseHint = computed(() => {
-  if (type.value === 'smb') return '可只填 192.168.1.19/视频（自动补 smb://）；要写到共享名'
+  if (type.value === 'smb') {
+    return '可只填 192.168.1.19（浏览时先选共享）；也可写成 192.168.1.19/视频 直接进共享'
+  }
   if (type.value === 'webdav')
     return '可只填 192.168.1.19:5005（自动补 http://）；群晖/威联通/Alist 填到 /dav 这一层'
   return ''
@@ -249,6 +269,17 @@ let pickerOpener: HTMLElement | null = null
  * 选中后只把相对路径写进 `root`。
  */
 const pickerMode = ref<'tv' | 'http' | 'net'>('tv')
+/**
+ * net 模式的两级浏览：
+ *   · shares —— 地址只填到主机时，先列共享（SMB 特有）
+ *   · dirs   —— 已在共享内，列子目录（原有行为）
+ */
+const pickerLevel = ref<'shares' | 'dirs'>('dirs')
+/**
+ * net 模式当前浏览的 base。选共享时只改它，点「选中此目录」才回填
+ * `form.base`；取消/返回不会污染用户填的地址。
+ */
+const pickerBase = ref('')
 const pickerRoots = ref<LibraryRoot[]>([])
 const pickerRootId = ref('')
 /** 相对当前根的路径（http 模式） */
@@ -290,8 +321,9 @@ function focusFirstDir() {
 const pickerAbs = computed(() => {
   if (pickerMode.value === 'tv') return pickerPath.value
   if (pickerMode.value === 'net') {
-    const base = form.value.base.replace(/[\\/]+$/, '')
+    const base = pickerBase.value.replace(/[\\/]+$/, '')
     if (!base) return ''
+    if (pickerLevel.value === 'shares') return base
     return pickerRel.value ? `${base}/${pickerRel.value}` : base
   }
   const r = pickerRoot.value
@@ -353,7 +385,7 @@ async function lsNet(rel: string) {
     const r = await browseLibrary(
       {
         type: type.value,
-        base: form.value.base,
+        base: pickerBase.value,
         root: '',
         user: form.value.user,
         domain: form.value.domain,
@@ -364,10 +396,15 @@ async function lsNet(rel: string) {
     if (!r.ok) {
       pickerDirs.value = []
       pickerHint.value = r.msg || '读取目录失败'
+    } else if (r.level === 'shares') {
+      pickerLevel.value = 'shares'
+      pickerDirs.value = (r.shares || []).map((s) => ({ name: s.name, path: s.name }))
+      pickerRel.value = ''
     } else {
+      pickerLevel.value = 'dirs'
       pickerDirs.value = (r.dirs || []).map((d) => ({ name: d.name, path: d.path }))
+      pickerRel.value = rel
     }
-    pickerRel.value = rel
   } catch (e) {
     pickerDirs.value = []
     pickerRel.value = rel
@@ -383,18 +420,22 @@ async function openNetPicker(ev?: Event) {
   form.value.base = normalizeBase(form.value.base)
   if (!form.value.base.trim()) {
     msgOk.value = false
-    msg.value = '先填地址（SMB 写到共享名），再浏览目录'
+    msg.value = '先填地址（SMB 至少填到主机），再浏览'
     return
   }
   pickerOpener = ev && ev.currentTarget instanceof HTMLElement ? ev.currentTarget : null
   pickerStack.value = []
   pickerRoots.value = []
   pickerRootId.value = ''
+  pickerBase.value = form.value.base
+  pickerLevel.value =
+    type.value === 'smb' && !smbBaseHasShare(pickerBase.value) ? 'shares' : 'dirs'
   pickerRel.value = form.value.root || ''
   pickerDirs.value = []
   pickerHint.value = ''
   pickerMode.value = 'net'
   pickerOpen.value = true
+  // 只填到主机时后端会先返回共享；有共享名时直接列 root 目录
   await lsNet(pickerRel.value)
 }
 
@@ -403,6 +444,7 @@ async function openPicker(ev?: Event) {
   pickerStack.value = []
   pickerRoots.value = []
   pickerRootId.value = ''
+  pickerLevel.value = 'dirs'
   pickerRel.value = ''
   pickerDirs.value = []
   pickerHint.value = ''
@@ -471,6 +513,16 @@ function closeTvPicker() {
 }
 
 function enterDir(p: string) {
+  if (pickerMode.value === 'net' && pickerLevel.value === 'shares') {
+    // 第一级：把共享名补进临时 base，进入共享根目录。没有上一级栈。
+    pickerBase.value = `${smbHostBase(pickerBase.value)}/${p}`
+    pickerLevel.value = 'dirs'
+    pickerStack.value = []
+    pickerRel.value = ''
+    pickerDirs.value = []
+    void lsNet('')
+    return
+  }
   pickerStack.value = [
     ...pickerStack.value,
     pickerMode.value === 'tv' ? pickerPath.value : pickerRel.value,
@@ -489,6 +541,19 @@ function enterDir(p: string) {
 }
 
 function upDir() {
+  if (pickerMode.value === 'net') {
+    // 共享列表就是最顶一级，再往上没有意义
+    if (pickerLevel.value === 'shares') return
+    if (!pickerStack.value.length && type.value === 'smb') {
+      // 共享根再上一级 = 共享列表（只改临时 base，取消不会污染表单）
+      pickerBase.value = smbHostBase(pickerBase.value)
+      pickerLevel.value = 'shares'
+      pickerRel.value = ''
+      pickerDirs.value = []
+      void lsNet('')
+      return
+    }
+  }
   const st = [...pickerStack.value]
   const prev = st.pop() ?? ''
   pickerStack.value = st
@@ -507,7 +572,13 @@ function switchRoot(id: string) {
 
 function chooseDir() {
   if (pickerMode.value === 'net') {
-    // 只写 root：base 是用户填的共享/接口地址，不能被子目录覆盖
+    if (pickerLevel.value === 'shares') {
+      msgOk.value = false
+      msg.value = '先选一个共享，再选目录'
+      return
+    }
+    // 选中共享后这里才把临时 base 回填表单；只改 root 的旧行为保持不变
+    form.value.base = pickerBase.value
     const rel = pickerRel.value.replace(/^\/+|\/+$/g, '')
     form.value.root = rel
     closeTvPicker()
@@ -863,10 +934,10 @@ onBeforeUnmount(() => {
             :disabled="busy"
             @click="openNetPicker"
           >
-            浏览目录…
+            浏览…
           </button>
           <span class="text-[length:var(--fs-mini)] text-ink-3">
-            连上后列出共享/接口里的目录，选中会填到上面的「根路径」
+            只填主机时先列共享；选中共享再列目录，选中目录会填到「根路径」
           </span>
         </div>
 
@@ -935,6 +1006,12 @@ onBeforeUnmount(() => {
             data-tv-first
             type="button"
             class="rounded-md bg-field px-2.5 py-1 text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
+            :class="
+              pickerMode === 'net' && pickerLevel === 'shares'
+                ? 'cursor-not-allowed opacity-40'
+                : ''
+            "
+            :disabled="pickerMode === 'net' && pickerLevel === 'shares'"
             @click="upDir"
           >
             上一级
@@ -944,13 +1021,18 @@ onBeforeUnmount(() => {
             class="min-w-0 flex-1 truncate font-mono text-[length:var(--fs-mini)] text-ink-3"
           >
             {{ pickerAbs || (pickerMode === 'tv' ? '存储卷' : '选择目录') }}
+            <template v-if="pickerMode === 'net' && pickerLevel === 'shares'"> · 选择共享</template>
           </div>
           <button
             type="button"
             class="rounded-md bg-accent px-3 py-1 text-sm font-medium text-on-accent"
+            :class="
+              pickerMode === 'net' && pickerLevel === 'shares' ? 'cursor-not-allowed opacity-40' : ''
+            "
+            :disabled="pickerMode === 'net' && pickerLevel === 'shares'"
             @click="chooseDir"
           >
-            选中此目录
+            {{ pickerMode === 'net' && pickerLevel === 'shares' ? '先选共享' : '选中此目录' }}
           </button>
         </div>
         <div class="flex min-h-0 flex-1">
@@ -985,14 +1067,19 @@ onBeforeUnmount(() => {
               class="block min-h-9 w-full truncate rounded-md px-3 py-2 text-left text-sm text-ink-2 transition hover:bg-card-hover hover:text-ink"
               @click="enterDir(d.path)"
             >
-              📁 {{ d.name }}
+              {{ pickerMode === 'net' && pickerLevel === 'shares' ? '🗂' : '📁' }} {{ d.name }}
             </button>
             <p v-if="pickerLoading" class="px-3 py-6 text-center text-xs text-ink-3">读取中…</p>
             <p
               v-else-if="!pickerDirs.length"
               class="whitespace-pre-line px-3 py-6 text-center text-xs leading-relaxed text-ink-3"
             >
-              {{ pickerHint || '这个目录下没有子目录' }}
+              {{
+                pickerHint ||
+                (pickerMode === 'net' && pickerLevel === 'shares'
+                  ? '没有可用的共享（检查账号/密码与共享权限）'
+                  : '这个目录下没有子目录')
+              }}
             </p>
             <p
               v-else-if="pickerHint"
@@ -1004,7 +1091,12 @@ onBeforeUnmount(() => {
         </div>
         <div class="flex shrink-0 items-center justify-between border-t border-line px-3 py-2">
           <span class="truncate text-[length:var(--fs-mini)] text-ink-3">
-            {{ pickerRoot ? pickerRoot.label + ' · ' : '' }}共 {{ pickerDirs.length }} 项 · 进入目标目录后点右上「选中此目录」
+            <template v-if="pickerMode === 'net' && pickerLevel === 'shares'">
+              共 {{ pickerDirs.length }} 个共享 · 选中共享后可继续选目录
+            </template>
+            <template v-else>
+              {{ pickerRoot ? pickerRoot.label + ' · ' : '' }}共 {{ pickerDirs.length }} 项 · 进入目标目录后点右上「选中此目录」
+            </template>
           </span>
           <button
             type="button"

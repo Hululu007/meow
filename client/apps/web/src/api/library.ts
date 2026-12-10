@@ -105,7 +105,14 @@ export async function testLibrary(
 export async function browseLibrary(
   lib: Partial<LibraryInfo>,
   path = '',
-): Promise<{ ok: boolean; msg?: string; dirs?: Array<{ name: string; path: string }> }> {
+): Promise<{
+  ok: boolean
+  msg?: string
+  /** smb 只填主机时后端返回 shares（第一级）；有共享名时返回 dirs（第二级） */
+  level?: 'shares' | 'dirs'
+  shares?: Array<{ name: string }>
+  dirs?: Array<{ name: string; path: string }>
+}> {
   const r = await fetch(`${apiBase()}/api/library?action=browse`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -115,6 +122,8 @@ export async function browseLibrary(
   return (await r.json()) as {
     ok: boolean
     msg?: string
+    level?: 'shares' | 'dirs'
+    shares?: Array<{ name: string }>
     dirs?: Array<{ name: string; path: string }>
   }
 }
@@ -399,6 +408,27 @@ export function parseVideoName(fileName: string): ParsedName {
             s = ' '
           }
         }
+      }
+    }
+  }
+
+  /*
+   * 方括号/圆括号里的集号：`[GM-Team][火旺][2026][01][HEVC][GB][4K].mp4`。
+   *
+   * 实测 115 网盘挂载的动漫就是这种发布命名：集号在 `[01]` 里，
+   * 既没有 E 也没有「第N集」，前面还隔着 `[2026]` 年份。原来解析不到集号
+   * → 每集各成一组、片库刷出 3 张"影片"卡（用户实报「每集识别成文件夹」）。
+   *
+   * 只认 1–3 位纯数字，天然跳过 `[2026]`（4 位）、`[1080p]`、`[4K]`、
+   * `[01-03]`（后面还有 -03，正则要求紧跟右括号）。
+   */
+  if (out.episode === 0) {
+    const bm = s.match(/[[(（【]\s*(?:第\s*)?(\d{1,3})\s*(?:集|话|話)?\s*[\])）】]/)
+    if (bm) {
+      const n = Number(bm[1])
+      if (n > 0) {
+        out.episode = n
+        s = s.replace(bm[0], ' ')
       }
     }
   }

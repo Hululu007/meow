@@ -116,6 +116,7 @@ server/host/src/shared/sources/DoubanSource.java
 server/host/src/shared/sources/NativeSource.java
 server/host/src/shared/sources/NativeSources.java
 server/host/src/jvm/GuardShell.java
+server/host/src/jvm/SmbShareLister.java
 server/host/src/android/os/Bundle.java
 server/host/src/android/view/MotionEvent.java
 server/host/src/android/view/ViewTreeObserver.java

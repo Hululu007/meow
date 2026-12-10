@@ -282,7 +282,14 @@ public final class Library {
         if (lib == null) throw new IllegalArgumentException("lib required");
         String type = lib.optString("type", "webdav");
         if ("local".equals(type)) return listLocal(lib, rel);
-        if ("smb".equals(type)) return listSmb(lib, rel);
+        if ("smb".equals(type)) {
+            /*
+             * 只填到主机（smb://host）时先列共享：用户不一定知道共享名，
+             * 选中共享由前端把它补进 base，再进入正常的目录浏览。
+             * 这是 SMB 特有的两级入口，WebDAV 没有共享这一层。
+             */
+            return smbHasShare(lib) ? listSmb(lib, rel) : listSmbShares(lib);
+        }
         return listWebdav(lib, rel);
     }
 
@@ -315,7 +322,8 @@ public final class Library {
                 || low.contains("smbauth") || low.contains("401") || low.contains("unauthorized")) {
             return "账号或密码不对（域账号要把域名填「域」）";
         }
-        if (low.contains("access_denied") || low.contains("403") || low.contains("forbidden")) {
+        if (low.contains("access_denied") || low.contains("access denied")
+                || low.contains("0xc0000022") || low.contains("403") || low.contains("forbidden")) {
             return "没有访问权限（共享权限 / 目录权限）";
         }
         if (low.contains("bad_network_name") || low.contains("object_name_not_found")
@@ -651,11 +659,65 @@ public final class Library {
                 }
                 JSONObject out = new JSONObject();
                 out.put("ok", true);
+                out.put("level", "dirs");
                 out.put("dirs", dirs);
                 out.put("files", files);
                 return out;
             }
         }
+    }
+
+    /** base 里有没有共享名（smb://host 只有主机；smb://host/share 或 /share/ 都有）。 */
+    private static boolean smbHasShare(JSONObject lib) {
+        String base = lib.optString("base", "");
+        String s = base.startsWith("smb://") ? base.substring(6) : base;
+        int slash = s.indexOf('/');
+        return slash >= 0 && slash + 1 < s.length();
+    }
+
+    /**
+     * 枚举共享（SMB 两级浏览的第一级）。
+     *
+     * <p><b>为什么走反射</b>：jcifs-ng 只在 JVM 端打包；TV 的 sourceSets 不编
+     * {@code jvm/}，不应该为了这个入口把 bcprov 塞进 APK。反射找不到实现时
+     * 给一句人话，前端会提示直接手填共享名。
+     */
+    private static JSONObject listSmbShares(JSONObject lib) throws Exception {
+        String host = smbHost(lib);
+        List<String> names;
+        try {
+            Class<?> c = Class.forName("jvm.SmbShareLister");
+            java.lang.reflect.Method m =
+                    c.getMethod("list", String.class, String.class, String.class, String.class);
+            @SuppressWarnings("unchecked")
+            List<String> r = (List<String>) m.invoke(
+                    null,
+                    host,
+                    lib.optString("user", ""),
+                    lib.optString("pass", ""),
+                    lib.optString("domain", ""));
+            names = r;
+        } catch (ClassNotFoundException | NoClassDefFoundError e) {
+            throw new UnsupportedOperationException("当前端不支持列共享，请直接填共享名");
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw e;
+        }
+        JSONArray shares = new JSONArray();
+        if (names != null) {
+            for (String n : names) {
+                if (n == null || n.trim().isEmpty()) continue;
+                shares.put(new JSONObject().put("name", n));
+            }
+        }
+        JSONObject out = new JSONObject();
+        out.put("ok", true);
+        out.put("level", "shares");
+        out.put("shares", shares);
+        out.put("dirs", new JSONArray());
+        out.put("files", new JSONArray());
+        return out;
     }
 
     private static String smbHost(JSONObject lib) {
