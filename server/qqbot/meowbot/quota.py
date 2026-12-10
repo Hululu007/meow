@@ -20,6 +20,12 @@ class Quota:
         self._users: Counter = Counter()
         self._lock = threading.Lock()
 
+    def update(self, group_limit: int, user_limit: int) -> None:
+        """运行期改上限（面板/群内命令），不清当天已用计数。"""
+        with self._lock:
+            self.group_limit = max(0, int(group_limit))
+            self.user_limit = max(0, int(user_limit))
+
     def allow(self, group_openid: str, user_key: str) -> bool:
         if self.group_limit <= 0 and self.user_limit <= 0:
             return True

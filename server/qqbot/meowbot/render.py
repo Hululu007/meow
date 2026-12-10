@@ -50,6 +50,30 @@ REPO = "github.com/upchr/meow"
 CMD_RE = re.compile(r"^(docker|java|curl|pwsh|powershell|sudo|\./|adb|ffmpeg|git|uname)\b")
 NO_LINE_START = "，。、；：！？）」』】…"
 
+# 字体里没有彩色 emoji，直接画会变方框；映射成字体支持的符号或去掉。
+EMOJI_MAP = {
+    "🎉": "！",
+    "🎊": "！",
+    "💥": "！",
+    "⭐": "★",
+    "🌟": "★",
+    "✨": "✦",
+    "❤️": "♥",
+    "❤": "♥",
+    "👍": "赞",
+    "👎": "踩",
+    "😄": "",
+    "😁": "",
+    "🤩": "",
+    "🥳": "",
+}
+
+
+def _plain_emoji(text: str) -> str:
+    for emoji, repl in EMOJI_MAP.items():
+        text = text.replace(emoji, repl)
+    return text
+
 FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
     "C:/Windows/Fonts/msyhl.ttc",
@@ -330,24 +354,37 @@ def render_png(
     font_path: str = "",
     mono_path: str = "",
     icon_path: str = "",
+    footer_note: str | None = None,
 ) -> bytes:
-    """把文本渲染成 PNG 字节；字体/图标缺失时抛 RenderError，由调用方回退文本。"""
+    """把文本渲染成 PNG 字节；字体/图标缺失时抛 RenderError，由调用方回退文本。
+
+    首行以 `# ` 开头时按标题渲染（欢迎卡片用）；footer_note=None 用默认评价提示，
+    传空字符串则不画第二行。
+    """
     reg_path = _pick(FONT_CANDIDATES, font_path)
     mono_path = _pick(MONO_CANDIDATES, mono_path)
+
+    body = _plain_emoji(text or "").strip()
+    title = ""
+    if body.startswith("# "):
+        first, _, rest = body.partition("\n")
+        title = first[2:].strip()
+        body = rest.strip()
 
     reg = _f(reg_path, BODY)
     mono = _f(mono_path, BODY)
     chip_font, chip_cjk = _f(mono_path, 26), _f(reg_path, 27)
     ref_reg, ref_mono = _f(reg_path, REF), _f(mono_path, REF)
     code_font = _f(mono_path, CODE)
-    blocks = _build(parse(text), (reg, mono, chip_font, chip_cjk, ref_reg, ref_mono, code_font))
+    blocks = _build(parse(body), (reg, mono, chip_font, chip_cjk, ref_reg, ref_mono, code_font))
 
     header_h = 46
-    card_h = CARD_PAD_Y * 2 + sum(b.height for b in blocks)
-    budget = MAX_H - (OUTER * 2 + header_h + 22 + FOOTER_H)
+    title_h = 64 if title else 0
+    card_h = CARD_PAD_Y * 2 + title_h + sum(b.height for b in blocks)
+    budget = MAX_H - (OUTER * 2 + header_h + 22 + FOOTER_H + title_h)
     if card_h > budget:
         # 截断：保留能放下的块，末尾补一行提示
-        kept, used = [], CARD_PAD_Y * 2
+        kept, used = [], CARD_PAD_Y * 2 + title_h
         for block in blocks:
             if used + block.height + LH > budget:
                 break
@@ -387,6 +424,10 @@ def render_png(
 
     y = card_y + CARD_PAD_Y
     x0 = card_x + CARD_PAD_X
+    if title:
+        title_font = _f(reg_path, 38)
+        _bold(draw, (x0, y + 6), title, title_font, INK)
+        y += title_h
     for block in blocks:
         if block.kind == "gap":
             y += block.height
@@ -435,12 +476,40 @@ def render_png(
         ((W - footer_font.getlength(REPO)) / 2, fy),
         REPO, font=footer_font, fill=(148, 156, 173),
     )
-    hint = "引用本条回复发「赞」或「踩」可评价"
-    draw.text(
-        ((W - hint_font.getlength(hint)) / 2, fy + 24),
-        hint, font=hint_font, fill=(170, 177, 192),
-    )
+    hint = "引用本条回复发「赞」或「踩」可评价" if footer_note is None else footer_note
+    if hint:
+        draw.text(
+            ((W - hint_font.getlength(hint)) / 2, fy + 24),
+            hint, font=hint_font, fill=(170, 177, 192),
+        )
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
+
+
+def merge_vertical(top_png: bytes, bottom_path: str, *, gap: int = 16) -> bytes:
+    """把欢迎卡片和公告图拼成一张等宽竖图（手机端友好）。
+
+    底部图按顶部宽度等比缩放；间隔取顶部图底部颜色，避免白边突兀。
+    PNG 超过 3.8MB 时转 JPEG（QQ 上传上限 4MB）。
+    """
+    top = Image.open(io.BytesIO(top_png)).convert("RGB")
+    bottom = Image.open(bottom_path).convert("RGB")
+    width = top.width
+    if bottom.width != width:
+        bottom = bottom.resize(
+            (width, round(bottom.height * width / bottom.width)), Image.LANCZOS
+        )
+    bg = top.getpixel((width // 2, max(0, top.height - 2)))
+    canvas = Image.new("RGB", (width, top.height + gap + bottom.height), bg)
+    canvas.paste(top, (0, 0))
+    canvas.paste(bottom, (0, top.height + gap))
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG", optimize=True)
+    data = buf.getvalue()
+    if len(data) > 3_800_000:
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=88, optimize=True)
+        data = buf.getvalue()
+    return data

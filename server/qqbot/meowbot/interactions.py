@@ -132,6 +132,23 @@ class InteractionStore:
         )
         return [dict(zip(keys, row)) for row in rows]
 
+    def users(self, group: str, limit: int = 30) -> list[dict]:
+        """本群最近发言成员（面板选群主用；只给 openid，不暴露昵称）。"""
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT user_openid, COUNT(*) AS n, MAX(ts) FROM interactions"
+                    " WHERE group_openid=? AND user_openid<>''"
+                    " GROUP BY user_openid ORDER BY MAX(ts) DESC LIMIT ?",
+                    (group, max(1, min(100, limit))),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {"user": row[0], "count": int(row[1]), "last_ts": float(row[2])}
+            for row in rows
+        ]
+
     def today_stats(self) -> dict:
         start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
         try:

@@ -26,6 +26,37 @@ class Cfg:
     asr_url = ""
     recent_ttl = 86400
     recent_max = 5000
+    admin_openids = frozenset({"admin1"})
+    auto_answer = "off"
+    auto_groups = frozenset()
+    auto_delay = 90
+    auto_admin_delay = 180
+    auto_admin_takeover = True
+    auto_skip_admins = True
+    auto_min_score = 12.0
+    auto_min_docs = 2
+    auto_max_chars = 600
+    auto_user_cooldown = 600
+    auto_group_gap = 180
+    auto_daily_group = 10
+    auto_daily_user = 2
+    auto_per_minute = 1
+    auto_quiet = ""
+    welcome_reply = "off"
+    welcome_bot = "welcomebot"
+    welcome_text = "新人可以直接问我"
+    welcome_daily_group = 20
+    welcome_gap = 30
+    image_min_chars = 350
+    segment_len = 700
+    max_segments = 3
+    max_chars = 1200
+    min_score = 8.0
+    top_k = 4
+    rewrite_enabled = True
+    daily_group_limit = 300
+    daily_user_limit = 30
+    issue_daily = 5
 
 
 class ViewPageTest(unittest.TestCase):
@@ -55,7 +86,7 @@ class ViewPageTest(unittest.TestCase):
         self.status.quote_event(False)
 
     def test_tabs_render(self):
-        for tab in ("overview", "qa", "miss", "feedback", "log", "system"):
+        for tab in ("overview", "qa", "auto", "miss", "feedback", "log", "settings", "system"):
             page = _page(self.status, tab)
             self.assertIn("MeowBot 控制台", page)
             self.assertIn("问答", page)
@@ -72,6 +103,22 @@ class ViewPageTest(unittest.TestCase):
 
     def test_unknown_tab_falls_back(self):
         self.assertIn("今日问答", _page(self.status, "nope"))
+
+    def test_auto_tab_renders_without_store(self):
+        page = _page(self.status, "auto")
+        self.assertIn("自动答疑（非 @ 提问）", page)
+        self.assertIn("本群模式", page)
+
+    def test_settings_page_renders_form(self):
+        from meowbot.settings import SettingsStore
+
+        store = SettingsStore(Path(self.tmp.name) / "settings.sqlite3", self.cfg)
+        self.addCleanup(store.close)
+        self.status.settings = store
+        page = _page(self.status, "settings")
+        self.assertIn('id="global-form"', page)
+        self.assertIn("loadAll()", page)
+        self.assertIn('id="gsel"', page)
 
 
 if __name__ == "__main__":

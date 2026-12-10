@@ -55,17 +55,43 @@ docker compose logs -f
 - Docker 隔离的是依赖和文件系统，**不能阻止提示词注入**；这个 bot 的防线仍是无工具能力 + 输入过滤。
 - 换设备只需要仓库 + `.env`，不用装 Python/依赖。
 
-### 只读控制台
+### 控制台
 
 容器启动后打开 <http://127.0.0.1:18088/>：
 
 - 先输入 `QQBOT_VIEW_TOKEN` 登录（HttpOnly Cookie，token 不出现在 URL 里）；登录页的“token 在哪”会给出 `.env` 和**任意目录执行** `docker exec meow-qqbot printenv QQBOT_VIEW_TOKEN` 的取法；
 - 状态：网关在线、运行时长、版本、文档块数、群白名单、发版通知状态；
 - 引用解析命中/未命中（按 id / ref_msg_idx / msg_elements 分项）、回答反馈好评率、未命中问题数；
+- **自动答**：今日候选/实答/影子/取消/限额拦截、每群模式、最近决策（含“为什么没答”）；
+- **设置**：全局与每群覆盖两层表单，保存后立即生效；群主 openid 也可在这里补；
 - 今日事件统计、最近 20 条事件、未命中问题表、最近反馈、日志尾部；
-- `/api/status`、`/api/misses`、`/api/feedback` JSON、`/logs?lines=200` 文本、`/healthz`。
+- `/api/status`、`/api/misses`、`/api/feedback`、`/api/auto`、`/api/settings` JSON、`/logs?lines=200` 文本、`/healthz`。
 
-只读，不提供重启/改配置；默认只映射到宿主机 `127.0.0.1:18088`。要给局域网看，把 `QQBOT_VIEW_BIND` 改成 `0.0.0.0` 并确保 token 已设置。
+除设置页外只读；设置页可改运行配置（`.env` 是默认值，面板/群内命令覆盖），不用重启。默认只映射到宿主机 `127.0.0.1:18088`。要给局域网看，把 `QQBOT_VIEW_BIND` 改成 `0.0.0.0` 并确保 token 已设置。
+
+### 非 @ 自动答疑（默认关）
+
+群友不 @ 机器人也能答，但只在“像在问产品问题 + 检索置信度够 + 延迟窗口内没人接话”时才发。用原消息的 `msg_id` 被动回复，**不消耗主动消息额度**（实测非 @ 消息可被动回复，返回 200）。
+
+- **模式**：`off`（默认）/ `shadow`（只记录会答什么，不发）/ `on`（真发）。
+- **判定**：排除 bot、管理员/群主、`@` 了别人、引用别人、纯表情、太短、24h 重复；要求“问号或疑问词 + 产品词或故障词”。
+- **延迟**：普通 90s，`@` 了管理员 180s；窗口内管理员发言、有人接话、提问者说“解决了”都会取消。
+- **置信度**：`top_score >= 12` 且至少命中 2 篇文档；回答里出现“没找到/不确定”也不发。
+- **限额**：每群每天 10、每人每天 2、全局每分钟 1；同用户 10 分钟冷却、同群两次间隔 3 分钟。
+- **群内命令**（管理员/群主）：`@MeowBot 自动答 状态 / 开 / 关 / 影子 / 延迟 120 / 上限 10 / 分数 12 / 冷却 600 / 接管 开 / 重置`；`设置 图片 开|关 / 阈值 12 / 分段 700`。
+- **群主识别**：机器人入群事件里的操作人自动记为群主；面板「设置 → 本群覆盖」可从「最近发言成员」下拉选（显示 openid 后 6 位），不用手抄完整 id。
+- **白名单与每群配置**：白名单是总闸，不在名单里的群完全不跑（面板显示“关闭（白名单外）”）；名单内再按“群覆盖 > 全局 > `.env`”决定 `off/shadow/on`。想让主群生效：设置页选中主群 → 点「加入白名单」→ 本群模式设为 `开`/`影子`，不用手输 openid。
+- **灰度**：先 `QQBOT_AUTO_ANSWER=shadow` + `QQBOT_AUTO_GROUPS=<群openid>` 跑几天，看控制台“自动答”页的决策，再改 `on`。
+
+### 入群欢迎（蹭 Q群管家，默认关）
+
+官方没有“成员入群”事件（实测系统消息不投递给 bot），但 Q群管家 的欢迎消息是普通群消息，bot 能收到并拿它的 `msg_id` 被动回一句。
+
+- `QQBOT_WELCOME_REPLY=off/shadow/on`，默认 off；
+- 只认 `QQBOT_WELCOME_BOT`（默认 Q群管家 `B13DB8…E6E0DE`）+ 内容含“欢迎”“入群”的消息（新模板「欢迎同学入群🎉」不带 @ 也能识别），其他提醒不接；
+- Q群管家 负责发「欢迎同学入群🎉 + 合并图」；bot 只在欢迎消息下回一句文字（`welcome_text`），不发图、不 @ 新人（避免双份通知）；
+- 每群每天上限 `QQBOT_WELCOME_DAILY=20`、两条间隔 `QQBOT_WELCOME_GAP=30` 秒；
+- 文案在面板「入群欢迎」分组可改（`welcome_text`），改完下一条欢迎就生效。
 
 ### 发版通知
 
@@ -119,6 +145,21 @@ docker compose logs -f
 | `QQBOT_STATE_DIR` | `<repo>/state` | 运行状态目录（Docker 为 `/app/state`，命名卷）；引用缓存 `recent.sqlite3` 落这里 |
 | `QQBOT_RECENT_TTL` | `86400` | 引用缓存保留秒数（默认 24 小时） |
 | `QQBOT_RECENT_MAX` | `5000` | 引用缓存最多条数，超出删最旧 |
+| `QQBOT_AUTO_ANSWER` | `off` | 非 @ 自动答疑：`off` / `shadow`（只记录）/ `on` |
+| `QQBOT_AUTO_GROUPS` | 空 | 自动答疑群白名单，逗号分隔；空 = 不限制（仍受模式约束） |
+| `QQBOT_AUTO_DELAY` / `QQBOT_AUTO_ADMIN_DELAY` | `90` / `180` | 延迟秒数（普通提问 / `@` 了管理员） |
+| `QQBOT_AUTO_ADMIN_TAKEOVER` | `1` | 是否接管 `@` 管理员且没人及时回复的问题 |
+| `QQBOT_AUTO_SKIP_ADMINS` | `1` | 管理员/群主自己发的消息不自动插话；测试时可关 |
+| `QQBOT_AUTO_MIN_SCORE` / `QQBOT_AUTO_MIN_DOCS` | `12` / `2` | 自动答置信度门槛（检索分 / 命中文档数） |
+| `QQBOT_AUTO_MAX_CHARS` | `600` | 自动答正文上限（字） |
+| `QQBOT_AUTO_USER_COOLDOWN` / `QQBOT_AUTO_GROUP_GAP` | `600` / `180` | 同用户冷却 / 同群两次间隔（秒） |
+| `QQBOT_AUTO_DAILY_GROUP` / `QQBOT_AUTO_DAILY_USER` | `10` / `2` | 每群 / 每人每天上限；0 = 不限 |
+| `QQBOT_AUTO_PER_MINUTE` | `1` | 跨群全局每分钟上限；0 = 不限 |
+| `QQBOT_AUTO_QUIET` | 空 | 夜间静默，如 `23:00-08:00`；空 = 不静默 |
+| `QQBOT_WELCOME_REPLY` | `off` | 入群欢迎：`off` / `shadow` / `on`（蹭 Q群管家） |
+| `QQBOT_WELCOME_BOT` | `B13DB8…E6E0DE` | Q群管家 openid，只认它发的欢迎消息 |
+| `QQBOT_WELCOME_TEXT` | 见 `.env.example` | bot 在欢迎消息下回的文案 |
+| `QQBOT_WELCOME_DAILY` / `QQBOT_WELCOME_GAP` | `20` / `30` | 每群每天上限 / 两条间隔秒数 |
 | `QQBOT_AGENT_ENABLED` | `1` | Agent 工具循环开关 |
 | `QQBOT_AGENT_MAX_STEPS` | `3` | 最多工具轮数 |
 | `QQBOT_ADMIN_OPENIDS` | 空 | 允许代码检索的群成员 `member_openid`，逗号分隔 |

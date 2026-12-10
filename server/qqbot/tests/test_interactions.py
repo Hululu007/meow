@@ -51,6 +51,15 @@ class InteractionStoreTest(unittest.TestCase):
         self.store.record(group="g", user="u", question="second", status="agent")
         self.assertEqual(self.store.recent(1)[0]["question"], "second")
 
+    def test_users_for_owner_picker(self):
+        self.store.record(group="g1", user="u1", question="a", status="agent")
+        self.store.record(group="g1", user="u1", question="b", status="agent")
+        self.store.record(group="g1", user="u2", question="c", status="agent")
+        self.store.record(group="g2", user="u3", question="d", status="agent")
+        users = self.store.users("g1")
+        self.assertEqual([u["user"] for u in users], ["u2", "u1"])
+        self.assertEqual(users[1]["count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

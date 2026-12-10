@@ -36,6 +36,47 @@ STATUS_LABEL = {
     "quota": ("配额上限", "err"),
     "blocked": ("拒答", "err"),
     "empty": ("空问题", "muted"),
+    "auto": ("自动答疑", "blue"),
+    "welcome": ("入群欢迎", "blue"),
+    "command": ("群内配置", "muted"),
+    "help": ("帮助模板", "muted"),
+}
+
+AUTO_ACTION_LABEL = {
+    "candidate": ("候选", "blue"),
+    "sent": ("已发", "ok"),
+    "shadow": ("影子会答", "warn"),
+    "cancelled": ("取消", "muted"),
+    "skipped": ("跳过", "muted"),
+    "blocked": ("限额拦截", "err"),
+    "filtered": ("不像问题", "muted"),
+    "welcome_sent": ("欢迎回复", "ok"),
+    "welcome_shadow": ("欢迎影子", "warn"),
+    "welcome_failed": ("欢迎失败", "err"),
+}
+
+AUTO_REASON_LABEL = {
+    "question": "普通提问",
+    "admin_mentioned": "@了管理员",
+    "admin_replied": "管理员已回",
+    "someone_replied": "有人接话",
+    "solved": "提问者说解决了",
+    "bot_mentioned": "又 @ 了 bot",
+    "low_confidence": "置信度不够",
+    "hedged": "回答不确定",
+    "daily_group": "群日限",
+    "daily_user": "用户日限",
+    "user_cooldown": "用户冷却",
+    "group_gap": "群间隔",
+    "global_rate": "全局每分钟",
+    "quiet_hours": "夜间静默",
+    "no_topic": "没提产品/故障词",
+    "no_question": "没有疑问信号",
+    "send_failed": "发送失败",
+    "error": "生成失败",
+    "would_answer": "影子判定会答",
+    "would_send": "影子会发",
+    "sent": "已发送",
 }
 
 DELIVERY_LABEL = {
@@ -68,6 +109,8 @@ class Status:
         self.miss_store = None
         self.feedback_store = None
         self.interactions = None
+        self.settings = None
+        self.auto = None
         self._lock = threading.Lock()
 
     def gateway(self, ready: bool) -> None:
@@ -132,6 +175,8 @@ class Status:
             snap["unanswered"] = self.miss_store.stats()
         if self.feedback_store is not None:
             snap["feedback"] = self.feedback_store.stats()
+        if self.auto is not None:
+            snap["auto"] = self.auto.stats()
         return snap
 
 
@@ -198,6 +243,172 @@ def _q(text: str, limit: int = 180) -> str:
     return html.escape(clean[:limit] + ("…" if len(clean) > limit else ""))
 
 
+SETTINGS_JS = r"""
+const $ = (s) => document.querySelector(s);
+let SPECS = [], GLOBAL = {}, GROUPS = [], OVERRIDE = {}, CURRENT = '', GLOBAL_INIT = {};
+function esc(v){ return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function setText(ids, text){ ids.forEach(id => { const el = document.getElementById(id); if (el) el.textContent = text; }); }
+function field(spec, val, group, inherit){
+  const id = 'f-' + spec.key;
+  const label = esc(spec.label);
+  if (group && spec.kind === 'enum') {
+    const opts = spec.choices.map(c => `<option value="${c}" ${c === val ? 'selected' : ''}>${c}</option>`).join('');
+    return `<label class="f"><span>${label}</span><select id="${id}" data-key="${spec.key}"><option value="">继承（${esc(inherit)}）</option>${opts}</select></label>`;
+  }
+  if (group && spec.kind === 'bool') {
+    return `<label class="f"><span>${label}</span><select id="${id}" data-key="${spec.key}"><option value="">继承（${inherit ? '开' : '关'}）</option><option value="1" ${val === true ? 'selected' : ''}>开</option><option value="0" ${val === false ? 'selected' : ''}>关</option></select></label>`;
+  }
+  if (spec.kind === 'bool') {
+    return `<label class="f"><span>${label}</span><input type="checkbox" id="${id}" data-key="${spec.key}" ${val ? 'checked' : ''}></label>`;
+  }
+  if (spec.kind === 'enum') {
+    const opts = spec.choices.map(c => `<option value="${c}" ${c === val ? 'selected' : ''}>${c}</option>`).join('');
+    return `<label class="f"><span>${label}</span><select id="${id}" data-key="${spec.key}">${opts}</select></label>`;
+  }
+  const type = (spec.kind === 'int' || spec.kind === 'float') ? 'number' : 'text';
+  const step = spec.kind === 'float' ? '0.1' : '1';
+  const ph = group ? `继承：${esc(inherit)}` : esc(spec.help || '');
+  return `<label class="f"><span>${label}</span><input id="${id}" data-key="${spec.key}" type="${type}" step="${step}" value="${val ?? ''}" placeholder="${ph}"></label>`;
+}
+function render(container, effective, overrides, group){
+  const byGroup = {};
+  for (const spec of SPECS) {
+    if (group && !spec.per_group) continue;
+    (byGroup[spec.group_label] = byGroup[spec.group_label] || []).push(spec);
+  }
+  container.innerHTML = Object.entries(byGroup).map(([name, items]) =>
+    `<fieldset><legend>${esc(name)}</legend><div class="formgrid">` +
+    items.map(s => {
+      const val = group ? overrides[s.key] : effective[s.key].value;
+      return field(s, val, group, effective[s.key].value);
+    }).join('') +
+    '</div></fieldset>'
+  ).join('');
+}
+function collect(container, group){
+  const set = {}, unset = [];
+  container.querySelectorAll('[data-key]').forEach(el => {
+    const key = el.dataset.key;
+    if (el.type === 'checkbox') { set[key] = el.checked; return; }
+    const value = el.value.trim();
+    if (value === '') { unset.push(key); return; }
+    set[key] = value;
+  });
+  return {set, unset};
+}
+async function post(body){
+  const r = await fetch('/api/settings', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'meow'},
+    body: JSON.stringify(body)
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+async function loadAll(){
+  const r = await fetch('/api/settings');
+  const data = await r.json();
+  SPECS = data.schema; GLOBAL = data.global; GROUPS = data.groups || [];
+  render($('#global-form'), GLOBAL, {}, false);
+  GLOBAL_INIT = {};
+  for (const key in GLOBAL) GLOBAL_INIT[key] = GLOBAL[key].value;
+  $('#gsel').innerHTML = GROUPS.map(g =>
+    `<option value="${esc(g.group)}">${esc(g.name || g.group.slice(-6))}（${g.effective || g.mode}）</option>`
+  ).join('');
+  if (GROUPS.length) { CURRENT = GROUPS[0].group; $('#gsel').value = CURRENT; await pickGroup(); }
+}
+async function pickGroup(){
+  CURRENT = $('#gsel').value;
+  if (!CURRENT) return;
+  const r = await fetch('/api/settings?group=' + encodeURIComponent(CURRENT));
+  const data = await r.json();
+  OVERRIDE = data.override || {};
+  render($('#group-form'), data.group || GLOBAL, OVERRIDE, true);
+  $('#owner').value = data.owner || '';
+  const sel = $('#owner-sel');
+  sel.innerHTML = '<option value="">从最近发言成员选择…</option>' +
+    (data.members || []).map(m => {
+      const suffix = (m.user || '').slice(-6);
+      const when = m.last_ts ? new Date(m.last_ts * 1000).toLocaleDateString() : '';
+      return `<option value="${esc(m.user)}">${esc(suffix)} · ${m.count} 条 · ${esc(when)}</option>`;
+    }).join('');
+  if (data.owner) sel.value = data.owner;
+  setText(['grp-msg', 'grp-msg2'], '');
+  const wl = data.whitelisted !== false;
+  $('#wl-add').style.display = wl ? 'none' : '';
+  $('#wl-del').style.display = wl ? '' : 'none';
+  $('#wl-note').textContent = wl
+    ? '本群已在自动答疑白名单。'
+    : '本群不在白名单：自动答疑不会生效。点「加入白名单」后，本群的模式/配置才开始起作用。';
+}
+async function saveGlobal(){
+  try {
+    const set = {}, unset = [];
+    $('#global-form').querySelectorAll('[data-key]').forEach(el => {
+      const key = el.dataset.key;
+      const current = el.type === 'checkbox' ? el.checked : el.value.trim();
+      if (String(current) === String(GLOBAL_INIT[key])) return;
+      if (current === '') { unset.push(key); return; }
+      set[key] = current;
+    });
+    if (!Object.keys(set).length && !unset.length) {
+      $('#g-msg').textContent = '没有改动';
+      return;
+    }
+    await post({scope: 'global', set, unset});
+    $('#g-msg').textContent = '已保存';
+    await loadAll();
+  } catch (e) { $('#g-msg').textContent = '失败：' + e.message; }
+}
+async function saveGroup(){
+  try {
+    const {set, unset} = collect($('#group-form'), true);
+    await post({scope: 'group', group: CURRENT, set, unset});
+    setText(['grp-msg', 'grp-msg2'], '已保存');
+    await pickGroup();
+  } catch (e) { setText(['grp-msg', 'grp-msg2'], '失败：' + e.message); }
+}
+async function clearGroup(){
+  try {
+    await post({scope: 'group', group: CURRENT, reset: true});
+    setText(['grp-msg', 'grp-msg2'], '已清除');
+    await pickGroup();
+  } catch (e) { setText(['grp-msg', 'grp-msg2'], '失败：' + e.message); }
+}
+async function saveOwner(){
+  try {
+    await post({scope: 'owner', group: CURRENT, owner: $('#owner').value.trim()});
+    $('#owner-msg').textContent = '已保存';
+  } catch (e) { $('#owner-msg').textContent = '失败：' + e.message; }
+}
+function whitelist(){
+  const raw = String((GLOBAL['auto_groups'] || {}).value || '');
+  return raw.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+}
+async function setWhitelist(list){
+  const keep = CURRENT;
+  await post({scope: 'global', set: {auto_groups: list.join(',')}});
+  await loadAll();
+  if (keep) { $('#gsel').value = keep; CURRENT = keep; await pickGroup(); }
+}
+async function addWhitelist(){
+  try {
+    const list = whitelist();
+    if (!list.includes(CURRENT)) list.push(CURRENT);
+    await setWhitelist(list);
+    $('#wl-note').textContent = '已加入白名单。';
+  } catch (e) { $('#wl-note').textContent = '失败：' + e.message; }
+}
+async function removeWhitelist(){
+  try {
+    await setWhitelist(whitelist().filter(g => g !== CURRENT));
+  } catch (e) { $('#wl-note').textContent = '失败：' + e.message; }
+}
+loadAll().catch(e => { $('#global-form').textContent = '加载失败：' + e.message; });
+"""
+
+
 def _page(status: Status, tab: str = "overview") -> str:
     snap = status.snapshot()
     today = snap.get("today") or {}
@@ -209,9 +420,11 @@ def _page(status: Status, tab: str = "overview") -> str:
     tabs = [
         ("overview", "概览"),
         ("qa", "问答"),
+        ("auto", "自动答"),
         ("miss", "未命中"),
         ("feedback", "反馈"),
         ("log", "日志"),
+        ("settings", "设置"),
         ("system", "系统"),
     ]
     tab_html = "".join(
@@ -332,6 +545,109 @@ def _page(status: Status, tab: str = "overview") -> str:
         + "</table>"
     )
 
+    auto_stats = snap.get("auto") or {}
+    mode_rows = []
+    auto_rows = []
+    if status.auto is not None:
+        for item in status.auto.group_modes():
+            mode = {"off": "关闭", "shadow": "影子", "on": "开启"}.get(
+                item.get("effective", item["mode"]), item["mode"]
+            )
+            if not item.get("whitelisted", True):
+                mode = "关闭（白名单外）"
+            mode_rows.append(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                    html.escape(_group_name(item["group"])),
+                    html.escape(str(mode)),
+                    item["today_sent"],
+                    item["overrides"],
+                    html.escape((item["owner"] or "-")[-6:]),
+                )
+            )
+        for item in status.auto.decisions.recent(80):
+            label, tone = AUTO_ACTION_LABEL.get(item["action"], (item["action"], "muted"))
+            reason = AUTO_REASON_LABEL.get(item["reason"], item["reason"] or "-")
+            meta = []
+            if item["score"]:
+                meta.append(f"score {item['score']:.1f}")
+            if item["docs"]:
+                meta.append(f"命中 {item['docs']} 篇")
+            if item["delay"]:
+                meta.append(f"延迟 {item['delay']}s")
+            if item["admin"]:
+                meta.append("@管理员")
+            note = (
+                f'<div class="meta">{_q(item["note"], 200)}</div>' if item["note"] else ""
+            )
+            auto_rows.append(
+                '<div class="qa">'
+                f'<div class="qa-top"><span class="t">{_ts(item["ts"])}</span>'
+                f'<span class="g">{html.escape(_group_name(item["group"]))}</span>'
+                f'<span class="badge {tone}">{html.escape(str(label))}</span>'
+                f'<span class="d">{html.escape(str(reason))}</span>'
+                f'<span class="u">用户 {html.escape(_user_tag(item["user"]))}</span></div>'
+                f'<div class="q">{_q(item["question"], 180)}</div>'
+                f'<div class="meta">{" · ".join(meta) or "-"}</div>{note}</div>'
+            )
+    auto_section = (
+        '<h3>自动答疑（非 @ 提问）</h3>'
+        '<p class="muted">影子模式只记录不发送；群内命令：@MeowBot 自动答 状态 / 开 / 关 / 延迟 120 / 上限 10</p>'
+        '<div class="grid">'
+        + cards(
+            [
+                ("今日候选", str(auto_stats.get("candidates", 0))),
+                ("实答", str(auto_stats.get("sent", 0))),
+                ("影子会答", str(auto_stats.get("shadow", 0))),
+                ("取消", str(auto_stats.get("cancelled", 0))),
+                ("跳过", str(auto_stats.get("skipped", 0))),
+                ("限额拦截", str(auto_stats.get("blocked", 0))),
+                ("欢迎回复", str(auto_stats.get("welcome_sent", 0))),
+                ("欢迎影子", str(auto_stats.get("welcome_shadow", 0))),
+                ("待发", str(auto_stats.get("pending", 0))),
+            ]
+        )
+        + "</div>"
+        "<h3>本群模式</h3>"
+        "<table><tr><th>群</th><th>模式</th><th>今日实答</th><th>覆盖项</th><th>群主</th></tr>"
+        + ("".join(mode_rows) or '<tr><td colspan=5 class="muted">暂无</td></tr>')
+        + "</table>"
+        "<h3>最近决策</h3>"
+        + ("".join(auto_rows) or '<p class="muted">还没有自动答决策</p>')
+    )
+
+    settings_section = (
+        '<h3>运行配置</h3>'
+        '<p class="muted">.env 是默认值；这里保存后立即生效，不用重启。每群只存覆盖项，空值=继承全局。</p>'
+        + (
+            '<div id="settings-app">'
+            '<div id="global-form"></div>'
+            '<div class="row"><button onclick="saveGlobal()">保存全局</button>'
+            '<span id="g-msg" class="muted"></span></div>'
+            "<h3>本群覆盖</h3>"
+            '<div class="row"><select id="gsel" onchange="pickGroup()"></select>'
+            '<button onclick="saveGroup()">保存本群</button>'
+            '<button onclick="clearGroup()">清除本群覆盖</button>'
+            '<button id="wl-add" onclick="addWhitelist()" style="display:none">加入白名单</button>'
+            '<button id="wl-del" onclick="removeWhitelist()" style="display:none">移出白名单</button>'
+            '<span id="grp-msg" class="muted"></span></div>'
+            '<p id="wl-note" class="muted"></p>'
+            '<div class="row"><select id="owner-sel" onchange="$(\'#owner\').value=this.value"></select>'
+            '<input id="owner" placeholder="群主 openid（可从左侧最近发言成员选）" '
+            'style="flex:1;min-width:280px;background:#0a0f14;border:1px solid var(--line);'
+            'border-radius:6px;color:var(--ink);padding:6px 8px">'
+            '<button onclick="saveOwner()">保存群主</button>'
+            '<span id="owner-msg" class="muted"></span></div>'
+            '<div id="group-form"></div>'
+            '<div class="row"><button onclick="saveGroup()">保存本群</button>'
+            '<button onclick="clearGroup()">清除本群覆盖</button>'
+            '<span id="grp-msg2" class="muted"></span></div>'
+            f"<script>{SETTINGS_JS}</script>"
+            "</div>"
+            if status.settings is not None
+            else '<p class="muted">设置存储未启用</p>'
+        )
+    )
+
     event_rows = []
     for item in rows:
         event_rows.append(
@@ -387,9 +703,11 @@ def _page(status: Status, tab: str = "overview") -> str:
     sections = {
         "overview": overview,
         "qa": qa,
+        "auto": auto_section,
         "miss": miss,
         "feedback": feedback_section,
         "log": log_section,
+        "settings": settings_section,
         "system": system_section,
     }
     body = sections.get(tab, overview)
@@ -443,6 +761,14 @@ pre{{background:#0a0f14;border:1px solid var(--line);padding:12px;overflow:auto;
 .kv span{{color:var(--muted)}}
 .kv b{{font-weight:500;text-align:right;word-break:break-all}}
 details{{margin-top:12px}} summary{{cursor:pointer;color:var(--muted)}}
+fieldset{{border:1px solid var(--line);border-radius:10px;margin:10px 0;padding:10px 12px}}
+legend{{color:#a9b8c7;padding:0 6px}}
+.formgrid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}}
+.f{{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}}
+.f input,.f select{{background:#0a0f14;border:1px solid var(--line);border-radius:6px;color:var(--ink);padding:6px 8px;font-size:13px}}
+.f input[type=checkbox]{{width:18px;height:18px;align-self:flex-start}}
+.row{{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}}
+.row select{{background:#0a0f14;border:1px solid var(--line);border-radius:6px;color:var(--ink);padding:6px 8px}}
 </style>
 <header>
   <div class="brand"><i></i>MeowBot 控制台<span class="ver">v{html.escape(snap['version'])}</span></div>
@@ -454,7 +780,7 @@ details{{margin-top:12px}} summary{{cursor:pointer;color:var(--muted)}}
 </header>
 <nav>{tab_html}</nav>
 {body}
-<p class="muted" style="margin-top:28px">只读控制台 · 问答原文只存在本地 state/console.sqlite3 · 日志：{html.escape(str(status.log_path))}</p>
+<p class="muted" style="margin-top:28px">控制台 · 设置页可写，其余只读 · 问答原文只存在本地 state/console.sqlite3 · 日志：{html.escape(str(status.log_path))}</p>
 """
 
 
@@ -543,13 +869,56 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
             elif parsed.path == "/api/feedback":
                 items = status.feedback_store.recent(100) if status.feedback_store is not None else []
                 self._send(200, json.dumps(items, ensure_ascii=False, indent=2), "application/json; charset=utf-8")
+            elif parsed.path == "/api/auto":
+                items = status.auto.decisions.recent(100) if status.auto is not None else []
+                self._send(200, json.dumps(items, ensure_ascii=False, indent=2), "application/json; charset=utf-8")
+            elif parsed.path == "/api/settings":
+                group = (query.get("group", [""])[0] or "").strip()
+                data = {
+                    "schema": status.settings.schema_json() if status.settings else [],
+                    "global": status.settings.effective() if status.settings else {},
+                    "groups": [],
+                }
+                if status.auto is not None:
+                    data["groups"] = [
+                        {**item, "name": _group_name(item["group"])}
+                        for item in status.auto.group_modes()
+                    ]
+                elif status.settings is not None:
+                    data["groups"] = [
+                        {**item, "name": _group_name(item["group"])}
+                        for item in status.settings.groups()
+                    ]
+                if status.settings is not None and group:
+                    data["group"] = status.settings.effective(group)
+                    data["override"] = status.settings.overrides(group)
+                    data["owner"] = status.settings.owner(group)
+                    raw_wl = str(status.settings.value("auto_groups") or "")
+                    allowed = {
+                        item.strip()
+                        for item in raw_wl.replace("，", ",").split(",")
+                        if item.strip()
+                    }
+                    data["whitelisted"] = (not allowed) or group in allowed
+                    data["members"] = (
+                        status.interactions.users(group, 30)
+                        if status.interactions is not None
+                        else []
+                    )
+                self._send(
+                    200,
+                    json.dumps(data, ensure_ascii=False),
+                    "application/json; charset=utf-8",
+                )
             elif parsed.path == "/logs":
                 lines = max(1, min(1000, int(query.get("lines", ["200"])[0] or 200)))
                 text = "\n".join(_tail(status.log_path.with_suffix(".log"), lines))
                 self._send(200, text or "(暂无日志)")
             elif parsed.path == "/":
                 tab = (query.get("tab", ["overview"])[0] or "overview").strip()
-                if tab not in ("overview", "qa", "miss", "feedback", "log", "system"):
+                if tab not in (
+                    "overview", "qa", "auto", "miss", "feedback", "log", "settings", "system"
+                ):
                     tab = "overview"
                 self._send(200, _page(status, tab))
             else:
@@ -559,6 +928,67 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
             parsed = urlparse(self.path)
             if parsed.path == "/logout":
                 self._redirect("/", "meow_view=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+                return
+            if parsed.path == "/api/settings":
+                if not self._authorized():
+                    self._send(
+                        401,
+                        json.dumps({"error": "需要登录"}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
+                    return
+                # 写接口：Cookie 已由 _authorized 校验；再加自定义头挡 CSRF
+                if self.headers.get("X-Requested-With") != "meow":
+                    self._send(
+                        403,
+                        json.dumps({"error": "missing X-Requested-With"}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
+                    return
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 65536)).decode("utf-8", "ignore")
+                try:
+                    body = json.loads(raw or "{}")
+                    if status.settings is None:
+                        raise ValueError("设置存储未启用")
+                    scope = str(body.get("scope") or "global")
+                    group = str(body.get("group") or "")
+                    if scope == "owner":
+                        if not group:
+                            raise ValueError("缺少 group")
+                        status.settings.set_owner(
+                            group, str(body.get("owner") or ""), by="panel"
+                        )
+                    elif scope not in ("global", "group"):
+                        raise ValueError("scope 只能是 global/group/owner")
+                    elif scope == "group" and not group:
+                        raise ValueError("缺少 group")
+                    elif body.get("reset"):
+                        status.settings.reset_group(group)
+                    else:
+                        values = body.get("set") or {}
+                        unset = body.get("unset") or []
+                        if not isinstance(values, dict) or not isinstance(unset, list):
+                            raise ValueError("set/unset 格式不对")
+                        for key, value in values.items():
+                            status.settings.set(
+                                str(key), value, group if scope == "group" else None, by="panel"
+                            )
+                        for key in unset:
+                            status.settings.unset(
+                                str(key), group if scope == "group" else None
+                            )
+                    self._send(
+                        200,
+                        json.dumps({"ok": True}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
+                except (ValueError, KeyError, TypeError) as exc:
+                    self._send(
+                        400,
+                        json.dumps({"error": str(exc)}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
                 return
             if parsed.path != "/login":
                 self._send(404, "not found", "text/plain; charset=utf-8")

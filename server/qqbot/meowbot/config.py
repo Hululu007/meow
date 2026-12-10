@@ -51,6 +51,11 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+DEFAULT_WELCOME_TEXT = (
+    "欢迎加入猫窝MeowTV交流群 🎉 @我提问：导入源包 / 播不了 / 片库等"
+)
+
+
 def read_version() -> str:
     """版本号唯一真源是 web 的 package.json，机器人不单独维护一份。"""
     try:
@@ -135,6 +140,27 @@ class Config:
     rewrite_enabled: bool
     recent_ttl: int
     recent_max: int
+    # 非 @ 自动答疑：默认全关，按群开；这些只是 .env 默认值，面板/群内命令可覆盖。
+    auto_answer: str
+    auto_groups: frozenset[str]
+    auto_delay: int
+    auto_admin_delay: int
+    auto_admin_takeover: bool
+    auto_skip_admins: bool
+    auto_min_score: float
+    auto_min_docs: int
+    auto_max_chars: int
+    auto_user_cooldown: int
+    auto_group_gap: int
+    auto_daily_group: int
+    auto_daily_user: int
+    auto_per_minute: int
+    auto_quiet: str
+    welcome_reply: str
+    welcome_bot: str
+    welcome_text: str
+    welcome_daily_group: int
+    welcome_gap: int
 
     def group_allowed(self, group_openid: str) -> bool:
         return not self.group_allowlist or group_openid in self.group_allowlist
@@ -177,6 +203,11 @@ class Config:
         notify_groups = {
             item.strip()
             for item in _env("QQBOT_NOTIFY_GROUPS").replace("，", ",").split(",")
+            if item.strip()
+        }
+        auto_groups = {
+            item.strip()
+            for item in _env("QQBOT_AUTO_GROUPS").replace("，", ",").split(",")
             if item.strip()
         }
         admin_openids = frozenset(
@@ -282,4 +313,27 @@ class Config:
             rewrite_enabled=_env_bool("QQBOT_REWRITE_ENABLED", True),
             recent_ttl=_env_int("QQBOT_RECENT_TTL", 86400),
             recent_max=_env_int("QQBOT_RECENT_MAX", 5000),
+            auto_answer=_env("QQBOT_AUTO_ANSWER", "off").lower(),
+            auto_groups=frozenset(auto_groups),
+            auto_delay=_env_int("QQBOT_AUTO_DELAY", 90),
+            auto_admin_delay=_env_int("QQBOT_AUTO_ADMIN_DELAY", 180),
+            auto_admin_takeover=_env_bool("QQBOT_AUTO_ADMIN_TAKEOVER", True),
+            auto_skip_admins=_env_bool("QQBOT_AUTO_SKIP_ADMINS", True),
+            auto_min_score=_env_float("QQBOT_AUTO_MIN_SCORE", 12.0),
+            auto_min_docs=_env_int("QQBOT_AUTO_MIN_DOCS", 2),
+            auto_max_chars=_env_int("QQBOT_AUTO_MAX_CHARS", 600),
+            auto_user_cooldown=_env_int("QQBOT_AUTO_USER_COOLDOWN", 600),
+            auto_group_gap=_env_int("QQBOT_AUTO_GROUP_GAP", 180),
+            auto_daily_group=_env_int("QQBOT_AUTO_DAILY_GROUP", 10),
+            auto_daily_user=_env_int("QQBOT_AUTO_DAILY_USER", 2),
+            auto_per_minute=_env_int("QQBOT_AUTO_PER_MINUTE", 1),
+            auto_quiet=_env("QQBOT_AUTO_QUIET"),
+            # 入群欢迎：不自己欢迎，蹭 Q群管家 的欢迎消息被动回一句（默认关）
+            welcome_reply=_env("QQBOT_WELCOME_REPLY", "off").lower(),
+            welcome_bot=_env(
+                "QQBOT_WELCOME_BOT", "B13DB866C00B9114BFD63E0725E6E0DE"
+            ),
+            welcome_text=_env("QQBOT_WELCOME_TEXT", DEFAULT_WELCOME_TEXT),
+            welcome_daily_group=_env_int("QQBOT_WELCOME_DAILY", 20),
+            welcome_gap=_env_int("QQBOT_WELCOME_GAP", 30),
         )

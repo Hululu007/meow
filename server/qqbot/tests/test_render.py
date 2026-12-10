@@ -88,5 +88,22 @@ class RenderTest(unittest.TestCase):
             render.render_png("x", font_path="/nonexistent.ttf", mono_path=MONO)
 
 
+class MergeTest(unittest.TestCase):
+    def test_merge_vertical_width(self):
+        import struct
+        import tempfile
+
+        from PIL import Image
+
+        top = render.render_png("测试", font_path=FONT, mono_path=MONO)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bottom.png"
+            Image.new("RGB", (200, 100), (255, 255, 255)).save(path)
+            data = render.merge_vertical(top, str(path))
+        width, height = struct.unpack(">II", data[16:24])
+        self.assertEqual(width, render.W)
+        self.assertGreater(height, 100)
+
+
 if __name__ == "__main__":
     unittest.main()

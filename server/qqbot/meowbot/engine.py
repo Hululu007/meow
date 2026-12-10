@@ -33,15 +33,25 @@ def _excerpt(body: str, limit: int = 220) -> str:
 
 
 class Engine:
-    def __init__(self, config, store: DocStore, facts: Facts):
+    def __init__(self, config, store: DocStore, facts: Facts, settings=None):
         self.config = config
         self.store = store
         self.facts = facts
+        self.settings = settings
         self.sessions = Sessions(max_turns=config.max_turns, ttl=config.session_ttl)
         self._rewrite_cache: dict[str, str] = {}
         self._llm_slots = threading.BoundedSemaphore(4)
         self.quota = Quota(config.daily_group_limit, config.daily_user_limit)
         self.toolbox = Toolbox(config, store)
+
+    def _sv(self, key: str, group: str, default):
+        """运行期配置（面板/群内命令可改），拿不到就退回 .env 默认值。"""
+        if self.settings is None:
+            return default
+        try:
+            return self.settings.value(key, group)
+        except Exception:
+            return default
 
     def _citations_pairs(self, sources) -> str:
         seen = set()
@@ -88,7 +98,7 @@ class Engine:
             "还不行就在群里 @ 维护者，把平台、版本和报错一起发出来。"
         )
 
-    def _answer_agent(self, group_openid, member_openid, question, images, history, key, meta):
+    def _answer_agent(self, group_openid, member_openid, question, images, history, key, meta, max_chars):
         include_code = self.toolbox.is_admin(member_openid) and bool(self.config.code_roots)
         tools = self.toolbox.schemas(include_code)
         system = (
@@ -155,14 +165,16 @@ class Engine:
             return None
 
         reply = format_reply(plainify(reply))
-        if len(reply) > self.config.max_chars:
-            reply = reply[: self.config.max_chars].rstrip() + "…"
+        if len(reply) > max_chars:
+            reply = reply[:max_chars].rstrip() + "…"
         text = reply + self._citations_pairs(sources)
         self.sessions.add(key, question, reply)
         meta["status"] = "agent"
         return Answer(text, meta)
 
-    def _build_query(self, question: str, history: list[dict], key: str) -> str:
+    def _build_query(
+        self, question: str, history: list[dict], key: str, rewrite_enabled: bool | None = None
+    ) -> str:
         follow_markers = ("这个", "那个", "它", "上面", "刚才", "还有", "再", "那")
         follow_up = len(question) <= 16 or any(m in question for m in follow_markers)
         if follow_up:
@@ -173,7 +185,10 @@ class Engine:
             if prev:
                 return f"{prev} {question}".strip()
         # 没有上下文可借时，短问/口语先改写成检索词（结果缓存，避免重复调用模型）
-        if self.config.rewrite_enabled and len(question) <= 30:
+        rewrite_on = (
+            self.config.rewrite_enabled if rewrite_enabled is None else bool(rewrite_enabled)
+        )
+        if rewrite_on and len(question) <= 30:
             rewritten = self._rewrite_cache.get(question)
             if rewritten is None:
                 rewritten = llm.rewrite_query(self.config, question, history)
@@ -185,7 +200,18 @@ class Engine:
                 return f"{rewritten} {question}"
         return question
 
-    def answer(self, group_openid: str, member_openid: str, question: str, images: list[str] | None = None) -> Answer:
+    def answer(
+        self,
+        group_openid: str,
+        member_openid: str,
+        question: str,
+        images: list[str] | None = None,
+        *,
+        count_quota: bool = True,
+        allow_agent: bool = True,
+        session_key: str | None = None,
+        min_score: float | None = None,
+    ) -> Answer:
         started = time.monotonic()
         question = (question or "").strip()
         images = images or []
@@ -208,18 +234,28 @@ class Engine:
             return Answer(fixed, meta)
 
         self.store.maybe_refresh()
-        key = Sessions.key(group_openid, member_openid)
+        key = session_key or Sessions.key(group_openid, member_openid)
         history = self.sessions.get(key)
-        search_query = self._build_query(question, history, key)
-        contexts = self.store.search(search_query, top_k=self.config.top_k)
+        rewrite = bool(
+            self._sv("rewrite_enabled", group_openid, self.config.rewrite_enabled)
+        )
+        search_query = self._build_query(question, history, key, rewrite_enabled=rewrite)
+        top_k = int(self._sv("top_k", group_openid, self.config.top_k))
+        contexts = self.store.search(search_query, top_k=top_k)
         # 记住本轮命中的片段，下一轮追问时带进检索（而不是只拼上一句问题）
         self.sessions.set_hits(key, [f"{c.title}：{c.body[:100]}" for c in contexts[:2]])
         meta["hits"] = len(contexts)
         meta["top"] = contexts[0].source if contexts else ""
+        meta["docs"] = len({c.source for c in contexts})
         top_score = max((c.score for c in contexts), default=0.0)
         meta["top_score"] = round(top_score, 2)
 
-        has_context = bool(contexts) and top_score >= self.config.min_score
+        threshold = float(
+            min_score
+            if min_score is not None
+            else self._sv("min_score", group_openid, self.config.min_score)
+        )
+        has_context = bool(contexts) and top_score >= threshold
         if not has_context and not images:
             meta["status"] = "no_hit"
             meta["total_ms"] = int((time.monotonic() - started) * 1000)
@@ -227,22 +263,38 @@ class Engine:
         if not has_context:
             contexts = []  # 图片优先：没有可靠文档时让模型只描述图片，不拿弱相关片段误导
 
-        if not self.quota.allow(group_openid, member_openid):
-            meta["status"] = "quota"
-            meta["total_ms"] = int((time.monotonic() - started) * 1000)
-            group_limit = self.config.daily_group_limit or "不限"
-            user_limit = self.config.daily_user_limit or "不限"
-            return Answer(
-                f"今天的提问次数已达上限（每群 {group_limit} / 每人 {user_limit}）。\n"
-                f"可以先看文档：{self.facts.faq}",
-                meta,
+        if count_quota:
+            self.quota.update(
+                int(
+                    self._sv(
+                        "daily_group_limit", group_openid, self.config.daily_group_limit
+                    )
+                ),
+                int(
+                    self._sv(
+                        "daily_user_limit", group_openid, self.config.daily_user_limit
+                    )
+                ),
             )
+            if not self.quota.allow(group_openid, member_openid):
+                meta["status"] = "quota"
+                meta["total_ms"] = int((time.monotonic() - started) * 1000)
+                group_limit = self.quota.group_limit or "不限"
+                user_limit = self.quota.user_limit or "不限"
+                return Answer(
+                    f"今天的提问次数已达上限（每群 {group_limit} / 每人 {user_limit}）。\n"
+                    f"可以先看文档：{self.facts.faq}",
+                    meta,
+                )
 
+        max_chars = int(self._sv("max_chars", group_openid, self.config.max_chars))
         llm_started = time.monotonic()
         is_admin = self.toolbox.is_admin(member_openid)
-        if self.config.agent_enabled and (has_context or images or (is_admin and self.config.code_roots)):
+        if allow_agent and self.config.agent_enabled and (
+            has_context or images or (is_admin and self.config.code_roots)
+        ):
             answer = self._answer_agent(
-                group_openid, member_openid, question, images, history, key, meta
+                group_openid, member_openid, question, images, history, key, meta, max_chars
             )
             if answer:
                 meta["total_ms"] = int((time.monotonic() - started) * 1000)
@@ -258,8 +310,8 @@ class Engine:
             return Answer(self._fallback(contexts), meta)
 
         reply = format_reply(plainify(reply))
-        if len(reply) > self.config.max_chars:
-            reply = reply[: self.config.max_chars].rstrip() + "…"
+        if len(reply) > max_chars:
+            reply = reply[:max_chars].rstrip() + "…"
         text = reply + self._citations(contexts)
 
         self.sessions.add(key, question, reply)

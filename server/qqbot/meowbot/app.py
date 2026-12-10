@@ -19,6 +19,7 @@ from botpy.message import GroupMessage
 from . import log as event_log
 from . import attachments as attach
 from . import render, richmedia, view, watchdog
+from .autoanswer import AutoAnswerer, AutoDecisionStore
 from .cache import CachedMessage, RecentMessages
 from .config import Config
 from .embed import Embedder
@@ -31,6 +32,7 @@ from .payload import msg_idx as payload_msg_idx
 from .payload import normalize_attachments, quoted_from_elements, reference
 from .ratelimit import Limiters
 from .retrieve import DocStore
+from .settings import SettingsStore
 from .text import split_reply
 from .unanswered import MissStore
 
@@ -150,6 +152,8 @@ class MeowClient(botpy.Client):
         feedback=None,
         misses=None,
         interactions=None,
+        settings=None,
+        auto=None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -161,6 +165,10 @@ class MeowClient(botpy.Client):
         self.feedback = feedback
         self.misses = misses
         self.interactions = interactions
+        self.settings = settings
+        self.auto = auto
+        if self.auto is not None:
+            self.auto.sender = self._send_auto
         self._notify_task = None
         self.seen = SeenSet()
         self.recent = RecentMessages(
@@ -185,7 +193,11 @@ class MeowClient(botpy.Client):
 
     async def on_group_add_robot(self, event):
         group_id = getattr(event, "group_openid", "") or ""
-        log.info("机器人入群 group=%s（可加入 QQBOT_GROUPS）", group_id)
+        operator = getattr(event, "op_member_openid", "") or ""
+        if group_id and operator and self.settings is not None:
+            # 入群操作人大概率是群主/管理员，记下来当本群 owner（面板可改）
+            self.settings.set_owner(group_id, operator)
+        log.info("机器人入群 group=%s op=%s（可加入 QQBOT_GROUPS）", group_id, operator[-6:] if operator else "-")
         event_log.event(event="group_added", group=group_id)
 
     async def on_group_del_robot(self, event):
@@ -194,7 +206,7 @@ class MeowClient(botpy.Client):
         event_log.event(event="group_removed", group=group_id)
 
     async def on_group_message_create(self, data):
-        # 全量消息模式：只有 mentions[].is_you 的消息才当 @ 处理，其余忽略。
+        # 全量消息模式：@bot 的走问答；其余先给自动答疑观察/排队。
         _dump_payload("GROUP_MESSAGE_CREATE", data)
         group_id = str((data or {}).get("group_openid") or "")
         if self.config.group_allowed(group_id):
@@ -207,6 +219,8 @@ class MeowClient(botpy.Client):
                 normalize_attachments((data or {}).get("attachments")),
                 payload_msg_idx(data),
             )
+        if self.auto is not None:
+            self.auto.observe(group_id, data or {})
         mentions = (data or {}).get("mentions") or []
         hit = next(
             (m for m in mentions if isinstance(m, dict) and m.get("is_you")),
@@ -214,6 +228,10 @@ class MeowClient(botpy.Client):
         )
         if not hit:
             log.debug("群消息（未@bot）group=%s", group_id)
+            if self.auto is not None and self.config.group_allowed(group_id):
+                handled = await self.auto.welcome(group_id, data or {})
+                if not handled:
+                    self.auto.consider(group_id, data or {})
             return
         if hit.get("scope") == "all":
             log.info("群@全体成员（不触发答疑）group=%s", group_id)
@@ -227,6 +245,26 @@ class MeowClient(botpy.Client):
     async def _send_active(self, group_openid: str, content: str):
         await self.api.post_group_message(group_openid=group_openid, msg_type=0, content=content)
 
+    def _setting(self, key: str, group: str, default):
+        """运行期配置（面板/群内命令可改），异常时退回 .env 默认值。"""
+        settings = getattr(self, "settings", None)
+        if settings is None:
+            return default
+        try:
+            return settings.value(key, group)
+        except Exception:
+            return default
+
+    async def _send_auto(self, raw: dict, text: str, question: str, status: str) -> str:
+        """自动答疑的发送入口：复用 _send，被动回复原消息（不占主动额度）。"""
+        data = raw or {}
+        message = GroupMessage(self.api, data.get("id"), data)
+        message.content = re.sub(r"<@[^>]+>", "", str(message.content or "")).strip()
+        # 入群欢迎只发一条短文本，不渲染卡片图
+        return await self._send(
+            message, text, question, status, prefer_image=status != "welcome"
+        )
+
     async def _send(
         self,
         message: GroupMessage,
@@ -237,9 +275,12 @@ class MeowClient(botpy.Client):
     ) -> str:
         tried_image = False
         start_seq = 1
-        if prefer_image and render.want_image(
-            text, self.config.image_reply, self.config.image_min_chars
-        ):
+        group = message.group_openid
+        image_reply = self._setting("image_reply", group, self.config.image_reply)
+        image_min = int(
+            self._setting("image_min_chars", group, self.config.image_min_chars)
+        )
+        if prefer_image and render.want_image(text, image_reply, image_min):
             # 图片占 msg_seq=1；即使发图失败也从未占用过的 2 开始，避免“重复发送”
             tried_image = True
             start_seq = 2
@@ -248,7 +289,9 @@ class MeowClient(botpy.Client):
         # 文本兜底时补一句评价指引：群友不知道可以引用回复发「赞/踩」
         if question and status not in ("quota", "blocked", "empty"):
             text = f"{text}\n\n（引用本条回复发「赞」或「踩」可评价）"
-        segments = split_reply(text, self.config.segment_len, self.config.max_segments)
+        segment_len = int(self._setting("segment_len", group, self.config.segment_len))
+        max_segments = int(self._setting("max_segments", group, self.config.max_segments))
+        segments = split_reply(text, segment_len, max_segments)
         sent_any = False
         for seq, segment in enumerate(segments, start_seq):
             try:
@@ -456,6 +499,23 @@ class MeowClient(botpy.Client):
                 )
                 return
 
+            # 群内配置命令：管理员/群主可用（自动答 开/关/延迟/上限…）
+            auto = getattr(self, "auto", None)
+            if auto is not None:
+                reply = auto.command(group_id, member_id, user_question)
+                if reply:
+                    await self._send(message, reply, prefer_image=False)
+                    event_log.event(event="auto_command", group=group_id, user=member_id)
+                    if self.interactions:
+                        self.interactions.record(
+                            group=group_id,
+                            user=member_id,
+                            question=user_question,
+                            status="command",
+                            delivery="text",
+                        )
+                    return
+
             # 管理员手动提 issue：@MeowBot 提issue <问题>
             if self.engine.toolbox.is_admin(member_id):
                 m = re.match(r"^提\s*issue\s+(.+)$", user_question, re.I)
@@ -550,6 +610,12 @@ class MeowClient(botpy.Client):
                 )
 
             if status == "no_hit" and self.misses:
+                if self.settings is not None:
+                    # 面板/群内命令可随时开关自动提 issue 与当天上限
+                    self.misses.enabled = bool(
+                        self.settings.value("issue_enabled", group_id)
+                    )
+                    self.misses.daily = int(self.settings.value("issue_daily", group_id))
                 record = self.misses.record(
                     group_id,
                     user_question or question,
@@ -694,7 +760,8 @@ def main():
         raise SystemExit(f"文档目录没有可索引的 .md：{docs_root}")
 
     facts = Facts(config.group_no, config.site_base, config.version)
-    engine = Engine(config, store, facts)
+    settings = SettingsStore(config.state_dir / "settings.sqlite3", config)
+    engine = Engine(config, store, facts, settings=settings)
     limiter = Limiters(
         group_rate=config.group_rate,
         group_burst=config.group_burst,
@@ -703,6 +770,7 @@ def main():
     )
     feedback = FeedbackStore(config.state_dir / "feedback.sqlite3")
     interactions = InteractionStore(config.state_dir / "console.sqlite3")
+    decisions = AutoDecisionStore(config.state_dir / "auto.sqlite3")
     misses = MissStore(
         config.state_dir / "unanswered.sqlite3",
         enabled=config.issue_enabled,
@@ -726,6 +794,17 @@ def main():
     status.miss_store = misses
     status.feedback_store = feedback
     status.interactions = interactions
+    status.settings = settings
+    auto = AutoAnswerer(
+        config,
+        settings,
+        engine,
+        decisions,
+        interactions=interactions,
+        feedback=feedback,
+        status=status,
+    )
+    status.auto = auto
     view.start(config, status)
     notifier = Notifier(config, status)
     if misses.enabled and misses.token:
@@ -746,6 +825,8 @@ def main():
         feedback=feedback,
         misses=misses,
         interactions=interactions,
+        settings=settings,
+        auto=auto,
         intents=botpy.Intents(public_messages=True),
     )
     client.run(appid=config.appid, secret=config.secret)
