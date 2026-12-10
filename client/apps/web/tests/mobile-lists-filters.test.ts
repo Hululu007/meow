@@ -122,3 +122,30 @@ describe('片库页：面包屑折叠', () => {
     expect(view).toMatch(/onPrev[\s\S]{0,240}back\(\)/)
   })
 })
+
+describe('首页：竖屏左右滑动切换分类', () => {
+  const view = read('views/HomeView.vue')
+
+  it('复用 useSwipeTabs，且只在竖屏 / 多分类 / 非加载中启用', () => {
+    expect(view).toContain('useSwipeTabs(rootEl')
+    expect(view).toContain('isLandscapeViewport')
+    expect(view).toMatch(/enabled:\s*\(\)\s*=>[\s\S]{0,160}classes\.value\.length > 1/)
+    expect(view).toContain('!loading.value')
+  })
+
+  it('右滑上一类、左滑下一类，到头不越界', () => {
+    expect(view).toContain('function stepClass(delta: number)')
+    expect(view).toMatch(/onPrev:\s*\(\)\s*=>\s*stepClass\(-1\)/)
+    expect(view).toMatch(/onNext:\s*\(\)\s*=>\s*stepClass\(1\)/)
+    expect(view).toContain('j < 0 || j >= classes.value.length')
+  })
+})
+
+describe('竖屏顶栏：搜索框吃满剩余宽度', () => {
+  const header = read('components/layout/AppHeader.vue')
+
+  it('窄屏取消 15rem 上限（否则搜索框右侧留空洞）', () => {
+    expect(header).toContain('max-sm:max-w-none')
+    expect(header).toContain('max-sm:flex-1')
+  })
+})

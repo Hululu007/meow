@@ -523,7 +523,7 @@ function pickSite(key: string) {
     <button
       v-if="!isSearchPage"
       type="button"
-      data-tv-search class="ml-auto flex h-9 w-full min-w-0 max-w-[15rem] shrink items-center gap-2 rounded-full border border-line bg-card px-3 text-left text-[13px] text-ink-3 transition hover:border-accent/40 max-sm:flex-1 sm:max-w-[8.5rem] md:w-[8.5rem] md:max-w-[8.5rem] lg:w-[12rem] lg:max-w-[12rem]"
+      data-tv-search class="ml-auto flex h-9 w-full min-w-0 max-w-[15rem] shrink items-center gap-2 rounded-full border border-line bg-card px-3 text-left text-[13px] text-ink-3 transition hover:border-accent/40 max-sm:max-w-none max-sm:flex-1 sm:max-w-[8.5rem] md:w-[8.5rem] md:max-w-[8.5rem] lg:w-[12rem] lg:max-w-[12rem]"
       title="搜索"
       aria-label="搜索"
       @click="goSearch()"
