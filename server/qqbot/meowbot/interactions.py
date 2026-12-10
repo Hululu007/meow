@@ -40,18 +40,31 @@ class InteractionStore:
                 delivery     TEXT NOT NULL DEFAULT '',
                 quote        TEXT NOT NULL DEFAULT '',
                 note         TEXT NOT NULL DEFAULT '',
-                answer       TEXT NOT NULL DEFAULT ''
+                answer       TEXT NOT NULL DEFAULT '',
+                reply_id     TEXT NOT NULL DEFAULT '',
+                card_path    TEXT NOT NULL DEFAULT '',
+                top_score    REAL NOT NULL DEFAULT 0,
+                docs         INTEGER NOT NULL DEFAULT 0,
+                reason       TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_interactions_ts ON interactions(ts);
             """
         )
         self._db.commit()
         # 老库补列（CREATE TABLE IF NOT EXISTS 不会改已有表）
-        try:
-            self._db.execute("ALTER TABLE interactions ADD COLUMN answer TEXT NOT NULL DEFAULT ''")
-            self._db.commit()
-        except sqlite3.Error:
-            pass
+        for ddl in (
+            "ALTER TABLE interactions ADD COLUMN answer TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE interactions ADD COLUMN reply_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE interactions ADD COLUMN card_path TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE interactions ADD COLUMN top_score REAL NOT NULL DEFAULT 0",
+            "ALTER TABLE interactions ADD COLUMN docs INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE interactions ADD COLUMN reason TEXT NOT NULL DEFAULT ''",
+        ):
+            try:
+                self._db.execute(ddl)
+                self._db.commit()
+            except sqlite3.Error:
+                pass
 
     def record(
         self,
@@ -71,13 +84,19 @@ class InteractionStore:
         quote: str = "",
         note: str = "",
         answer: str = "",
+        reply_id: str = "",
+        card_path: str = "",
+        top_score: float = 0.0,
+        docs: int = 0,
+        reason: str = "",
     ) -> None:
         try:
             with self._lock:
                 self._db.execute(
                     "INSERT INTO interactions(ts, group_openid, user_openid, question, status, tools,"
-                    " hits, top, llm_ms, total_ms, reply_len, images, delivery, quote, note, answer)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " hits, top, llm_ms, total_ms, reply_len, images, delivery, quote, note, answer,"
+                    " reply_id, card_path, top_score, docs, reason)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         time.time(),
                         group or "",
@@ -94,7 +113,12 @@ class InteractionStore:
                         delivery or "",
                         quote or "",
                         note or "",
-                        (answer or "")[:800],
+                        (answer or "")[:2000],
+                        reply_id or "",
+                        card_path or "",
+                        float(top_score or 0),
+                        int(docs or 0),
+                        reason or "",
                     ),
                 )
                 self._db.commit()
@@ -119,18 +143,41 @@ class InteractionStore:
         try:
             with self._lock:
                 rows = self._db.execute(
-                    "SELECT ts, group_openid, user_openid, question, status, tools, hits, top,"
-                    " llm_ms, total_ms, reply_len, images, delivery, quote, note, answer"
+                    "SELECT id, ts, group_openid, user_openid, question, status, tools, hits, top,"
+                    " llm_ms, total_ms, reply_len, images, delivery, quote, note, answer,"
+                    " reply_id, card_path, top_score, docs, reason"
                     " FROM interactions ORDER BY ts DESC LIMIT ?",
                     (max(1, min(200, limit)),),
                 ).fetchall()
         except sqlite3.Error:
             return []
         keys = (
-            "ts", "group", "user", "question", "status", "tools", "hits", "top",
+            "id", "ts", "group", "user", "question", "status", "tools", "hits", "top",
             "llm_ms", "total_ms", "reply_len", "images", "delivery", "quote", "note", "answer",
+            "reply_id", "card_path", "top_score", "docs", "reason",
         )
         return [dict(zip(keys, row)) for row in rows]
+
+    def get(self, interaction_id: int) -> dict | None:
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT id, ts, group_openid, user_openid, question, status, tools, hits, top,"
+                    " llm_ms, total_ms, reply_len, images, delivery, quote, note, answer,"
+                    " reply_id, card_path, top_score, docs, reason"
+                    " FROM interactions WHERE id=?",
+                    (int(interaction_id),),
+                ).fetchone()
+        except (sqlite3.Error, TypeError, ValueError):
+            return None
+        if not row:
+            return None
+        keys = (
+            "id", "ts", "group", "user", "question", "status", "tools", "hits", "top",
+            "llm_ms", "total_ms", "reply_len", "images", "delivery", "quote", "note", "answer",
+            "reply_id", "card_path", "top_score", "docs", "reason",
+        )
+        return dict(zip(keys, row))
 
     def users(self, group: str, limit: int = 30) -> list[dict]:
         """本群最近发言成员（面板选群主用；只给 openid，不暴露昵称）。"""

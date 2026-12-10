@@ -90,6 +90,26 @@ class FeedbackStore:
             log.warning("反馈写入失败：%s", exc)
             return None
 
+    def for_answer(self, group: str, bot_mid: str) -> dict:
+        """控制台详情用：某条回答的赞/踩票与投票人（只给 openid 后 6 位由前端处理）。"""
+        if not group or not bot_mid:
+            return {"up": 0, "down": 0, "items": []}
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT vote, voter, ts FROM votes"
+                    " WHERE group_openid=? AND bot_msg_id=? ORDER BY ts",
+                    (group, bot_mid),
+                ).fetchall()
+        except sqlite3.Error:
+            return {"up": 0, "down": 0, "items": []}
+        items = [{"vote": r[0], "voter": r[1], "ts": r[2]} for r in rows]
+        return {
+            "up": sum(1 for item in items if item["vote"] == "up"),
+            "down": sum(1 for item in items if item["vote"] == "down"),
+            "items": items,
+        }
+
     def stats(self) -> dict:
         try:
             with self._lock:

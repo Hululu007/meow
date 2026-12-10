@@ -78,6 +78,9 @@ class ViewPageTest(unittest.TestCase):
             group="g1", user="u1", question="飞牛怎么安装应用", status="agent",
             tools="search_docs", hits=2, top="guide/fnos.md", total_ms=8200,
             reply_len=543, delivery="image", quote="idx",
+            answer="这是回答全文", reply_id="m1",
+            card_path="/app/state/cards/abc.png", top_score=18.4, docs=2,
+            reason="ok",
         )
         self.status.feedback_store.record_answer("g1", "m1", "飞牛怎么安装应用", "agent")
         self.status.feedback_store.vote("g1", "m1", "u1", "up")
@@ -92,6 +95,10 @@ class ViewPageTest(unittest.TestCase):
             self.assertIn("问答", page)
         qa = _page(self.status, "qa")
         self.assertIn("飞牛怎么安装应用", qa)
+        self.assertIn("这是回答全文", qa)
+        self.assertIn("openDetail", qa)
+        self.assertIn("/card/abc.png", qa)
+        self.assertIn("data-id=", qa)
         self.assertIn("查文档回答", qa)
         self.assertIn("图片", qa)
         miss = _page(self.status, "miss")

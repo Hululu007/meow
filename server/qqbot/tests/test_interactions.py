@@ -51,6 +51,29 @@ class InteractionStoreTest(unittest.TestCase):
         self.store.record(group="g", user="u", question="second", status="agent")
         self.assertEqual(self.store.recent(1)[0]["question"], "second")
 
+    def test_detail_fields(self):
+        self.store.record(
+            group="g1",
+            user="u1",
+            question="怎么导入源包",
+            status="agent",
+            answer="回答" * 1500,
+            reply_id="m1",
+            card_path="/app/state/cards/abc.png",
+            top_score=18.4,
+            docs=2,
+            reason="ok",
+        )
+        item = self.store.recent(1)[0]
+        self.assertEqual(item["reply_id"], "m1")
+        self.assertEqual(len(item["answer"]), 2000)
+        self.assertEqual(item["top_score"], 18.4)
+        self.assertEqual(item["docs"], 2)
+        got = self.store.get(item["id"])
+        self.assertIsNotNone(got)
+        self.assertEqual(got["card_path"], "/app/state/cards/abc.png")
+        self.assertEqual(got["reason"], "ok")
+
     def test_users_for_owner_picker(self):
         self.store.record(group="g1", user="u1", question="a", status="agent")
         self.store.record(group="g1", user="u1", question="b", status="agent")

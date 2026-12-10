@@ -40,6 +40,14 @@ class FeedbackStoreTest(unittest.TestCase):
         self.assertEqual((stats["up"], stats["down"]), (1, 1))
         self.assertEqual(stats["rate"], 0.5)
 
+    def test_for_answer(self):
+        self.store.record_answer("g", "m1", "怎么导入源包", "agent")
+        self.store.vote("g", "m1", "u1", "up")
+        self.store.vote("g", "m1", "u2", "down")
+        data = self.store.for_answer("g", "m1")
+        self.assertEqual((data["up"], data["down"]), (1, 1))
+        self.assertEqual(len(data["items"]), 2)
+
     def test_worst_questions(self):
         self.store.record_answer("g", "m1", "转码失败", "no_hit")
         self.store.record_answer("g", "m2", "转码失败", "no_hit")

@@ -67,7 +67,7 @@ class HandlerTest(unittest.IsolatedAsyncioTestCase):
 
         sent = []
 
-        async def fake_send(message, text, question="", status="", prefer_image=True):
+        async def fake_send(message, text, question="", status="", prefer_image=True, meta=None):
             sent.append(text)
             return "text"
 

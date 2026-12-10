@@ -272,6 +272,7 @@ class MeowClient(botpy.Client):
         question: str = "",
         status: str = "",
         prefer_image: bool = True,
+        meta: dict | None = None,
     ) -> str:
         tried_image = False
         start_seq = 1
@@ -284,7 +285,7 @@ class MeowClient(botpy.Client):
             # 图片占 msg_seq=1；即使发图失败也从未占用过的 2 开始，避免“重复发送”
             tried_image = True
             start_seq = 2
-            if await self._send_image(message, text, question, status):
+            if await self._send_image(message, text, question, status, meta=meta):
                 return "image"
         # 文本兜底时补一句评价指引：群友不知道可以引用回复发「赞/踩」
         if question and status not in ("quota", "blocked", "empty"):
@@ -304,6 +305,8 @@ class MeowClient(botpy.Client):
                     else ""
                 )
                 if sent_id:
+                    if meta is not None and not meta.get("reply_id"):
+                        meta["reply_id"] = sent_id
                     self.recent.put(message.group_openid, sent_id, "bot", segment, (), ref_idx)
                     if self.feedback and question:
                         self.feedback.record_answer(message.group_openid, sent_id, question, status)
@@ -316,7 +319,12 @@ class MeowClient(botpy.Client):
         return "text_fallback" if tried_image else "text"
 
     async def _send_image(
-        self, message: GroupMessage, text: str, question: str, status: str
+        self,
+        message: GroupMessage,
+        text: str,
+        question: str,
+        status: str,
+        meta: dict | None = None,
     ) -> bool:
         """渲染 → 上传 → msg_type=7；任何一步失败返回 False，由调用方回退文本。"""
         try:
@@ -349,6 +357,9 @@ class MeowClient(botpy.Client):
         if sent_id:
             # 卡片图落盘：群友引用这张图问“图片是什么内容”时，直接把原图再喂给模型
             local_path = self._save_card(sent_id, png)
+            if meta is not None:
+                meta["reply_id"] = sent_id
+                meta["card_path"] = local_path
             attachments = (
                 (
                     {
@@ -582,6 +593,7 @@ class MeowClient(botpy.Client):
                 None, self.engine.answer, group_id, member_id, question, images
             )
             status = answer.meta.get("status") or ""
+            send_meta: dict = {}
             delivery = await self._send(
                 message,
                 answer.text,
@@ -589,6 +601,7 @@ class MeowClient(botpy.Client):
                 status,
                 # 配额/拒答/空问题这类一句话提示保持文本，避免“已到上限”也发一张图
                 prefer_image=status not in ("quota", "blocked", "empty"),
+                meta=send_meta,
             )
 
             if self.interactions:
@@ -607,6 +620,11 @@ class MeowClient(botpy.Client):
                     delivery=delivery,
                     quote=via,
                     answer=answer.text,
+                    reply_id=str(send_meta.get("reply_id") or ""),
+                    card_path=str(send_meta.get("card_path") or ""),
+                    top_score=float(answer.meta.get("top_score") or 0),
+                    docs=int(answer.meta.get("docs") or 0),
+                    reason=str(answer.meta.get("reason") or ""),
                 )
 
             if status == "no_hit" and self.misses:

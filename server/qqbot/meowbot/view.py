@@ -409,6 +409,54 @@ loadAll().catch(e => { $('#global-form').textContent = '加载失败：' + e.mes
 """
 
 
+DETAIL_JS = r"""
+function escHtml(v){ return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function openDetail(id){
+  const mask = document.getElementById('detail-mask');
+  const body = document.getElementById('detail-body');
+  mask.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  body.innerHTML = '<p class="muted">加载中…</p>';
+  try {
+    const r = await fetch('/api/interaction/' + id);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const fbItems = (d.feedback && d.feedback.items) || [];
+    const fb = fbItems.length
+      ? fbItems.map(v => `${v.vote === 'up' ? '👍' : '👎'} ${escHtml((v.voter || '').slice(-6))}`).join('、')
+      : '无';
+    const img = d.card_url ? `<img class="detail-img" src="${d.card_url}" alt="回答卡片">` : '';
+    body.innerHTML = `
+      <div class="detail-meta">${escHtml(d.ts_text)} · ${escHtml(d.group_name)} · ${escHtml(d.status_label)} · ${escHtml(d.delivery_label)}</div>
+      <h4>问题</h4><pre class="detail-text">${escHtml(d.question)}</pre>
+      <h4>回答</h4><pre class="detail-text">${escHtml(d.answer || '（未记录）')}</pre>
+      ${img}
+      <h4>指标</h4>
+      <div class="kv detail-kv">
+        <div><span>用户</span><b>${escHtml(d.user_tail)}</b></div>
+        <div><span>工具</span><b>${escHtml(d.tools || '无')}</b></div>
+        <div><span>命中文档</span><b>${escHtml(d.top || '无')}</b></div>
+        <div><span>检索分</span><b>${d.top_score ? d.top_score.toFixed(1) : '-'}</b></div>
+        <div><span>命中篇数</span><b>${d.docs || '-'}</b></div>
+        <div><span>耗时</span><b>${(d.total_ms / 1000).toFixed(1)}s（模型 ${(d.llm_ms / 1000).toFixed(1)}s）</b></div>
+        <div><span>回复长度</span><b>${d.reply_len} 字</b></div>
+        <div><span>引用</span><b>${escHtml(d.quote || '-')}</b></div>
+        <div><span>反馈</span><b>${fb}</b></div>
+      </div>
+      <details><summary>原始 JSON</summary><pre class="detail-json">${escHtml(JSON.stringify(d.raw, null, 2))}</pre></details>
+    `;
+  } catch (e) {
+    body.innerHTML = '<p class="err">加载失败：' + escHtml(e.message) + '</p>';
+  }
+}
+function closeDetail(){
+  document.getElementById('detail-mask').classList.remove('open');
+  document.body.style.overflow = '';
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDetail(); });
+"""
+
+
 def _page(status: Status, tab: str = "overview") -> str:
     snap = status.snapshot()
     today = snap.get("today") or {}
@@ -452,20 +500,41 @@ def _page(status: Status, tab: str = "overview") -> str:
                 f"{it['total_ms'] / 1000:.1f}s",
                 f"回复 {it['reply_len']} 字",
             ]
+            if it.get("top_score"):
+                meta.append(f"score {it['top_score']:.1f}")
+            if it.get("docs"):
+                meta.append(f"命中 {it['docs']} 篇")
             if it["images"]:
                 meta.append(f"图片附件 {it['images']}")
             if it["quote"]:
                 meta.append(f"引用 {it['quote']}")
             if it["note"]:
                 meta.append(html.escape(it["note"]))
+            answer = (it.get("answer") or "").strip()
+            preview = (
+                _q(answer, 120)
+                if answer
+                else '<span class="muted">（未记录回答）</span>'
+            )
+            thumb = ""
+            if it.get("card_path"):
+                name = Path(it["card_path"]).name
+                if name:
+                    thumb = (
+                        f'<img class="thumb" src="/card/{quote(name)}"'
+                        ' loading="lazy" alt="">'
+                    )
             out.append(
-                '<div class="qa">'
+                f'<div class="qa qa-click" data-id="{it["id"]}"'
+                f' onclick="openDetail({it["id"]})">'
+                f"{thumb}"
                 f'<div class="qa-top"><span class="t">{_ts(it["ts"])}</span>'
                 f'<span class="g">{html.escape(_group_name(it["group"]))}</span>'
                 f"{_badge(it['status'])}"
                 f'<span class="d">{html.escape(_delivery(it["delivery"]))}</span>'
                 f'<span class="u">用户 {html.escape(_user_tag(it["user"]))}</span></div>'
                 f'<div class="q">{_q(it["question"])}</div>'
+                f'<div class="a">{preview}</div>'
                 f'<div class="meta">{" · ".join(meta)}</div>'
                 "</div>"
             )
@@ -700,6 +769,14 @@ def _page(status: Status, tab: str = "overview") -> str:
         + (f'<p class="err">{html.escape(snap["last_error"])}</p>' if snap["last_error"] else "")
     )
 
+    detail_html = """
+<div id="detail-mask" class="detail-mask" onclick="if(event.target===this)closeDetail()">
+  <aside class="detail-panel">
+    <div class="detail-head"><b>问答详情</b><button onclick="closeDetail()">关闭</button></div>
+    <div id="detail-body" class="detail-body"></div>
+  </aside>
+</div>
+"""
     sections = {
         "overview": overview,
         "qa": qa,
@@ -769,6 +846,21 @@ legend{{color:#a9b8c7;padding:0 6px}}
 .f input[type=checkbox]{{width:18px;height:18px;align-self:flex-start}}
 .row{{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}}
 .row select{{background:#0a0f14;border:1px solid var(--line);border-radius:6px;color:var(--ink);padding:6px 8px}}
+.qa-click{{cursor:pointer}}
+.qa-click:hover{{border-color:#2f4054}}
+.qa .a{{color:#b7c7d6;font-size:13px;margin:2px 0 4px;line-height:1.5}}
+.thumb{{float:right;width:72px;height:72px;object-fit:cover;border-radius:8px;margin:0 0 6px 10px;border:1px solid var(--line)}}
+.detail-mask{{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;z-index:50}}
+.detail-mask.open{{display:block}}
+.detail-panel{{position:absolute;right:0;top:0;bottom:0;width:min(620px,100%);background:var(--bg);border-left:1px solid var(--line);display:flex;flex-direction:column}}
+.detail-head{{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid var(--line)}}
+.detail-body{{overflow:auto;padding:14px 16px 30px}}
+.detail-meta{{color:var(--muted);font-size:12px;margin-bottom:8px}}
+.detail-body h4{{font-size:13px;color:#a9b8c7;margin:16px 0 6px}}
+.detail-text{{white-space:pre-wrap;background:#0a0f14;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px;line-height:1.6;margin:0}}
+.detail-img{{max-width:100%;border-radius:10px;border:1px solid var(--line);margin:8px 0}}
+.detail-kv{{grid-template-columns:1fr 1fr}}
+.detail-json{{max-height:300px;white-space:pre-wrap}}
 </style>
 <header>
   <div class="brand"><i></i>MeowBot 控制台<span class="ver">v{html.escape(snap['version'])}</span></div>
@@ -780,6 +872,8 @@ legend{{color:#a9b8c7;padding:0 6px}}
 </header>
 <nav>{tab_html}</nav>
 {body}
+{detail_html}
+<script>{DETAIL_JS}</script>
 <p class="muted" style="margin-top:28px">控制台 · 设置页可写，其余只读 · 问答原文只存在本地 state/console.sqlite3 · 日志：{html.escape(str(status.log_path))}</p>
 """
 
@@ -840,6 +934,14 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_bytes(self, code: int, data: bytes, ctype: str):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "private, max-age=3600")
             self.end_headers()
             self.wfile.write(data)
 
@@ -910,6 +1012,71 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
                     json.dumps(data, ensure_ascii=False),
                     "application/json; charset=utf-8",
                 )
+            elif parsed.path.startswith("/api/interaction/"):
+                try:
+                    iid = int(parsed.path.rsplit("/", 1)[1])
+                except ValueError:
+                    self._send(404, "not found", "text/plain; charset=utf-8")
+                    return
+                item = (
+                    status.interactions.get(iid)
+                    if status.interactions is not None
+                    else None
+                )
+                if not item:
+                    self._send(
+                        404,
+                        json.dumps({"error": "not found"}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
+                    return
+                item["group_name"] = _group_name(item["group"])
+                item["status_label"] = STATUS_LABEL.get(
+                    item["status"], (item["status"], "")
+                )[0]
+                item["delivery_label"] = _delivery(item["delivery"])
+                item["ts_text"] = _ts(item["ts"])
+                item["user_tail"] = _user_tag(item["user"])
+                card = item.get("card_path") or ""
+                item["card_url"] = "/card/" + quote(Path(card).name) if card else ""
+                item["feedback"] = (
+                    status.feedback_store.for_answer(item["group"], item["reply_id"])
+                    if status.feedback_store is not None
+                    else {"up": 0, "down": 0, "items": []}
+                )
+                item["raw"] = {
+                    key: value
+                    for key, value in item.items()
+                    if key
+                    not in (
+                        "group_name",
+                        "status_label",
+                        "delivery_label",
+                        "ts_text",
+                        "user_tail",
+                        "card_url",
+                        "feedback",
+                        "raw",
+                    )
+                }
+                self._send(
+                    200,
+                    json.dumps(item, ensure_ascii=False),
+                    "application/json; charset=utf-8",
+                )
+            elif parsed.path.startswith("/card/"):
+                name = Path(unquote(parsed.path[len("/card/") :])).name
+                if not name or name.startswith("."):
+                    self._send(404, "not found", "text/plain; charset=utf-8")
+                    return
+                card_path = Path(status.config.state_dir) / "cards" / name
+                try:
+                    data = card_path.read_bytes()
+                except OSError:
+                    self._send(404, "not found", "text/plain; charset=utf-8")
+                    return
+                ctype = "image/png" if name.lower().endswith(".png") else "image/jpeg"
+                self._send_bytes(200, data, ctype)
             elif parsed.path == "/logs":
                 lines = max(1, min(1000, int(query.get("lines", ["200"])[0] or 200)))
                 text = "\n".join(_tail(status.log_path.with_suffix(".log"), lines))
