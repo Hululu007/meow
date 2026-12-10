@@ -228,9 +228,8 @@
 ### 11.3 已知限制（未做/待补）
 
 1. **网页播放器始终经后端中转**：这是现有防盗链/302/CORS 设计，不是可选项；`playViaProxy` 只决定原生播放器是否加入中转。
-2. **Rust `egress` 单测**：同 crate 的测试二进制会链 Tauri，本机跑不起来（仓库记忆里的 `STATUS_ENTRYPOINT_NOT_FOUND`）。已用独立 harness 直接 include `egress.rs` 跑纯函数 + 真实 curl，结果见 §11.5；未接入构建流水线。
-3. **policy.json 权限**：`DataPaths.write` 对 policy.json 调 `File.setReadable/Writable(ownerOnly)`；POSIX 上生效，Windows 上是空操作，未在 Linux 容器里单独验权限位。
-4. **`playViaProxy` 的端到端**：已验证原生播放器可播放 `/api/proxy/stream` 地址且后端走代理；但"设置页开关→PlayView 自动包中转"这一步只做了 UI/策略联动与代码审查，未在真机上点开播放页复验。
+2. **iOS 未实测**：iOS 的 VLCKit 分支走同一套 `nativePlayUrl()`，但本轮没有 iOS 真机，未复验。
+3. **Rust `egress` 单测**：同 crate 的测试二进制会链 Tauri，本机跑不起来（仓库记忆里的 `STATUS_ENTRYPOINT_NOT_FOUND`）。已用独立 harness 直接 include `egress.rs` 跑纯函数 + 真实 curl，结果见 §11.5；未接入构建流水线。
 
 ### 11.4 P2 验收记录（2026-12-10 追加）
 
@@ -247,7 +246,7 @@
 | 桌面端 | ✅（编译） | `cargo check --target x86_64-pc-windows-gnu` 通过；`egress` 单测已编译，但本机 GNU 测试进程因 `STATUS_DLL_NOT_FOUND` 无法启动（环境问题，未计入门禁） |
 | fpk meowd | ✅ | `cargo check --target x86_64-unknown-linux-musl` 通过 |
 
-未做端到端验证的部分：PC 完整应用内「检查更新/装插件」流程（已用真实 curl harness 验证代理参数与链路，见 §11.5）。
+未做端到端验证的部分：iOS 真机（无设备）。
 
 ### 11.5 P2 补强验收（2026-12-10 晚，.77 MuMu TV）
 
@@ -266,3 +265,6 @@
 | Docker env 透传 | ✅（语法） | 四个 compose 文件 `docker compose config --quiet` 全 0；`HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY` 已合并进 apiserver/drpy/pyrt |
 | `/api/policy` 凭据 | ✅ | GET 回 `http://user:***@...` + `passwordSet:true`；把脱敏值原样 POST 回去后，`policy.json` 里仍是原始密码 |
 | `/api/proxy/test` 破坏面 | ✅ | 字面内网目标 400；域名解析复核只挡回环/RFC1918/链路本地，fake-ip（198.18/15）不再误杀（HLS 域名从被拒变为 200） |
+| `playViaProxy` 全链路 | ✅ | 同一播放页点「用原生播放器打开」：开= `MeowNative open host=192.168.1.2 proxy=true`；关= `open host=invalid.example proxy=false` |
+| PC Tauri 更新/插件 curl | ✅ | `app_update_manifest_text` 拉 baidu 返回 `ok:2349`；代理日志 `CONNECT www.baidu.com:443`；GitHub API 请求同样出现 `CONNECT api.github.com:443` |
+| policy.json 权限 | ✅ | Linux 容器内 `ls -l` → `-rw------- 1 root root` |

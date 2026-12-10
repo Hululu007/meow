@@ -145,6 +145,16 @@ public class NativePlayerActivity extends Activity {
             finish();
             return;
         }
+        /*
+         * 只记 scheme/host 与是否经后端中转，不带 query（源地址可能含 token）。
+         * 排障「原生播放器到底拿的是直链还是 /api/proxy/stream」时唯一线索。
+         */
+        try {
+            android.net.Uri uu = android.net.Uri.parse(url);
+            android.util.Log.i("MeowNative", "open host=" + uu.getHost()
+                    + " proxy=" + url.contains("/api/proxy/stream"));
+        } catch (Throwable ignored) {
+        }
         String title = getIntent().getStringExtra(EXTRA_TITLE);
         long startMs = getIntent().getLongExtra(EXTRA_POSITION_MS, 0L);
         float dmOpacity = 0.9f, dmScale = 1f, dmArea = 0.7f;
