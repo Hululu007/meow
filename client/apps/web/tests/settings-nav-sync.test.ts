@@ -199,6 +199,13 @@ describe('片库页自己带增删改入口', () => {
     expect(LIB_VIEW).toMatch(/saveLibrary/)
   })
 
+  it('编辑 / 删除挂在每个片库区块标题右侧，不再有顶部「已配置」重复列表', () => {
+    // 2026-12-10 用户口径：顶部那条「已配置」与下方内容两张皮，管理入口跟着区块走
+    expect(LIB_VIEW).toMatch(/@click="goEdit\(top\.id/)
+    expect(LIB_VIEW).toMatch(/@click="removeLib\(top\.id/)
+    expect(LIB_VIEW).not.toContain('>已配置<')
+  })
+
   it('编辑复用同一个弹框（edit-id），不另起一套表单', () => {
     // 2026-11-18 起添加/编辑改成片库页原位弹框，不再走 /library/add 路由
     expect(LIB_VIEW).toContain('addEditId.value = id')

@@ -19257,11 +19257,11 @@ public class ApiServer {
             } else if (usable == 0) {
                 // 有自带源包的仓：别再说"一个都加载不了"（切过去就是另一套包）
                 o.put("hint", ownJarGap
-                        ? "按现在的源包，这个仓 0 站能用 —— 切过去会换源包"
+                        ? "按现在的源包，这个仓 0 站能用"
                         : "这个仓的站点现在一个都加载不了");
             } else if (usable < 5) {
                 o.put("hint", ownJarGap
-                        ? ("按现在的源包只有 " + usable + " 站能用；切过去会换源包")
+                        ? ("按现在的源包只有 " + usable + " 站能用")
                         : ("只有 " + usable + " 站能用"));
             } else {
                 o.put("hint", "能用 " + usable + " 站");

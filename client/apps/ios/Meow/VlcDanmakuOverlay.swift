@@ -216,8 +216,15 @@ final class VlcDanmakuOverlay: UIView {
             clockAt = now
         } else if playing {
             /*
-             * 缓慢校准：播放器时间与插值时钟的差值按 30% 收敛，而不是直接赋值。
+             * 缓慢校准：播放器时间与插值时钟的差值按小比例收敛，而不是直接赋值。
              * 直接赋值 = 每 250ms 把弹幕瞬移一次，视觉上就是"一顿一顿"。
+             *
+             * ★ 校准**只允许向前**（2026-12-10 真机实报"弹幕左右横跳"）：
+             *   VLC 的 time 以 0.25 秒粒度刷新，读到旧半拍时 drift 为负；
+             *   旧实现按 30% 往回拉，每 250ms 让 clock 倒退一次 → 弹幕
+             *   左一下右一下。这里以 tick 时刻的插值值 predicted 作下限
+             *   （max(predicted, next)），负漂移一律不追——宁可弹幕比画面
+             *   早半拍，也不让位移倒退；超过 400ms 才硬同步一次。
              */
             let predicted = clockMs + (now - clockAt) * 1000 * self.rate
             let drift = Double(pos) - predicted
@@ -225,7 +232,8 @@ final class VlcDanmakuOverlay: UIView {
                 clockMs = Double(pos)
                 clockAt = now
             } else {
-                clockMs = predicted + drift * 0.3
+                let next = predicted + drift * 0.1
+                clockMs = max(predicted, next)
                 clockAt = now
             }
         } else {

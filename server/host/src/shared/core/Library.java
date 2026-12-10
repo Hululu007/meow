@@ -326,6 +326,9 @@ public final class Library {
                 || low.contains("0xc0000022") || low.contains("403") || low.contains("forbidden")) {
             return "没有访问权限（共享权限 / 目录权限）";
         }
+        if (low.contains("object_path_not_found") || low.contains("0xc000003a")) {
+            return "目录不存在：检查根路径与共享名是否正确";
+        }
         if (low.contains("bad_network_name") || low.contains("object_name_not_found")
                 || low.contains("not_found") || low.contains("404")) {
             return "共享名或目录不存在：SMB 要写到共享名（smb://主机/共享名）";
@@ -638,6 +641,14 @@ public final class Library {
                 JSONArray dirs = new JSONArray();
                 JSONArray files = new JSONArray();
                 String dir = sub.isEmpty() ? "" : sub;
+                /*
+                 * ★ path 必须相对**库根**，不能带 root。前端把这个 path 原样
+                 * 传回 list() 时，后端会再拼一次 root —— 带 root 就变成
+                 * `电影/电影/...`（实测 115 挂载 root=电影，点进「电影」直接
+                 * STATUS_OBJECT_PATH_NOT_FOUND 0xc000003a）。
+                 * WebDAV 的 relOf / 本地的 relLocal 也都是相对库根，这里对齐。
+                 */
+                String relPath = smbRelPath(rel);
                 for (com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation fi
                         : disk.list(dir)) {
                     String name = fi.getFileName();
@@ -646,7 +657,7 @@ public final class Library {
                     boolean isDir = (fi.getFileAttributes() & com.hierynomus.msfscc.FileAttributes.FILE_ATTRIBUTE_DIRECTORY.getValue()) != 0;
                     JSONObject o = new JSONObject();
                     o.put("name", name);
-                    o.put("path", sub.isEmpty() ? name : sub + "/" + name);
+                    o.put("path", relPath.isEmpty() ? name : relPath + "/" + name);
                     o.put("dir", isDir);
                     if (!isDir) {
                         o.put("size", fi.getEndOfFile());
@@ -742,10 +753,17 @@ public final class Library {
         String root = lib.optString("root", "").replace('\\', '/');
         while (root.startsWith("/")) root = root.substring(1);
         while (root.endsWith("/")) root = root.substring(0, root.length() - 1);
+        String r = smbRelPath(rel);
+        if (root.isEmpty()) return r;
+        return r.isEmpty() ? root : root + "/" + r;
+    }
+
+    /** 相对库根的路径：统一斜杠并去掉首尾 `/`（entry.path 与再次列目录都用它）。 */
+    private static String smbRelPath(String rel) {
         String r = rel == null ? "" : rel.replace('\\', '/');
         while (r.startsWith("/")) r = r.substring(1);
-        if (root.isEmpty()) return r.isEmpty() ? "" : r;
-        return r.isEmpty() ? root : root + "/" + r;
+        while (r.endsWith("/")) r = r.substring(0, r.length() - 1);
+        return r;
     }
 
     private static com.hierynomus.smbj.session.Session authenticate(

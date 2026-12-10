@@ -132,6 +132,13 @@ describe('原生弹幕：参数与 TV / 网页渲染器对齐', () => {
   it('暂停时冻结（位置不前进就不推进位移）', () => {
     expect(DANMAKU).toContain('max(0, pos - a.bornPosMs)')
   })
+
+  it('时钟只向前校准（负漂移不回拉，避免左右横跳）', () => {
+    // VLC 的 time 以 0.25 秒粒度刷新，读到旧值时 drift 为负；旧实现按 30%
+    // 往回拉会让 clock 每 tick 倒退一次，真机表现就是弹幕左右横跳。
+    expect(DANMAKU).toContain('clockMs = max(predicted, next)')
+    expect(DANMAKU).not.toContain('drift * 0.3')
+  })
 })
 
 describe('web 桥：feature detect 与入口优先级', () => {
@@ -291,6 +298,19 @@ describe('透明 WebView 控制层', () => {
  * （父页面状态没恢复 + 立刻又拉起原生）。
  */
 describe('控制层：透明与状态恢复', () => {
+  it('控制层注入 platform=ios，首帧补 viewport-fit=cover（安全区 env 才生效）', () => {
+    /*
+     * index.html 首帧脚本只在 meowIos.platform === 'ios' 时把 viewport
+     * 补成 viewport-fit=cover；控制层是另一个 WebView，不注入 platform
+     * 时 env(safe-area-inset-*) 恒为 0（2026-12-10 真机：播放信息面板贴边）。
+     */
+    expect(PLAYER).toContain("window.meowIos.platform = 'ios'")
+    expect(LAYER).toContain('pt-[env(safe-area-inset-top)]')
+    expect(LAYER).toContain('pb-[env(safe-area-inset-bottom)]')
+    expect(LAYER).toContain('pl-[env(safe-area-inset-left)]')
+    expect(LAYER).toContain('pr-[env(safe-area-inset-right)]')
+  })
+
   it('网页背景在 native 层清成透明（否则整块盖住 VLC 画面）', () => {
     expect(PLAYER).toContain('meow-native-layer')
     expect(PLAYER).toContain('background:transparent!important')

@@ -1665,37 +1665,32 @@ onBeforeUnmount(() => {
 
       <!-- ────────── 目录层：对齐首页的海报卡片墙 ────────── -->
       <template v-else>
-        <!-- 已配置的片库：就在它对应的内容旁边管理（设置页那份已删除） -->
-        <div v-if="!trail.length && overview?.libs?.length" class="mt-4 flex flex-wrap items-center gap-2">
-          <span class="text-[11px] text-ink-3">已配置</span>
-          <div
-            v-for="l in overview.libs"
-            :key="l.id"
-            class="flex items-center gap-1.5 rounded-md border border-line bg-card py-1 pl-2.5 pr-1"
-          >
-            <span class="text-[11px] text-ink-2">{{ l.name }}</span>
-            <span class="rounded bg-field px-1 py-0.5 text-[10px] text-ink-3">{{ l.type }}</span>
-            <button
-              class="rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
-              @click="goEdit(l.id, $event)"
-            >
-              编辑
-            </button>
-            <button
-              class="rounded px-1.5 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-hot"
-              @click="removeLib(l.id, l.name)"
-            >
-              删除
-            </button>
-          </div>
-        </div>
-
-        <!-- 根：每个库的顶层目录 -->
+        <!-- 根：每个库的顶层目录（编辑/删除挂在各自区块标题右侧，见下） -->
         <template v-if="!trail.length">
           <div v-for="top in overview?.tops || []" :key="top.id" class="mt-6">
-            <div class="mb-3 flex items-center gap-2 text-xs text-ink-3">
-              <span class="font-medium text-ink-2">{{ top.name }}</span>
-              <span v-if="top.error" class="text-hot">{{ top.error }}</span>
+            <!--
+              片库的编辑/删除跟着**它自己的区块**走（2026-12-10 用户口径）：
+              原来顶部有一条「已配置」列表重复列出所有库，与下方内容两张皮。
+            -->
+            <div class="mb-3 flex items-start gap-2 text-xs text-ink-3">
+              <div class="min-w-0 flex-1">
+                <span class="break-words font-medium text-ink-2">{{ top.name }}</span>
+                <span v-if="top.error" class="ml-2 break-words text-hot">{{ top.error }}</span>
+              </div>
+              <div class="flex shrink-0 items-center gap-0.5">
+                <button
+                  class="rounded px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-ink"
+                  @click="goEdit(top.id, $event)"
+                >
+                  编辑
+                </button>
+                <button
+                  class="rounded px-2 py-0.5 text-[11px] text-ink-3 transition hover:bg-card-hover hover:text-hot"
+                  @click="removeLib(top.id, top.name)"
+                >
+                  删除
+                </button>
+              </div>
             </div>
             <div v-if="(top.dirs || []).length" class="poster-grid" :style="colsStyle(cols)">
               <!-- 目录也做成海报卡：只写名字会退化成一片灰块，与首页观感差太远。

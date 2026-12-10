@@ -189,6 +189,13 @@ final class NativeVlcPlayer: UIViewController, WKScriptMessageHandler, WKNavigat
         let js = """
         window.__meowNativeLayer = true;
         window.meowIos = window.meowIos || {};
+        /*
+         * 控制层是独立 WKWebView：index.html 的首帧脚本只在
+         * `meowIos.platform === 'ios'` 时补 viewport-fit=cover；少了它
+         * env(safe-area-inset-*) 全为 0，播放信息面板会贴边（2026-12-10 真机实报）。
+         * 平台字段只影响这一处首帧判断，不改变桥的其余能力。
+         */
+        window.meowIos.platform = 'ios';
         window.meowIos.apiBase = '\(Self.jsQuote(controlApiBase ?? ""))';
         window.meowIos.nativeCmd = function(op, value){try{
           window.webkit.messageHandlers.meowVlc.postMessage({op:String(op||''),value:(value===undefined?0:value)});

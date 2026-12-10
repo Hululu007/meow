@@ -99,4 +99,14 @@ describe('SMB 共享 / 目录两级浏览', () => {
     // 取消/返回不污染表单：临时 base 只在 chooseDir 回填
     expect(dlg).toContain('form.value.base = pickerBase.value')
   })
+
+  it('列目录返回的 path 必须相对库根（带 root 会被再拼一次 → 电影/电影）', () => {
+    const at = lib.indexOf('private static JSONObject listSmb')
+    expect(at).toBeGreaterThan(-1)
+    const body = lib.slice(at, lib.indexOf('private static boolean smbHasShare', at))
+    // 前端把 entry.path 原样传回 list()，后端会再拼 root；这里不能再带 root
+    expect(body).toContain('String relPath = smbRelPath(rel)')
+    expect(body).toContain('o.put("path", relPath.isEmpty() ? name : relPath + "/" + name)')
+    expect(body).not.toContain('o.put("path", sub.isEmpty()')
+  })
 })
