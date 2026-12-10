@@ -498,6 +498,47 @@ public final class GatewayServer {
      * （首次装包还会叠加内置 jar 落地）。等太久没有意义 —— 进程若在启动期
      * 崩了，早返回才能让 gwKeeper 早一轮拉回。
      */
+    /**
+     * 把 policy.json 的 proxy 注入 TV 端 OkProxySelector。
+     *
+     * <p>hosts 用空串做通配：{@code Util.containOrMatch} 是
+     * {@code contains || matches}，{@code "*"} 不是合法正则（matches 抛异常）。
+     *
+     * <p>{@code clear()} 会把全局 Authenticator 置 null，所以注入非空规则后
+     * 要把 {@code ProxyAuthenticator} 装回去，否则带用户名密码的 SOCKS 直接失败。
+     */
+    private static void applyProxyFromPolicy() {
+        try {
+            String raw = core.DataPaths.read("policy.json");
+            java.util.List<com.github.catvod.bean.Proxy> list = java.util.Collections.emptyList();
+            if (raw != null && !raw.trim().isEmpty()) {
+                org.json.JSONObject p = new org.json.JSONObject(raw);
+                org.json.JSONObject o = p.optJSONObject("proxy");
+                String url = o == null ? "" : o.optString("url", "").trim();
+                if (!url.isEmpty()) {
+                    org.json.JSONArray hosts = new org.json.JSONArray().put("");
+                    org.json.JSONArray urls = new org.json.JSONArray().put(url);
+                    org.json.JSONArray arr = new org.json.JSONArray().put(
+                            new org.json.JSONObject().put("name", "policy")
+                                    .put("hosts", hosts).put("urls", urls));
+                    com.google.gson.JsonElement el =
+                            new com.google.gson.JsonParser().parse(arr.toString());
+                    list = com.github.catvod.bean.Proxy.arrayFrom(el);
+                }
+            }
+            com.github.catvod.net.OkProxySelector sel = com.github.catvod.net.OkHttp.selector();
+            sel.clear();
+            sel.addAll(list);
+            if (!list.isEmpty()) {
+                java.net.Authenticator.setDefault(
+                        new com.github.catvod.net.ProxyAuthenticator(sel));
+            }
+            android.util.Log.i(TAG, "proxy rules=" + list.size());
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "apply proxy failed", t);
+        }
+    }
+
     private static boolean startIsolated(Context ctx, boolean force) {
         try {
             android.content.Intent intent = new android.content.Intent(ctx, GatewayService.class);
@@ -748,6 +789,16 @@ public final class GatewayServer {
                      */
                     .invoke(null, "127.0.0.1", PORT, 24);
             started = true;
+            /*
+             * 代理：把 policy.proxy 注入 catvod 的 OkProxySelector。
+             *
+             * TV local 的 jar 链接的是本 app 的 com.github.catvod.net.OkHttp
+             * （build.gradle 只映射 server/host/src/shared，com/github/catvod
+             * 在它外面），不是 JVM 后端那份宿主 stub —— 所以这里要单独注入。
+             * 设置页保存 policy 后由 Outbound 的监听器再重注入。
+             */
+            applyProxyFromPolicy();
+            core.Outbound.setListener(GatewayServer::applyProxyFromPolicy);
             // 重新启用看门狗：上一次 stop() 为「暂停」把它关了，重启后必须恢复，
             // 否则运行中监听线程真死了就没人重绑
             setApiWatchdog(true);

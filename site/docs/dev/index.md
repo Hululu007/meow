@@ -28,6 +28,7 @@
 | [macOS 构建机（虚拟机装机 · IPA 打包 · 验证）](./macos-build-vm.md) | Windows 上 WHPX 虚拟机装 macOS、离线安装器、抹盘禁区、SSH/Guest Tools/VNC、Xcode 26 与未签名 IPA 的构建和验收 |
 | [macOS 桌面端（dmg）落地方案](./macos-dmg-plan.md) | VM x86_64 全链路（构建/安装/运行验证）与 arm64、universal、签名公证、CI 的融入顺序（**1.3.8 起已发布双架构 dmg**） |
 | [数据与状态](./data-state.md) | 数据目录、policy.json、跨端通道 |
+| [网络出口（代理 / 安全 DNS / GitHub 加速）](./network-egress.md) | 分层与优先级、TV 双形态验证、安全与无回归（**设计稿**） |
 | [Docker 部署](./docker.md) | 五容器、`.env`、排障、多架构 |
 | [公网部署与访问控制](./public-deployment.md) | 端口收口、令牌分层、三端影响、验收断言 |
 | [fnOS 网关身份接入](./fnos-gateway-auth.md) | 统一认证 `X-Trim-*`、三入口分工、信任边界（**设计稿**） |

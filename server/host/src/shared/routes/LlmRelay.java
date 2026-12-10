@@ -104,7 +104,7 @@ public final class LlmRelay {
             int timeoutMs = relay.optInt("timeoutMs", 20000);
             HttpURLConnection c = null;
             try {
-                c = (HttpURLConnection) URI.create(baseUrl + "/chat/completions").toURL().openConnection();
+                c = (HttpURLConnection) core.Outbound.open(URI.create(baseUrl + "/chat/completions").toURL());
                 c.setRequestMethod("POST");
                 c.setConnectTimeout(Math.min(10000, timeoutMs));
                 c.setReadTimeout(timeoutMs);

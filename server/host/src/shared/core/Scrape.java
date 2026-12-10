@@ -130,12 +130,14 @@ public final class Scrape {
             if (raw != null && !raw.trim().isEmpty()) policy = new JSONObject(raw);
         } catch (Exception ignored) {
         }
-        boolean safeDns = policy != null && policy.optBoolean("safeDns", false);
+        // 代理启用时 safeDns 让位（DoH 直连 IP 会绕过代理）
+        boolean safeDns = !Outbound.enabled()
+                && policy != null && policy.optBoolean("safeDns", false);
         String provider = policy == null ? "" : policy.optString("dnsProvider", "");
         if (provider.isEmpty()) provider = "dnspub";
 
         if (!safeDns || !"https".equalsIgnoreCase(url.getProtocol())) {
-            HttpURLConnection c = (HttpURLConnection) url.openConnection();
+            HttpURLConnection c = (HttpURLConnection) Outbound.open(url);
             c.setConnectTimeout(connectMs);
             c.setReadTimeout(readMs);
             return c;
@@ -143,7 +145,7 @@ public final class Scrape {
         String ip = Doh.resolve(url.getHost(), provider);
         if (ip == null || ip.isEmpty()) {
             // DoH 也拿不到：退回直连，让失败以连接异常的形式暴露（而不是静默）
-            HttpURLConnection c = (HttpURLConnection) url.openConnection();
+            HttpURLConnection c = (HttpURLConnection) Outbound.open(url);
             c.setConnectTimeout(connectMs);
             c.setReadTimeout(readMs);
             return c;

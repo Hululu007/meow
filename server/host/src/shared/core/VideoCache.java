@@ -827,7 +827,7 @@ public final class VideoCache {
 
     private static byte[] fetchBytes(String url) {
         try {
-            java.net.HttpURLConnection c = (java.net.HttpURLConnection) java.net.URI.create(url).toURL().openConnection();
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) Outbound.open(java.net.URI.create(url).toURL());
             c.setConnectTimeout(10_000);
             c.setReadTimeout(30_000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0");

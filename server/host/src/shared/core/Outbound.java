@@ -1,0 +1,313 @@
+package core;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.Authenticator;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.PasswordAuthentication;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
+import java.net.URL;
+import java.net.URLConnection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * 统一出站代理。
+ *
+ * <p>配置来自 {@code policy.json} 的 {@code proxy} 字段：
+ * <pre>{"url":"socks5://127.0.0.1:7890","connectTimeoutMs":8000,"fallbackDirect":false}</pre>
+ * URL 支持 {@code http://} 与 {@code socks5://}（{@code socks://} 等价），可带
+ * {@code user:pass@}。
+ *
+ * <p><b>为什么配置属于后端</b>：代理要管的是后端出站（源站/刮削/下载）。
+ * TV local 的后端就是设备内网关（data 目录 {@code filesDir/gateway}），
+ * TV remote 的后端在远端——所以"切换后端 = 切换代理"，不存在前端代理。
+ *
+ * <p><b>为什么局域网永远直连</b>：代理配错一次就会把 LanScan、投屏、
+ * 本机网关探活全部吞掉，表现是"配完代理连后端都连不上"。
+ *
+ * <p><b>为什么 SOCKS 用 createUnresolved</b>：Java 默认先在本地解析域名再连代理，
+ * 代理的解析优势就没了（DNS 污染照旧）。unresolved 才是 socks5h 语义。
+ *
+ * <p><b>为什么按 policy.json 的 mtime+size 做版本号</b>：设置页改完必须下一次
+ * 请求就生效，不能要求重启；但每个请求都重新 parse 一遍 JSON 又没必要。
+ */
+public final class Outbound {
+
+    private Outbound() {
+    }
+
+    /** 解析后的代理配置。 */
+    public static final class Config {
+        public static final Config DISABLED =
+                new Config(false, "", false, "", 0, null, null, 8000, false);
+
+        public final boolean enabled;
+        /** 原始 URL，仅用于诊断与脱敏，不要直接进日志。 */
+        public final String raw;
+        public final boolean socks;
+        public final String host;
+        public final int port;
+        public final String user;
+        public final String pass;
+        public final int connectTimeoutMs;
+        public final boolean fallbackDirect;
+
+        private Config(boolean enabled, String raw, boolean socks, String host, int port,
+                       String user, String pass, int connectTimeoutMs, boolean fallbackDirect) {
+            this.enabled = enabled;
+            this.raw = raw;
+            this.socks = socks;
+            this.host = host;
+            this.port = port;
+            this.user = user;
+            this.pass = pass;
+            this.connectTimeoutMs = connectTimeoutMs;
+            this.fallbackDirect = fallbackDirect;
+        }
+    }
+
+    private static volatile Config cache;
+    private static volatile long cacheVer = Long.MIN_VALUE;
+    private static volatile Runnable listener;
+
+    /**
+     * 读当前代理配置。policy.json 变了会自动重读。
+     */
+    public static Config config() {
+        long v = version();
+        Config c = cache;
+        if (c != null && v == cacheVer) return c;
+        synchronized (Outbound.class) {
+            if (cache != null && v == cacheVer) return cache;
+            cache = load();
+            cacheVer = v;
+            return cache;
+        }
+    }
+
+    public static boolean enabled() {
+        return config().enabled;
+    }
+
+    /**
+     * 目标 URL 该走哪个代理；返回 {@code null} 表示直连。
+     *
+     * <p>局域网、本机、代理自身地址永远直连——最后一条防的是"代理地址
+     * 本身又被代理"的死循环。
+     */
+    public static Proxy proxyFor(String url) {
+        Config c = config();
+        if (!c.enabled) return null;
+        String host = hostOf(url);
+        if (host == null || host.isEmpty()) return null;
+        String h = host.toLowerCase(Locale.ROOT);
+        if (isLocal(h)) return null;
+        if (h.equals(c.host.toLowerCase(Locale.ROOT))) return null;
+        InetSocketAddress addr = InetSocketAddress.createUnresolved(c.host, c.port);
+        return new Proxy(c.socks ? Proxy.Type.SOCKS : Proxy.Type.HTTP, addr);
+    }
+
+    /**
+     * 打开连接：按目标决定直连还是走代理。调用方按原类型强转即可。
+     */
+    public static URLConnection open(URL url) throws IOException {
+        Proxy p = proxyFor(url.toString());
+        return p == null ? url.openConnection() : url.openConnection(p);
+    }
+
+    /**
+     * 给 OkHttp 用的 ProxySelector。每次 select 都读最新配置，天然热生效。
+     */
+    public static ProxySelector selector() {
+        return SELECTOR;
+    }
+
+    /**
+     * 给 OkHttp 用的 407 认证器。SOCKS 的用户名密码不走这里（在 Socket 层，
+     * 由 {@link #install()} 装的全局 Authenticator 处理）。
+     */
+    public static okhttp3.Authenticator okAuthenticator() {
+        return (route, response) -> {
+            Config c = config();
+            if (!c.enabled || c.user == null) return null;
+            if (response.request().header("Proxy-Authorization") != null) return null;
+            String cred = okhttp3.Credentials.basic(c.user, c.pass == null ? "" : c.pass);
+            return response.request().newBuilder()
+                    .header("Proxy-Authorization", cred)
+                    .build();
+        };
+    }
+
+    /**
+     * 装全局代理认证器。只对 {@code RequestorType.PROXY} 返回凭据，
+     * 目标站点的 401 不受影响。
+     *
+     * <p>只在 JVM 后端调（{@code ApiServer.main}）；TV local 有它自己的
+     * {@code OkProxySelector} 认证链，不要覆盖。
+     */
+    public static void install() {
+        try {
+            Authenticator.setDefault(new Authenticator() {
+                @Override
+                protected PasswordAuthentication getPasswordAuthentication() {
+                    if (getRequestorType() != RequestorType.PROXY) return null;
+                    Config c = config();
+                    if (!c.enabled || c.user == null) return null;
+                    return new PasswordAuthentication(c.user,
+                            c.pass == null ? new char[0] : c.pass.toCharArray());
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 代理密码脱敏。日志、trace、诊断包都必须过它。
+     */
+    public static String scrub(String text) {
+        if (text == null) return null;
+        Config c = config();
+        if (!c.enabled || c.pass == null || c.pass.isEmpty()) return text;
+        return text.replace(c.pass, "***");
+    }
+
+    /**
+     * policy 变更钩子：清缓存并通知平台侧（TV local 用它重注入 OkProxySelector）。
+     * JVM 端没人注册，等于零开销。
+     */
+    public static void setListener(Runnable r) {
+        listener = r;
+    }
+
+    public static void notifyChanged() {
+        cacheVer = Long.MIN_VALUE;
+        Runnable r = listener;
+        if (r != null) {
+            try {
+                r.run();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 内部
+
+    private static final ProxySelector SELECTOR = new ProxySelector() {
+        @Override
+        public List<Proxy> select(URI uri) {
+            Proxy p = proxyFor(uri == null ? "" : uri.toString());
+            return p == null ? Collections.singletonList(Proxy.NO_PROXY)
+                    : Collections.singletonList(p);
+        }
+
+        @Override
+        public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+            // 失败由调用方归因；这里不重试、不降级。
+        }
+    };
+
+    private static long version() {
+        try {
+            File f = DataPaths.file("policy.json");
+            if (!f.exists()) return 0L;
+            return f.lastModified() * 31L + f.length();
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    private static Config load() {
+        try {
+            String raw = DataPaths.read("policy.json");
+            if (raw == null || raw.trim().isEmpty()) return Config.DISABLED;
+            JSONObject p = new JSONObject(raw);
+            JSONObject o = p.optJSONObject("proxy");
+            if (o == null) return Config.DISABLED;
+            String url = o.optString("url", "").trim();
+            if (url.isEmpty()) return Config.DISABLED;
+            return parse(url, o.optInt("connectTimeoutMs", 8000),
+                    o.optBoolean("fallbackDirect", false));
+        } catch (Throwable t) {
+            return Config.DISABLED;
+        }
+    }
+
+    private static Config parse(String raw, int timeoutMs, boolean fallbackDirect) {
+        try {
+            URI u = new URI(raw);
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+            boolean socks = scheme.startsWith("socks");
+            if (!socks && !"http".equals(scheme)) return Config.DISABLED;
+            String host = u.getHost();
+            if (host == null || host.isEmpty()) return Config.DISABLED;
+            int port = u.getPort() > 0 ? u.getPort() : (socks ? 1080 : 8080);
+            String user = null;
+            String pass = null;
+            String info = u.getUserInfo();
+            if (info != null && !info.isEmpty()) {
+                int i = info.indexOf(':');
+                if (i >= 0) {
+                    user = info.substring(0, i);
+                    pass = info.substring(i + 1);
+                } else {
+                    user = info;
+                }
+            }
+            return new Config(true, raw, socks, host, port, user, pass,
+                    Math.max(1000, timeoutMs), fallbackDirect);
+        } catch (Throwable t) {
+            return Config.DISABLED;
+        }
+    }
+
+    private static String hostOf(String url) {
+        try {
+            return new URI(url).getHost();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 局域网/本机判定。硬白名单，任何配置都不能改。
+     *
+     * <p>本机网关没有动态读路由表：能配代理的用户，网关绝大多数落在
+     * 192.168/10/172.16-31 三个私网段里；漏掉的公网网关本来也不该直连。
+     */
+    public static boolean isLocal(String host) {
+        if (host == null || host.isEmpty()) return true;
+        String h = host.toLowerCase(Locale.ROOT);
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        if (h.equals("localhost") || h.equals("::1") || h.equals("0.0.0.0")) return true;
+        if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.")
+                || h.startsWith("169.254.")) return true;
+        if (h.startsWith("172.")) {
+            int dot = h.indexOf('.', 4);
+            if (dot > 4) {
+                try {
+                    int second = Integer.parseInt(h.substring(4, dot));
+                    if (second >= 16 && second <= 31) return true;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return h.endsWith(".local") || h.endsWith(".lan");
+    }
+
+    /**
+     * 给连接设置代理连接超时。{@link HttpURLConnection} 的 connectTimeout
+     * 就是"到代理"的超时；直连时是到目标的超时。
+     */
+    public static void applyTimeout(HttpURLConnection c) {
+        Config cfg = config();
+        if (cfg.enabled) c.setConnectTimeout(cfg.connectTimeoutMs);
+    }
+}

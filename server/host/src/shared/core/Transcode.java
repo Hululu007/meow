@@ -1247,7 +1247,7 @@ public final class Transcode {
                 }
             }
             java.net.URL u = new java.net.URL(source);
-            java.net.HttpURLConnection c = (java.net.HttpURLConnection) u.openConnection();
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) Outbound.open(u);
             c.setConnectTimeout(10_000);
             c.setReadTimeout(15_000);
             c.setRequestProperty("User-Agent", ua.isEmpty() ? "Mozilla/5.0" : ua);

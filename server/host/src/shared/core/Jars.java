@@ -1051,7 +1051,7 @@ public final class Jars {
         }
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(url).openConnection();
+            c = (HttpURLConnection) Outbound.open(new URL(url));
             c.setConnectTimeout(8_000);
             c.setReadTimeout(20_000);
             c.setRequestProperty("User-Agent", "meow-spider-jar/1");

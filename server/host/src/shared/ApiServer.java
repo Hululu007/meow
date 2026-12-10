@@ -891,6 +891,11 @@ public class ApiServer {
     public static void main(String[] args) throws Exception {
         // 先把参数交给 DataPaths（它可能在任何静态初始化里被调用）
         core.DataPaths.MainArgs.set(args);
+        /*
+         * 代理认证器只装在 JVM 后端；TV local 有自己的 OkProxySelector 认证链，
+         * 走 GatewayServer 反射启动（不经过 main），不会被这里覆盖。
+         */
+        core.Outbound.install();
         String argBind = null;
         for (String a : args) {
             // 支持三种写法：裸数字 / --port=NNNN / --port NNNN 的后半段
@@ -2345,6 +2350,10 @@ public class ApiServer {
             }
             if ("/api/proxy/danmaku".equals(path)) {
                 handleDanmaku(ex);
+                return;
+            }
+            if ("/api/proxy/test".equals(path)) {
+                handleProxyTest(ex);
                 return;
             }
             if ("/api/proxy/stream".equals(path)) {
@@ -15088,6 +15097,8 @@ public class ApiServer {
              * "缓存多久"要重启后端才生效 —— 那是典型的"控件没有真实行为"。
              */
             SearchCache.reloadTtl();
+            // 代理配置可能刚改：清 Outbound 缓存，并通知 TV local 重注入 selector。
+            core.Outbound.notifyChanged();
         } catch (Exception ignored) {
         }
     }
@@ -15378,7 +15389,12 @@ public class ApiServer {
                                                 boolean forceDoh) throws IOException {
         url = idnUrl(url);
         JSONObject policy = loadPolicy();
-        boolean safeDns = forceDoh || policy.optBoolean("safeDns", false);
+        /*
+         * 代理启用时 safeDns 必须让位：DoH 分支会直接连解析出的 IP，
+         * 等于把代理绕过（"配了代理还是不通"的头号原因）。解析交给代理。
+         */
+        boolean safeDns = !core.Outbound.enabled()
+                && (forceDoh || policy.optBoolean("safeDns", false));
         // provider 可以是内置名（ali/tencent/...），也可以是配置 doh 表里给的完整 URL。
         // 用户明确指定 DoH 就说明他所在网络下公共 DoH 可能不通，优先用他的。
         String provider = policy.optString("dnsProvider", "").trim();
@@ -15397,13 +15413,14 @@ public class ApiServer {
             }
         }
         if (!safeDns || !"https".equalsIgnoreCase(u.getProtocol())) {
-            HttpURLConnection plain = (HttpURLConnection) u.openConnection();
+            HttpURLConnection plain = (HttpURLConnection) core.Outbound.open(u);
             if (!hostHeader.isEmpty()) plain.setRequestProperty("Host", hostHeader);
+            core.Outbound.applyTimeout(plain);
             return plain;
         }
         try {
             String ip = dohResolve(u.getHost(), provider);
-            if (ip == null || ip.isEmpty()) return (HttpURLConnection) u.openConnection();
+            if (ip == null || ip.isEmpty()) return (HttpURLConnection) core.Outbound.open(u);
             /*
              * ★ 保留域名做 TLS SNI，不能把 URL 换成纯 IP 了事。
              *
@@ -15438,7 +15455,7 @@ public class ApiServer {
             c.setHostnameVerifier(verifierFor(hostName));
             return c;
         } catch (Exception e) {
-            return (HttpURLConnection) u.openConnection();
+            return (HttpURLConnection) core.Outbound.open(u);
         }
     }
 
@@ -16108,6 +16125,48 @@ public class ApiServer {
         sendJson(ex, 200, "{\"code\":0,\"hit\":" + hit
                 + ",\"cached\":" + PREFETCH.size()
                 + ",\"bytes\":" + PREFETCH_BYTES.get() + "}");
+    }
+
+    /**
+     * POST /api/proxy/test：用当前代理配置请求一个目标，回出口结果。
+     *
+     * <p>只回"代理配置 + 目标响应码"，不回响应体——它要能在设置页安全地
+     * 反复点，也不该把任意 URL 的内容带进诊断包。
+     */
+    private static void handleProxyTest(HttpExchange ex) throws Exception {
+        String body = read(ex.getRequestBody());
+        String target = "https://www.baidu.com/";
+        try {
+            JSONObject in = new JSONObject(body);
+            String u = in.optString("url", "").trim();
+            if (!u.isEmpty()) target = u;
+        } catch (Throwable ignored) {
+        }
+        core.Outbound.Config cfg = core.Outbound.config();
+        JSONObject out = new JSONObject();
+        out.put("proxyEnabled", cfg.enabled);
+        out.put("proxyType", cfg.enabled ? (cfg.socks ? "socks5" : "http") : "");
+        out.put("proxyHost", cfg.host);
+        out.put("proxyPort", cfg.port);
+        out.put("target", target);
+        long t0 = System.currentTimeMillis();
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) core.Outbound.open(new URL(target));
+            c.setConnectTimeout(cfg.enabled ? cfg.connectTimeoutMs : 8000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("User-Agent", "meow-proxy-test/1");
+            int code = c.getResponseCode();
+            out.put("ok", true);
+            out.put("code", code);
+        } catch (Throwable t) {
+            out.put("ok", false);
+            out.put("error", core.Outbound.scrub(String.valueOf(t)));
+        } finally {
+            if (c != null) c.disconnect();
+            out.put("ms", System.currentTimeMillis() - t0);
+        }
+        sendJson(ex, 200, out.toString());
     }
 
     private static void handleStream(HttpExchange ex) throws IOException {

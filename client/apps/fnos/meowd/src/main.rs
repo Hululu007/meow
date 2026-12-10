@@ -66,7 +66,7 @@ async fn run(cfg: config::Config) -> Result<()> {
     );
 
     let deps = deps::Deps::probe(&cfg.app_dest);
-    let client = proxy::build_client()?;
+    let client = proxy::build_client(&cfg.data_dir)?;
     let plugins = plugins::new_registry();
     let state = http::AppState {
         cfg: Arc::new(cfg.clone()),

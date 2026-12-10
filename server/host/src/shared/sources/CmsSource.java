@@ -459,7 +459,7 @@ public final class CmsSource {
         HttpURLConnection c = null;
         try {
             URL u = new URL(base + "/?" + query);
-            c = (HttpURLConnection) u.openConnection();
+            c = (HttpURLConnection) core.Outbound.open(u);
             c.setConnectTimeout(CONNECT_MS);
             c.setReadTimeout(READ_MS);
             c.setRequestProperty("User-Agent", UA);

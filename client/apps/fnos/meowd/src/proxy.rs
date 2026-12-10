@@ -28,12 +28,38 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     )
 }
 
-pub fn build_client() -> anyhow::Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+pub fn build_client(data_dir: &std::path::Path) -> anyhow::Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder()
         // 不跟随重定向：后端有 3xx 语义（片库/转码入口），要原样交给浏览器
         .redirect(Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .build()?)
+        .connect_timeout(Duration::from_secs(5));
+    /*
+     * 出站代理跟随后端 policy.json（同一份配置）。
+     *
+     * reqwest 没开 socks feature（为体积），所以这里只接 HTTP 代理；
+     * SOCKS5 会被忽略并打一条 warn，不静默假装成功。
+     * 改代理需要重启 meowd（Client 是长期复用的）。
+     */
+    if let Some(url) = proxy_url_from_policy(data_dir) {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            b = b.proxy(reqwest::Proxy::all(&url)?);
+            tracing::info!(proxy = %url, "outbound proxy enabled");
+        } else {
+            tracing::warn!(proxy = %url, "socks5 需要 reqwest socks feature，当前跳过");
+        }
+    }
+    Ok(b.build()?)
+}
+
+fn proxy_url_from_policy(data_dir: &std::path::Path) -> Option<String> {
+    let raw = std::fs::read_to_string(data_dir.join("policy.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let url = v.get("proxy")?.get("url")?.as_str()?.trim();
+    if url.is_empty() {
+        None
+    } else {
+        Some(url.to_string())
+    }
 }
 
 pub async fn forward(State(st): State<AppState>, req: Request<Body>) -> Response {

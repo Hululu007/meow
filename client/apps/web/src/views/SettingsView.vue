@@ -1045,11 +1045,53 @@ const dnsChoice = computed({
   },
 })
 
+// ---------------------------------------------------------------- 代理（后端策略）
+const proxyUrl = ref('')
+const proxyBusy = ref(false)
+const proxyMsg = ref('')
+const proxyMsgOk = ref(false)
+
+async function saveProxy() {
+  const url = proxyUrl.value.trim()
+  await savePolicy({ proxy: url ? { url } : null })
+  // 后端在代理启用时会让 safeDns 让位；这里同步 UI，避免"两个开关同时亮"。
+  if (url && safeDns.value) {
+    safeDns.value = false
+    await savePolicy({ safeDns: false })
+  }
+  proxyMsgOk.value = true
+  proxyMsg.value = url ? '已保存，下一次请求生效' : '已关闭代理'
+}
+
+async function testProxy() {
+  proxyBusy.value = true
+  proxyMsg.value = ''
+  try {
+    const res = await fetch(`${apiBase()}/api/proxy/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://www.baidu.com/' }),
+    })
+    const r = await res.json()
+    proxyMsgOk.value = Boolean(r.ok)
+    proxyMsg.value = r.ok
+      ? `通过 ${r.proxyType || '直连'} · ${r.ms}ms · HTTP ${r.code}`
+      : `失败：${r.error || '未知原因'}`
+  } catch (e) {
+    proxyMsgOk.value = false
+    proxyMsg.value = '测试失败：' + String(e)
+  } finally {
+    proxyBusy.value = false
+  }
+}
+
 async function loadPolicy() {
   try {
     const p = await fetchPolicy()
     safeDns.value = Boolean(p.safeDns)
     if (typeof p.dnsProvider === 'string' && p.dnsProvider) dnsProvider.value = p.dnsProvider
+    const po = (p as any).proxy
+    proxyUrl.value = po && typeof po.url === 'string' ? po.url : ''
     if (typeof p.danmakuApi === 'string') danmakuApi.value = p.danmakuApi
     // 后端的缺省值也是 true（腾讯时间轴问题已修，2026-11-02），
     // 所以 undefined 要当成 true，而不是 false。
@@ -10699,6 +10741,33 @@ onBeforeUnmount(() => {
         <h2 class="set-title">网络与加速</h2>
         <span class="set-hint">DNS 解析 · GitHub 加速</span>
       </div>
+
+      <!-- ── 代理（后端出站）── -->
+      <div class="set-sub">
+        <span class="font-medium text-ink-2">代理</span>
+        <span>只影响后端出站（搜索/解析/下载）；播放与更新不走它</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <input
+          v-model="proxyUrl"
+          placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+          class="min-w-[18rem] max-sm:min-w-[10rem] flex-1 rounded-md border border-line bg-field px-2.5 py-1.5 font-mono text-xs outline-none transition focus:border-accent"
+          @change="saveProxy"
+        />
+        <button
+          class="rounded-md bg-card px-3 py-1.5 text-xs transition hover:bg-card-hover disabled:opacity-40"
+          :disabled="proxyBusy"
+          @click="testProxy"
+        >
+          {{ proxyBusy ? '测试中…' : '测试' }}
+        </button>
+        <span v-if="proxyMsg" class="text-[11px]" :class="proxyMsgOk ? 'text-ok' : 'text-hot'">
+          {{ proxyMsg }}
+        </span>
+      </div>
+      <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
+        支持 HTTP 与 SOCKS5（可带 user:pass@）。局域网/本机地址永远直连；代理启用时安全 DNS 自动让位。
+      </p>
 
       <!-- ── 网络（DNS）── -->
       <div class="set-sub">

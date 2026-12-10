@@ -86,7 +86,12 @@ public class OkHttp {
     }
 
     private static OkHttpClient.Builder getBuilder() {
-        return new OkHttpClient.Builder().dns(safeDns()).connectTimeout(30, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).hostnameVerifier((hostname, session) -> true).sslSocketFactory(new SSLCompat(), SSLCompat.TM);
+        // 代理与认证由 core.Outbound 统一提供；不配时它返回 NO_PROXY，零行为变化。
+        return new OkHttpClient.Builder()
+                .dns(safeDns())
+                .proxySelector(core.Outbound.selector())
+                .proxyAuthenticator(core.Outbound.okAuthenticator())
+                .connectTimeout(30, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).hostnameVerifier((hostname, session) -> true).sslSocketFactory(new SSLCompat(), SSLCompat.TM);
     }
 
     private static OkHttpClient client() {
