@@ -1,6 +1,6 @@
 # 网络出口（代理 / 安全 DNS / GitHub 加速）
 
-> **状态：已实现（P0/P1/P2/P3 已完成；meowd 仅 HTTP）**。2026-12-10 在 .76 MuMu TV（local/remote 双形态）与本机后端验收通过，记录见文末 §11。
+> **状态：已实现（P0/P1/P2/P3 + 补强）**。2026-12-10 在 .77 MuMu TV（local/remote 双形态）与本机后端验收通过，记录见文末 §11。
 > 不覆盖整机 TUN / VPN / DNS 分流——那是用户环境的职责。
 
 ## 0. 一句话
@@ -227,10 +227,10 @@
 
 ### 11.3 已知限制（未做/待补）
 
-1. **TV local 的 DoH 未让位**：`LocalDns` 按配置 `doh` 表工作，代理启用时仍会本地解析（SOCKS 下 CONNECT 带 IP）。功能不受影响（代理仍生效），但"解析交给代理"只在 JVM 后端 + HTTP 代理下成立。
-2. **meowd 仅 HTTP 代理**：reqwest 未开 `socks` feature，SOCKS5 会 warn 后跳过。
-3. **网页播放器始终经后端中转**：这是现有防盗链/302/CORS 设计，不是可选项；`playViaProxy` 只决定原生播放器是否加入中转。
-4. **Java 侧单测**：`Outbound` 的白名单/scheme 分派由 `test-fixtures/OutboundSelfTest.java` 覆盖（无 JUnit 依赖，`java core.OutboundSelfTest` 直接跑）；未接入构建流水线。PC 的 `egress` 单测已随 crate 编译，但本机 GNU 测试进程缺运行库，未实际执行。
+1. **网页播放器始终经后端中转**：这是现有防盗链/302/CORS 设计，不是可选项；`playViaProxy` 只决定原生播放器是否加入中转。
+2. **Rust `egress` 单测**：同 crate 的测试二进制会链 Tauri，本机跑不起来（仓库记忆里的 `STATUS_ENTRYPOINT_NOT_FOUND`）。已用独立 harness 直接 include `egress.rs` 跑纯函数 + 真实 curl，结果见 §11.5；未接入构建流水线。
+3. **policy.json 权限**：`DataPaths.write` 对 policy.json 调 `File.setReadable/Writable(ownerOnly)`；POSIX 上生效，Windows 上是空操作，未在 Linux 容器里单独验权限位。
+4. **`playViaProxy` 的端到端**：已验证原生播放器可播放 `/api/proxy/stream` 地址且后端走代理；但"设置页开关→PlayView 自动包中转"这一步只做了 UI/策略联动与代码审查，未在真机上点开播放页复验。
 
 ### 11.4 P2 验收记录（2026-12-10 追加）
 
@@ -247,4 +247,22 @@
 | 桌面端 | ✅（编译） | `cargo check --target x86_64-pc-windows-gnu` 通过；`egress` 单测已编译，但本机 GNU 测试进程因 `STATUS_DLL_NOT_FOUND` 无法启动（环境问题，未计入门禁） |
 | fpk meowd | ✅ | `cargo check --target x86_64-unknown-linux-musl` 通过 |
 
-未做端到端验证的部分：PC 真实更新下载走代理、TV/iOS 原生播放器开 `playViaProxy` 后的实际播放（本机无对应设备会话）。
+未做端到端验证的部分：PC 完整应用内「检查更新/装插件」流程（已用真实 curl harness 验证代理参数与链路，见 §11.5）。
+
+### 11.5 P2 补强验收（2026-12-10 晚，.77 MuMu TV）
+
+环境：本机后端 `--port=19852`、测试代理（HTTP 17891）、MuMu `.77`（`192.168.1.77:5555`）、debug APK。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| TV local 热注入代理 | ✅ | 写 `files/gateway/policy.json` 后触发 `POST /api/policy`：logcat `MeowGateway: proxy rules=1`，随后 `MeowDns: 代理已启用：DoH 让位（已清空）` |
+| TV local 出站代理 | ✅ | 本地网关 `POST /api/proxy/test` 目标 HLS：`{"ok":true,"proxyType":"http","code":200,"ms":1755}`；主机代理日志 `HTTP CONNECT test-streams.mux.dev:443` |
+| 设置页 UI | ✅ | `tv_eval` 读到代理输入框值 `http://127.0.0.1:17891`、`playViaProxy` 勾选为 true；点「测试」后页面显示 `通过 http · 349ms · HTTP 200` |
+| 开关真实行为 | ✅ | 点复选框后 `/api/policy` 变 `playViaProxy:false`，再点恢复 true |
+| 原生播放器默认直连 | ✅ | `NativePlayerActivity` 直接播 HLS：代理日志 `test-streams` CONNECT 计数 2→2；ExoPlayer + MediaCodec 正常起解 |
+| 原生播放器走中转 | ✅ | 同一播放器改传 `/api/proxy/stream?url=<HLS>`：代理日志 `test-streams` 计数 2→3，ExoPlayer 正常起解 |
+| PC curl 代理 | ✅ | 独立 harness include `egress.rs`：真实 `curl.exe` 经 `--proxy` 请求 baidu 返回 200；代理日志 `CONNECT www.baidu.com:443`；局域网目标不加 `--proxy` |
+| meowd SOCKS5 | ✅（编译） | `reqwest` 开 `socks` feature，`socks://`/`socks5://` 转 `socks5h://`；`cargo check --target x86_64-unknown-linux-musl` 通过 |
+| Docker env 透传 | ✅（语法） | 四个 compose 文件 `docker compose config --quiet` 全 0；`HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY` 已合并进 apiserver/drpy/pyrt |
+| `/api/policy` 凭据 | ✅ | GET 回 `http://user:***@...` + `passwordSet:true`；把脱敏值原样 POST 回去后，`policy.json` 里仍是原始密码 |
+| `/api/proxy/test` 破坏面 | ✅ | 字面内网目标 400；域名解析复核只挡回环/RFC1918/链路本地，fake-ip（198.18/15）不再误杀（HLS 域名从被拒变为 200） |

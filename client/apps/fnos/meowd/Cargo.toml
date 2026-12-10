@@ -25,7 +25,7 @@ tokio = { version = "1", features = [
     "sync",
 ] }
 # 只反代到 127.0.0.1:30011，不需要 TLS；stream 用来把后端响应按流透传（视频 Range / SSE）。
-reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["stream", "socks"] }
 tower-http = { version = "0.5", features = ["fs"] }
 # 网关兜底连接也要用 oneshot 调 Router
 tower = { version = "0.5", features = ["util"] }

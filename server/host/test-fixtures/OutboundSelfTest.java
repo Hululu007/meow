@@ -87,6 +87,11 @@ public final class OutboundSelfTest {
         check("via socks", "socks5".equals(Outbound.via("https://example.com/x")));
         check("via local", "direct".equals(Outbound.via("http://192.168.1.76:9977/x")));
         check("scrub", "x *** y".equals(Outbound.scrub("x secret y")));
+        check("mask",
+                "socks5://alice:***@127.0.0.1:17890"
+                        .equals(Outbound.maskUrl("socks5://alice:secret@127.0.0.1:17890")));
+        check("hasPassword",
+                Outbound.hasPassword("socks5://alice:secret@127.0.0.1:17890"));
 
         // mtime 精度是秒：等一秒再写，确保版本号变化
         Thread.sleep(1100);

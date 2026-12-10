@@ -30,6 +30,17 @@ x-logging: &meow-logging
     max-size: "10m"
     max-file: "3"
 
+# 出站代理：从 .env / 宿主机环境透传（空值 = 不启用）。
+x-proxy-env: &meow-proxy-env
+  HTTP_PROXY: ${HTTP_PROXY-}
+  HTTPS_PROXY: ${HTTPS_PROXY-}
+  ALL_PROXY: ${ALL_PROXY-}
+  NO_PROXY: ${NO_PROXY-}
+  http_proxy: ${http_proxy-}
+  https_proxy: ${https_proxy-}
+  all_proxy: ${all_proxy-}
+  no_proxy: ${no_proxy-}
+
 
 services:
   apiserver:
@@ -43,6 +54,7 @@ services:
     volumes:
       - ./data:/data
     environment:
+      <<: *meow-proxy-env
       MEOW_DATA: /data
       MEOW_PORT: "9979"
       # 用 `-` 而非 `:-`：显式置空表示"不用这个服务"
@@ -87,6 +99,7 @@ services:
       - ./data/hgx-sources:/data/hgx-sources:ro
       - ./data/hgx-state:/data/hgx-state
     environment:
+      <<: *meow-proxy-env
       DRPY_PORT: "9330"
       DRPY_STRIP_REMOTE: "1"
       PARKRT_SOURCES: /data/park-sources
@@ -110,6 +123,7 @@ services:
     volumes:
       - ./data/py-scripts:/data/py-scripts
     environment:
+      <<: *meow-proxy-env
       PYRT_PORT: "19331"
       PYRT_BIND: "0.0.0.0"
       PYRT_SCRIPTS: /data/py-scripts

@@ -1047,6 +1047,8 @@ const dnsChoice = computed({
 
 // ---------------------------------------------------------------- 代理（后端策略）
 const proxyUrl = ref('')
+/** 后端回显的脱敏值（密码为 ***）；原样提交时不写回，避免把 *** 当密码保存 */
+const proxyMasked = ref('')
 const proxyBusy = ref(false)
 const proxyMsg = ref('')
 const proxyMsgOk = ref(false)
@@ -1059,7 +1061,10 @@ async function savePlayViaProxy() {
 
 async function saveProxy() {
   const url = proxyUrl.value.trim()
+  // 脱敏值原样回来 = 用户没改代理（含只改了别的设置），不覆盖真实密码
+  if (url && url === proxyMasked.value) return
   await savePolicy({ proxy: url ? { url } : null })
+  proxyMasked.value = url
   // 后端在代理启用时会让 safeDns 让位；这里同步 UI，避免"两个开关同时亮"。
   if (url && safeDns.value) {
     safeDns.value = false
@@ -1103,6 +1108,7 @@ async function loadPolicy() {
     if (typeof p.dnsProvider === 'string' && p.dnsProvider) dnsProvider.value = p.dnsProvider
     const po = (p as any).proxy
     proxyUrl.value = po && typeof po.url === 'string' ? po.url : ''
+    proxyMasked.value = proxyUrl.value
     playViaProxy.value = p.playViaProxy === true
     if (typeof p.danmakuApi === 'string') danmakuApi.value = p.danmakuApi
     // 后端的缺省值也是 true（腾讯时间轴问题已修，2026-11-02），
@@ -10779,6 +10785,7 @@ onBeforeUnmount(() => {
       </div>
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
         支持 HTTP 与 SOCKS5（可带 user:pass@）。局域网/本机地址永远直连；代理启用时安全 DNS 自动让位。
+        <span v-if="proxyMasked.includes('***')">已保存密码；修改地址时请重新填写完整 URL（含密码）。</span>
       </p>
       <label
         class="mt-2 flex items-center gap-1.5 text-[11px]"

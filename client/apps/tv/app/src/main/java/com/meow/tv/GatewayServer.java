@@ -534,6 +534,9 @@ public final class GatewayServer {
                         new com.github.catvod.net.ProxyAuthenticator(sel));
             }
             android.util.Log.i(TAG, "proxy rules=" + list.size());
+            // 代理启停会改变 DoH 是否让位：按同一份 policy 重新应用 DNS 表
+            android.content.Context ctx = appContext();
+            if (ctx != null) LocalDns.applyStored(ctx);
         } catch (Throwable t) {
             android.util.Log.w(TAG, "apply proxy failed", t);
         }

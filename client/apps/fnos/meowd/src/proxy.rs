@@ -36,16 +36,25 @@ pub fn build_client(data_dir: &std::path::Path) -> anyhow::Result<reqwest::Clien
     /*
      * 出站代理跟随后端 policy.json（同一份配置）。
      *
-     * reqwest 没开 socks feature（为体积），所以这里只接 HTTP 代理；
-     * SOCKS5 会被忽略并打一条 warn，不静默假装成功。
+     * reqwest 开了 socks feature：http(s) 直接透传，socks:// / socks5://
+     * 统一转 socks5h://（域名交给代理解析，与 Java 端 createUnresolved 同语义）。
      * 改代理需要重启 meowd（Client 是长期复用的）。
      */
     if let Some(url) = proxy_url_from_policy(data_dir) {
-        if url.starts_with("http://") || url.starts_with("https://") {
-            b = b.proxy(reqwest::Proxy::all(&url)?);
-            tracing::info!(proxy = %url, "outbound proxy enabled");
+        let lower = url.to_ascii_lowercase();
+        let proxy = if lower.starts_with("http://") || lower.starts_with("https://") {
+            url.clone()
+        } else if lower.starts_with("socks://") {
+            format!("socks5h://{}", &url["socks://".len()..])
+        } else if lower.starts_with("socks5://") {
+            format!("socks5h://{}", &url["socks5://".len()..])
         } else {
-            tracing::warn!(proxy = %url, "socks5 需要 reqwest socks feature，当前跳过");
+            warn!(proxy = %url, "未知代理协议，忽略");
+            String::new()
+        };
+        if !proxy.is_empty() {
+            b = b.proxy(reqwest::Proxy::all(&proxy)?);
+            tracing::info!(proxy = %proxy, "outbound proxy enabled");
         }
     }
     Ok(b.build()?)

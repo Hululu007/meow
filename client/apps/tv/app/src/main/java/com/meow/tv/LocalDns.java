@@ -47,6 +47,39 @@ public final class LocalDns {
 
     /** 上次应用的配置文件长度。用来判断"配置变了没有"，比逐次解析省得多。 */
     private static volatile long appliedLen = -1;
+    /** 最近一次应用配置时的 Context；用来读网关 policy.json（代理开关）。 */
+    private static volatile Context ctxRef;
+
+    /**
+     * 代理启用时 DoH 必须让位。
+     *
+     * <p>与后端 `Outbound` 同一判据：代理接管解析（socks5h / CONNECT 域名）后，
+     * 再在本地用 DoH 解析等于绕过代理的解析优势；TV local 的 spider 走的是
+     * 本 app 的 OkHttp，所以这里单独判断。
+     */
+    private static boolean proxyConfigured() {
+        Context ctx = ctxRef;
+        if (ctx == null) return false;
+        try {
+            java.io.File f = new java.io.File(new java.io.File(ctx.getFilesDir(), "gateway"),
+                    "policy.json");
+            if (!f.isFile() || f.length() < 2) return false;
+            byte[] buf = new byte[(int) f.length()];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                int off = 0;
+                while (off < buf.length) {
+                    int n = in.read(buf, off, buf.length - off);
+                    if (n < 0) break;
+                    off += n;
+                }
+            }
+            JSONObject p = new JSONObject(new String(buf, java.nio.charset.StandardCharsets.UTF_8));
+            JSONObject po = p.optJSONObject("proxy");
+            return po != null && !po.optString("url", "").trim().isEmpty();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 
     /**
      * 配置变了就重新应用一次（每个请求前调，开销只有一次 stat）。
@@ -85,7 +118,7 @@ public final class LocalDns {
      * "没被污染的域名照常可用"，绕开污染仍然依赖 DoH 真的可用。
      */
     private static boolean dohEnabled() {
-        return true;
+        return !proxyConfigured();
     }
 
     static void refreshIfChanged(Context ctx) {
@@ -226,6 +259,12 @@ public final class LocalDns {
              * 建一个 OkHttpClient。构造 Doh 需要解析 ips 数组。
              */
             JSONArray dohRows = cfg.optJSONArray("doh");
+            if (proxyConfigured()) {
+                // 代理接管解析：先清掉可能已经生效的 DoH，再跳过下面所有 setDoh 分支
+                OkHttp.dns().clearDoh();
+                Log.i(TAG, "代理已启用：DoH 让位（已清空）");
+                return;
+            }
             if (dohRows != null && dohRows.length() > 0) {
                 /*
                  * ★ 优先国内可达的 DoH。
@@ -292,6 +331,7 @@ public final class LocalDns {
      */
     static void applyStored(Context ctx) {
         if (ctx == null) return;
+        ctxRef = ctx.getApplicationContext();
         // 1) 网关数据目录里的完整配置（后端导入写的）
         try {
             java.io.File f = new java.io.File(new java.io.File(ctx.getFilesDir(), "gateway"),

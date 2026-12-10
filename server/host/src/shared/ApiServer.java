@@ -15120,12 +15120,31 @@ public class ApiServer {
             boolean authOn = !authTokenExpected().isEmpty();
             p.remove("authToken");
             p.put("authRequired", authOn);
+            /*
+             * 代理 URL 可能带 user:pass@；GET 不做鉴权，不能原样广播凭据
+             * （与 authToken 同一条教训）。只回脱敏形态，前端保存时若值未改
+             * 就不要把 *** 写回 policy（handlePolicy 的 POST 分支也会兜底忽略）。
+             */
+            JSONObject po = p.optJSONObject("proxy");
+            if (po != null) {
+                String rawUrl = po.optString("url", "");
+                po.put("url", core.Outbound.maskUrl(rawUrl));
+                po.put("passwordSet", core.Outbound.hasPassword(rawUrl));
+            }
             sendJson(ex, 200, p.toString());
             return;
         }
         String body = read(ex.getRequestBody());
         try {
             JSONObject in = body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+            /*
+             * 前端拿到的是脱敏 URL（密码 ***）。若它原样提交回来，
+             * 说明用户没改代理——直接丢掉这个字段，避免把 *** 写成真密码。
+             */
+            JSONObject inProxy = in.optJSONObject("proxy");
+            if (inProxy != null && inProxy.optString("url", "").contains("***")) {
+                in.remove("proxy");
+            }
             JSONObject cur = loadPolicy();
             java.util.Iterator<String> it = in.keys();
             while (it.hasNext()) {
@@ -16146,8 +16165,9 @@ public class ApiServer {
         /*
          * 目标由调用方给，必须挡掉内网/回环：这个端点只回状态码与错误，
          * 但仍是一个"盲 SSRF"入口（可被拿来探端口/云元数据）。
-         * 只按字面 host 判，不做 DNS 解析——配代理的常见原因正是本机 DNS
-         * 不可用，用 UrlSafety 会因为解析失败把正常目标也拒掉。
+         * 先按字面 host 判，再做一次系统 DNS 解析复核（防 DNS rebinding）；
+         * 解析失败时放行——配代理的常见原因正是本机 DNS 不可用，
+         * 这时应由代理服务器去解析。
          */
         String reject = null;
         if (target.length() > 2048) {
@@ -16157,12 +16177,34 @@ public class ApiServer {
                 java.net.URI tu = new java.net.URI(target);
                 String scheme = tu.getScheme() == null ? "" : tu.getScheme().toLowerCase(java.util.Locale.ROOT);
                 String host = tu.getHost();
+                String bare = host != null && host.startsWith("[") && host.endsWith("]")
+                        ? host.substring(1, host.length() - 1) : host;
                 if (!("http".equals(scheme) || "https".equals(scheme))) {
                     reject = "只支持 http(s) 目标";
-                } else if (host == null || host.isEmpty()
+                } else if (bare == null || bare.isEmpty()
                         || isLoopbackHost(host) || isPrivateHost(host)
-                        || "0.0.0.0".equals(host) || "::1".equals(host)) {
+                        || "0.0.0.0".equals(bare) || "::1".equals(bare)) {
                     reject = "目标必须是公网地址";
+                } else {
+                    try {
+                        for (java.net.InetAddress a : java.net.InetAddress.getAllByName(bare)) {
+                            /*
+                             * 只挡真正的内网/回环/链路本地。不能直接用
+                             * UrlSafety.isBlockedAddress：它还挡 198.18/15
+                             * （fake-ip）与 100.64/10（CGNAT），而用户开了
+                             * OpenClash / Tailscale 时正是这些段——会把
+                             * 正常的公网域名误判成内网（实测 baidu 正常、
+                             * test-streams.mux.dev 被判 198.18.x）。
+                             */
+                            if (a.isAnyLocalAddress() || a.isLoopbackAddress()
+                                    || a.isLinkLocalAddress() || a.isSiteLocalAddress()) {
+                                reject = "目标必须是公网地址";
+                                break;
+                            }
+                        }
+                    } catch (java.net.UnknownHostException dnsFail) {
+                        // DNS 不可用（可能正需要代理）：交给代理侧解析
+                    }
                 }
             } catch (Throwable bad) {
                 reject = "目标地址不合法";

@@ -39,6 +39,17 @@ x-logging: &meow-logging
     max-size: "10m"
     max-file: "3"
 
+# 出站代理：从 .env / 宿主机环境透传（空值 = 不启用）。
+x-proxy-env: &meow-proxy-env
+  HTTP_PROXY: ${HTTP_PROXY-}
+  HTTPS_PROXY: ${HTTPS_PROXY-}
+  ALL_PROXY: ${ALL_PROXY-}
+  NO_PROXY: ${NO_PROXY-}
+  http_proxy: ${http_proxy-}
+  https_proxy: ${https_proxy-}
+  all_proxy: ${all_proxy-}
+  no_proxy: ${no_proxy-}
+
 
 services:
   apiserver:
@@ -57,6 +68,7 @@ services:
       # 热换 spider jar 时取消注释（文件必须存在，否则 Docker 会建成空目录）
       # - ../../server/host/libs/spider.jar:/app/libs/spider.jar:ro
     environment:
+      <<: *meow-proxy-env
       MEOW_DATA: /data
       MEOW_PORT: "9979"
       # 用 `-` 而非 `:-`：显式写空串（MEOW_DANMAKU_API=）表示"不用聚合服务"，
@@ -106,6 +118,7 @@ services:
     ports:
       - "127.0.0.1:${DRPY_PORT:-30013}:9330"
     environment:
+      <<: *meow-proxy-env
       DRPY_PORT: "9330"
       DRPY_STRIP_REMOTE: "1"
       # 容器间互信：apiserver / pyrt 从 docker 网桥（172.x）过来，源地址永远不是回环。
@@ -135,6 +148,7 @@ services:
       # 落一份副本到 py/ 下，只读会退到容器临时目录（能跑但不跨重启缓存）。
       - ../../data/py-scripts:/data/py-scripts
     environment:
+      <<: *meow-proxy-env
       PYRT_PORT: "19331"
       PYRT_BIND: "0.0.0.0"
       PYRT_SCRIPTS: /data/py-scripts

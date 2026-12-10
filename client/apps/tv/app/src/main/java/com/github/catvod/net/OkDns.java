@@ -35,6 +35,12 @@ public class OkDns implements Dns {
         this.supplier = null;
     }
 
+    /** 关闭 DoH：代理接管解析后必须这么做，否则仍会本地解析域名。 */
+    public synchronized void clearDoh() {
+        this.doh = null;
+        this.supplier = null;
+    }
+
     public synchronized void setDoh(Supplier<Doh> supplier) {
         this.supplier = supplier;
     }

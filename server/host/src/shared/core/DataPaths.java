@@ -118,6 +118,7 @@ public final class DataPaths {
             Files.createDirectories(p.getParent());
             Files.write(tmp, content.getBytes(StandardCharsets.UTF_8));
             Files.move(tmp, p, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            if ("policy.json".equals(name)) restrictToOwner(p);
             return true;
         } catch (Exception e) {
             System.out.println("[data] write failed " + p + ": " + e);
@@ -126,6 +127,24 @@ public final class DataPaths {
             } catch (Exception ignored) {
             }
             return false;
+        }
+    }
+
+    /**
+     * policy.json 含代理凭据，落盘后收成「仅属主可读写」。
+     *
+     * <p>用 {@link File#setReadable(boolean, boolean)} 而不是 POSIX 权限 API：
+     * TV 端要兼容老 Android，java.nio.file.attribute 在低版本不可用；
+     * File 的 ownerOnly 参数在 Windows 上是空操作，不会报错。
+     */
+    private static void restrictToOwner(Path p) {
+        try {
+            File f = p.toFile();
+            f.setReadable(false, false);
+            f.setReadable(true, true);
+            f.setWritable(false, false);
+            f.setWritable(true, true);
+        } catch (Throwable ignored) {
         }
     }
 

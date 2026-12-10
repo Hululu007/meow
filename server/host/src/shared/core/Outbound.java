@@ -237,6 +237,36 @@ public final class Outbound {
     }
 
     /**
+     * 代理 URL 的展示用脱敏：密码替换为 {@code ***}。
+     *
+     * <p>只用于 GET /api/policy 回给前端；真正连接永远用原始 URL。
+     */
+    public static String maskUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        try {
+            URI u = new URI(raw);
+            String info = u.getUserInfo();
+            if (info == null || info.isEmpty()) return raw;
+            int i = info.indexOf(':');
+            if (i < 0) return raw;
+            return raw.replace(info + "@", info.substring(0, i) + ":***@");
+        } catch (Throwable t) {
+            return raw;
+        }
+    }
+
+    /** 代理 URL 是否带密码（供前端提示"修改时需重填"）。 */
+    public static boolean hasPassword(String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        try {
+            String info = new URI(raw).getUserInfo();
+            return info != null && info.indexOf(':') >= 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
      * 代理密码脱敏。日志、trace、诊断包都必须过它。
      */
     public static String scrub(String text) {
