@@ -265,6 +265,15 @@ describe('透明 WebView 控制层', () => {
     expect(LAYER).toContain("iosNativeCmd('seek'")
   })
 
+  it('端内原生层底栏有「回播放页」，与普通播放页「原生」同一格', () => {
+    // 普通页的「原生」在原生层不能再出现（点了也只会被防套娃吞掉）
+    expect(LAYER).toContain('v-if="nativeAvailable && !iosNative"')
+    // 同位置的「回播放页」：发 close，父页面保存 positionSec 后回到播放页
+    expect(LAYER).toContain('v-if="iosNative"')
+    expect(LAYER).toContain('回播放页')
+    expect(LAYER).toContain(`iosNativeCmd('close')`)
+  })
+
   it('PlayView：native 模式不渲染 web 播放链，只渲染控制层', () => {
     expect(PLAY).toContain('const iosNativeLayer = ref(isIosNativeLayer())')
     expect(PLAY).toContain('v-else-if="iosNativeLayer || src"')

@@ -265,7 +265,7 @@ const previewStyle = computed(() => ({
           -->
           <button
             type="button"
-            class="shrink-0 rounded px-1 py-0.5 text-[11px] leading-4 text-ink-3 transition hover:bg-card-hover hover:text-hot"
+            class="shrink-0 rounded-md px-2 py-1 text-[11px] leading-4 text-ink-3 transition hover:bg-card-hover hover:text-hot"
             title="删除我上传的图片"
             @click="removeCustom"
           >

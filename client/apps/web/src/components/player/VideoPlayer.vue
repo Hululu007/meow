@@ -10873,9 +10873,14 @@ defineExpose({
           原生播放：紧跟线路按钮右侧，主动把当前集交给原生播放器（TV=ExoPlayer，
           iOS=端内 VLCKit）。2026-11-27：按钮在窄屏（iPhone 竖屏）也要显示 ——
           原来 `hidden sm:flex` 在手机上等于没有这个入口。
+
+          ★ 端内原生渲染层里这一格改成「回播放页」（2026-12-10 用户要求）：
+            按钮位置与普通播放页的「原生」完全对齐，点了发 close，
+            父页面已保存 positionSec，回到播放页并显示"已退出端内播放器"面板。
+            两层不能同时出现：原生层里再点「原生」只会被防套娃逻辑吞掉。
         -->
         <button
-          v-if="nativeAvailable"
+          v-if="nativeAvailable && !iosNative"
           class="flex shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs text-ink transition hover:bg-white/20"
           title="用原生播放器播放"
           @click.stop="emit('nativePlay')"
@@ -10886,6 +10891,19 @@ defineExpose({
             <path d="M8 20.5h8" />
           </svg>
           <span class="hidden sm:inline">原生</span>
+        </button>
+        <button
+          v-if="iosNative"
+          class="flex shrink-0 items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-xs text-ink transition hover:bg-white/20"
+          title="回到播放页（保留当前进度）"
+          @click.stop="iosNativeCmd('close')"
+        >
+          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="4.5" width="19" height="13" rx="2" />
+            <path d="m14 8.5-3.5 3.5 3.5 3.5" />
+            <path d="M8 20.5h8" />
+          </svg>
+          <span class="hidden sm:inline">回播放页</span>
         </button>
 
         <!--

@@ -75,5 +75,7 @@ describe('上传背景图的删除入口', () => {
     const at = PICKER.indexOf('title="删除我上传的图片"')
     const tag = PICKER.slice(PICKER.lastIndexOf('<button', at), at)
     expect(tag).not.toContain('group-hover:opacity-100')
+    // TV 遥控焦点要看得清、停得住：别做回 px-1 py-0.5 那种 ~20px 的小目标
+    expect(tag).toContain('px-2 py-1')
   })
 })
