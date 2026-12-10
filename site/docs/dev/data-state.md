@@ -53,12 +53,15 @@
 | DNS / 源 / 搜索 | `safeDns`、`dnsProvider`、`jsRuntime`、`pyRuntimeAddr`、`filterAds`、`searchNoise`、`searchNoiseMode` |
 | 缓存 | `cacheDir`、`cacheQuotaGb`、`cacheEvictMode`、`danmakuCacheQuotaMb`、`danmakuCacheEvictMode`、`ffmpegPath` |
 | 安全 / 网络 | `authToken`、`corsOrigins`、`rateLimit`（`parse`/`proxy`/`windowSec`）、`trustProxy` |
+| 出站代理 | `proxy{url,connectTimeoutMs,fallbackDirect}`、`playViaProxy` |
 | 模型转发 | `llmRelay.enabled`（`LlmRelay.java:67-70`） |
 
 - `authToken` / `corsOrigins` 都是**环境变量优先**（`MEOW_AUTH_TOKEN` / `MEOW_CORS`，
   `ApiServer.java` 的 `authTokenExpected()` / `corsAllowList()`）；`GET /api/policy`
   回包摘掉 `authToken`、只回 `authRequired`（`handlePolicy`，grep `p.remove("authToken")`）。
-- `proxy` / `hosts` / `doh` 是 **`config.sites.json` 里的表**，不是 policy 字段。
+- **两个 `proxy` 不是一回事**：`policy.json` 的 `proxy{url}` 是**应用级出站代理**（HTTP/SOCKS5，
+  管后端所有出站）；`config.sites.json` 的 `proxy` 是 **CatVod 配置里的按 host 代理表**，
+  只给 TV/Fongmi 读取，JVM 后端只透传。`hosts` / `doh` 仍只属于站点配置表。
 
 ::: warning 插件 `inject` 不覆盖手填值
 PC / fnOS 的插件宿主在插件就绪后把地址写进 `policy.json` 的指定 key

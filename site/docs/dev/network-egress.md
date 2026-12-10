@@ -46,9 +46,9 @@
 | 7 | LLM 中转（`LlmRelay`） | 后端 | 同上（HTTP 代理可见明文，UI 提示） |
 | 8 | 播放流（网页 `<video>` / hls.js） | 后端中转 | 一律经 `/api/proxy/stream`（防盗链/302/CORS），受后端代理影响 |
 | 9 | 播放流（TV ExoPlayer / iOS VLCKit） | 前端 | 默认直连；`playViaProxy=true` 时经 `/api/proxy/stream` |
-| 10 | 更新/插件/fpk/配置导入（GitHub） | **前端** | git 加速候选 > 直连 |
+| 10 | 更新/插件/fpk/配置导入（浏览器 fetch） | **前端** | git 加速候选 > 直连；**后端代理不代浏览器** |
 | 11 | PC 更新包/插件包下载（curl.exe） | 桌面端 | 应用内代理（HTTP/SOCKS5h）> 直连 |
-| 12 | fpk 升级（meowd reqwest） | 后端侧 | git 加速 + HTTP 代理 |
+| 12 | meowd 自身出站（反代/依赖） | fpk 后端 | HTTP/SOCKS5h 代理 |
 | 13 | 后端子进程（ffmpeg / Node / Python） | 后端 | 启动时按 policy.proxy 注入环境变量 |
 | 14 | 投屏 SOAP（`Cast`） | 后端 | **永远直连**（局域网） |
 | 15 | 局域网扫描/设备访问 | 前后端 | **永远直连** |
@@ -79,6 +79,8 @@
 
 - 只对 GitHub 宿主，只覆盖 `appUpdate` / `pluginSource` / `fpk` / `configImport`。
 - **不是代理**：不用于源站、不用于播放；与后端代理是叠加关系。
+- **浏览器侧不等于后端侧**：Web/TV 的更新与配置导入由 WebView `fetch` 发起，后端代理管不到；
+  PC 的清单/安装包下载是 Rust `curl`，会再叠加 `policy.proxy`（候选 URL 先由 git 加速生成）。
 
 ### 3.3 播放流
 

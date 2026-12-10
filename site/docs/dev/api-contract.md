@@ -186,7 +186,10 @@ Cache-Control: no-store, no-cache, must-revalidate
   （只覆盖传入的键），返回完整 policy（**含 `authToken`**）。坏 JSON → 400。
 常用键：`authToken`、`corsOrigins`、`rateLimit{parse,proxy,windowSec}`、`filterAds`、
 `safeDns`、`dnsProvider`、`jsRuntime`、`pyRuntimeAddr`、`danmakuApi`、`trustProxy`、`cacheQuotaGb`、
-`cacheEvictMode`、`cacheDir`、`jarStrictMd5`、`llmRelay.enabled`。
+`cacheEvictMode`、`cacheDir`、`jarStrictMd5`、`llmRelay.enabled`、
+`proxy{url,connectTimeoutMs,fallbackDirect}`、`playViaProxy`。
+`proxy` 是应用级出站代理（HTTP/SOCKS5），与站点配置里的按 host `proxy` 表不是一回事；
+`GET` 会把 `proxy.url` 的密码脱敏为 `***` 并带 `passwordSet`，脱敏值原样 `POST` 回来会被忽略。
 `jarStrictMd5=true` 时 jar 的 `;md5;` 不一致按致命错误处理（默认 `false`：
 不匹配仍挂载 + WARN，避免配置作者忘了改 hash 就整站消失）。
 
@@ -644,7 +647,7 @@ id 由我们自己的 `/list` 或 `/search` 生成，不依赖上游临时地址
 | 内容 | POST | `/api/live`、`/api/live/playlist` |
 | 解析 | POST | `/api/parse` |
 | 代理 | GET | `/proxy`、`/api/proxy/stream`、`/api/proxy/image`、`/api/proxy/danmaku`、`/api/proxy/danmaku/search`、`/api/proxy/danmaku/list`、`/api/proxy/danmaku/xml` |
-| 代理 | POST | `/api/proxy/danmaku/prefetch` |
+| 代理 | POST | `/api/proxy/danmaku/prefetch`、`/api/proxy/test`（`{"url":"https://…"}`，只回出口类型/状态码/耗时，不回正文；目标限公网 http(s)） |
 | 状态 | GET/POST | `/api/state/progress` |
 | 状态 | GET/POST/PUT/DELETE | `/api/state/favorites` |
 | 状态 | GET/POST/PUT | `/api/state/prefs` |

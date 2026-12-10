@@ -269,6 +269,7 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 | `MEOW_SOURCES_PORT` / `MEOW_SOURCES_BIND` | `18080` / `0.0.0.0` | A | 端口冲突 / 收回本机 |
 | `MEOW_SOURCES_DIR` | `./sources`（空目录） | A | 指到完整源包目录时覆盖镜像自带的源 |
 | `MEOW_SOURCES_BASE` | 空（按请求 Host 自动生成） | B | 反代改写 Host / 固定域名时才填，见 §3.3 |
+| `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 空（不启用） | B | 出站代理，透传给 apiserver 子进程、drpy、pyrt；`socks5://` 建议写 `socks5h://`；容器里的 `127.0.0.1` 指容器自己 |
 
 A 组只在宿主生效（镜像 tag、端口、绑定地址），B 组会传进容器。**★ `DRPY_VERSION` 不能
 跟 `MEOW_VERSION` 走**：drpy 只在主版本发版时顺带重打，中间的主版本号在远端不存在。跟着

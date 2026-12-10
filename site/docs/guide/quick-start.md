@@ -153,7 +153,7 @@ Web / PC 走 设置 →「搜索与源」，TV 走 设置 →「本机执行」�
 | 存储 | 缓存配额 / 超限时 / 位置、后端弹幕缓存、历史条数 | 离线空间 | [片库与缓存](/guide/library#清理) |
 | WebDAV | 多端同步、备份与还原 | 换机、多端 | [备份与恢复](/guide/backup) |
 | AI | 启用、接口地址、模型、Key、上下文 | 接模型 | [AI 助手](/guide/ai#配模型) |
-| 网络与加速 | 安全 DNS / DoH | 源站解析异常 | [常见问题](/guide/faq) |
+| 网络与加速 | 安全 DNS / DoH、HTTP/SOCKS5 出站代理、GitHub 加速 | 源站解析异常、源站被墙/限速、更新慢 | [常见问题](/guide/faq) |
 | 更新 | 更新中心（壳 / 运行时模块 / fnOS 应用） | 升级 | [升级与迁移](/guide/upgrade) |
 | 维护 | 运行日志、远程调试（TV）、恢复默认设置 | 排障 | [脚本与 AI 操作](/guide/automation) |
 | 关于 | 版本号、版本历史 | 查版本 | [下载与版本](/reference/downloads) |
