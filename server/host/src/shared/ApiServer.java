@@ -15447,6 +15447,7 @@ public class ApiServer {
                     (javax.net.ssl.HttpsURLConnection) new URL(mapped).openConnection();
             c.setSSLSocketFactory(sniFactory);
             c.setRequestProperty("Host", hostName);
+            core.Outbound.trace(u.toString(), "doh");
             /*
              * 主机名校验用**捕获的原域名**显式做（见 verifierFor）：
              * URL 已被换成 IP，交给 TLS 层自动校验会拿 IP 去比证书 SAN，
@@ -16141,6 +16142,35 @@ public class ApiServer {
             String u = in.optString("url", "").trim();
             if (!u.isEmpty()) target = u;
         } catch (Throwable ignored) {
+        }
+        /*
+         * 目标由调用方给，必须挡掉内网/回环：这个端点只回状态码与错误，
+         * 但仍是一个"盲 SSRF"入口（可被拿来探端口/云元数据）。
+         * 只按字面 host 判，不做 DNS 解析——配代理的常见原因正是本机 DNS
+         * 不可用，用 UrlSafety 会因为解析失败把正常目标也拒掉。
+         */
+        String reject = null;
+        if (target.length() > 2048) {
+            reject = "目标地址过长";
+        } else {
+            try {
+                java.net.URI tu = new java.net.URI(target);
+                String scheme = tu.getScheme() == null ? "" : tu.getScheme().toLowerCase(java.util.Locale.ROOT);
+                String host = tu.getHost();
+                if (!("http".equals(scheme) || "https".equals(scheme))) {
+                    reject = "只支持 http(s) 目标";
+                } else if (host == null || host.isEmpty()
+                        || isLoopbackHost(host) || isPrivateHost(host)
+                        || "0.0.0.0".equals(host) || "::1".equals(host)) {
+                    reject = "目标必须是公网地址";
+                }
+            } catch (Throwable bad) {
+                reject = "目标地址不合法";
+            }
+        }
+        if (reject != null) {
+            sendJson(ex, 400, new JSONObject().put("ok", false).put("error", reject).toString());
+            return;
         }
         core.Outbound.Config cfg = core.Outbound.config();
         JSONObject out = new JSONObject();

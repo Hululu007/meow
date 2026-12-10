@@ -1,5 +1,6 @@
 mod appupdate;
 mod download_plan;
+mod egress;
 mod installer;
 mod mcp;
 mod plugins;
@@ -1289,6 +1290,8 @@ pub fn run() {
             }
 
             let app_data = resolve_app_data(&handle);
+            // curl 子进程（更新/插件下载）跟随应用内代理；与后端共用 policy.json
+            egress::init(app_data.join("data").join("policy.json"));
             let root = resolve_plugins_root(&app_data);
             println!("[plugin] root = {}", root.display());
             println!("[plugin] data = {}", app_data.display());

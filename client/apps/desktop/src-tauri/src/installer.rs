@@ -1337,6 +1337,8 @@ impl Installer {
         if u.contains("/releases/assets/") {
             dl.arg("-H").arg("Accept: application/octet-stream");
         }
+        // 应用内代理：只影响公网目标，局域网/本机自动跳过
+        crate::egress::apply(&mut dl, u);
         let mut child = dl
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1795,6 +1797,7 @@ fn http_get_text_with(url: &str, token: &str) -> Result<String, String> {
     if url.contains("/releases/assets/") {
         cmd.arg("-H").arg("Accept: application/octet-stream");
     }
+    crate::egress::apply(&mut cmd, url);
     let out = cmd
         .arg(url)
         .output()

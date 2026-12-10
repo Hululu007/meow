@@ -1050,6 +1050,12 @@ const proxyUrl = ref('')
 const proxyBusy = ref(false)
 const proxyMsg = ref('')
 const proxyMsgOk = ref(false)
+/** 原生播放器（TV/iOS）是否也经后端中转；只在配置了代理时有意义 */
+const playViaProxy = ref(false)
+
+async function savePlayViaProxy() {
+  await savePolicy({ playViaProxy: playViaProxy.value })
+}
 
 async function saveProxy() {
   const url = proxyUrl.value.trim()
@@ -1058,6 +1064,11 @@ async function saveProxy() {
   if (url && safeDns.value) {
     safeDns.value = false
     await savePolicy({ safeDns: false })
+  }
+  // 代理清空后播放中转没有意义，一起关掉，避免留下"开了但没代理"的假状态
+  if (!url && playViaProxy.value) {
+    playViaProxy.value = false
+    await savePolicy({ playViaProxy: false })
   }
   proxyMsgOk.value = true
   proxyMsg.value = url ? '已保存，下一次请求生效' : '已关闭代理'
@@ -1092,6 +1103,7 @@ async function loadPolicy() {
     if (typeof p.dnsProvider === 'string' && p.dnsProvider) dnsProvider.value = p.dnsProvider
     const po = (p as any).proxy
     proxyUrl.value = po && typeof po.url === 'string' ? po.url : ''
+    playViaProxy.value = p.playViaProxy === true
     if (typeof p.danmakuApi === 'string') danmakuApi.value = p.danmakuApi
     // 后端的缺省值也是 true（腾讯时间轴问题已修，2026-11-02），
     // 所以 undefined 要当成 true，而不是 false。
@@ -10745,7 +10757,7 @@ onBeforeUnmount(() => {
       <!-- ── 代理（后端出站）── -->
       <div class="set-sub">
         <span class="font-medium text-ink-2">代理</span>
-        <span>只影响后端出站（搜索/解析/下载）；播放与更新不走它</span>
+        <span>影响后端出站（搜索/解析/下载）、原生播放中转与 PC 更新/插件下载</span>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <input
@@ -10768,6 +10780,20 @@ onBeforeUnmount(() => {
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
         支持 HTTP 与 SOCKS5（可带 user:pass@）。局域网/本机地址永远直连；代理启用时安全 DNS 自动让位。
       </p>
+      <label
+        class="mt-2 flex items-center gap-1.5 text-[11px]"
+        :class="proxyUrl.trim() ? 'text-ink-3' : 'text-ink-3 opacity-40'"
+      >
+        <input
+          v-model="playViaProxy"
+          type="checkbox"
+          class="accent-accent"
+          :disabled="!proxyUrl.trim()"
+          @change="savePlayViaProxy"
+        />
+        原生播放器（TV / iOS）也走代理
+        <span class="opacity-70">网页播放器本来就走后端中转；原生默认直连，开启后流量经后端（占带宽）</span>
+      </label>
 
       <!-- ── 网络（DNS）── -->
       <div class="set-sub">

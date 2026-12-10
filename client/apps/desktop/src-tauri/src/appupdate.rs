@@ -184,6 +184,8 @@ impl AppUpdater {
         if !token.trim().is_empty() && token_allowed_for(url) {
             cmd.arg("-H").arg(format!("Authorization: Bearer {}", token.trim()));
         }
+        // 应用内代理：只影响公网目标，局域网/本机自动跳过
+        crate::egress::apply(&mut cmd, url);
         cmd.arg(url);
 
         let out = cmd.output().map_err(|e| format!("无法启动 curl：{e}"))?;
@@ -426,6 +428,7 @@ impl AppUpdater {
         if !token.is_empty() && token_allowed_for(url) {
             cmd.arg("-H").arg(format!("Authorization: Bearer {token}"));
         }
+        crate::egress::apply(&mut cmd, url);
         let mut child = cmd.spawn().map_err(|e| format!("无法启动 curl：{e}"))?;
 
         // curl 的错误信息在 stderr（-sS 只保留错误）。持续读到内存：失败时拼进

@@ -153,6 +153,7 @@ public final class Scrape {
         String mapped = url.getProtocol() + "://" + ip
                 + (url.getPort() > 0 ? ":" + url.getPort() : "") + url.getFile();
         HttpURLConnection c = (HttpURLConnection) new URL(mapped).openConnection();
+        Outbound.trace(url.toString(), "doh");
         c.setConnectTimeout(connectMs);
         c.setReadTimeout(readMs);
         c.setRequestProperty("Host", url.getHost());

@@ -659,6 +659,7 @@ public final class CacheRoutes {
         cmd.add(tmpName);
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
+        core.Outbound.applyEnv(pb);
         pb.directory(dir.toFile());
         pb.redirectErrorStream(true);
         java.nio.file.Path tmp = dir.resolve(tmpName);

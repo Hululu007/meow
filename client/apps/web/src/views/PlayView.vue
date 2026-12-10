@@ -1637,13 +1637,44 @@ function buildNativeMeta(): string {
  * 返回键收起回网页；老壳走 openNative（独立 Activity）。
  * 前置：调用方已停掉无声直连（libraryNoDirect/pause）。
  */
+/**
+ * 交给原生播放器的地址。
+ *
+ * <p>原生（ExoPlayer / VLCKit）不受浏览器同源与 CORS 限制，默认直连源站；
+ * 开了 playViaProxy 才包成后端中转（受后端代理影响）。局域网/本机地址
+ * 永远直连——包一层会变成"后端再访问自己"，回环还会被 SSRF 防线拒。
+ */
+function nativePlayUrl(raw: string): string {
+  if (!playViaProxy.value || !/^https?:/i.test(raw)) return raw
+  if (raw.includes('/api/proxy/stream?')) return raw
+  try {
+    const h = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    if (isLocalPlaybackHost(h)) return raw
+  } catch {
+    return raw
+  }
+  return absoluteApi(proxyStream(raw, play.value?.header, { site }))
+}
+
+/** 与后端 Outbound.isLocal() 保持同一口径（前端只用于决定包不包中转）。 */
+function isLocalPlaybackHost(h: string): boolean {
+  if (h === 'localhost' || h === '::1' || h === '0.0.0.0') return true
+  if (h.startsWith('127.') || h.startsWith('10.') || h.startsWith('192.168.')
+    || h.startsWith('169.254.')) return true
+  if (h.startsWith('172.')) {
+    const second = Number(h.split('.')[1])
+    if (second >= 16 && second <= 31) return true
+  }
+  return h.endsWith('.local') || h.endsWith('.lan')
+}
+
 function switchToNativePlayer() {
   const raw = play.value?.url
   const u = typeof raw === 'string' ? raw : ''
   if (!u) return
   const meta = buildNativeMeta()
   if (hasEmbedPlayer()) {
-    const ok = embedPlay(u, String(play.value?.header || ''), Math.round(handoffPos() * 1000), meta)
+    const ok = embedPlay(nativePlayUrl(u), String(play.value?.header || ''), Math.round(handoffPos() * 1000), meta)
     if (ok) {
       showSilentHint('已切到原生解码播放（返回键回到网页）', false)
       return
@@ -1670,7 +1701,7 @@ function tryNative() {
    * 老壳没有 openNativeFull 时逐级退回，不影响拉起。
    */
   const meta = buildNativeMeta()
-  if (openNative(u, title, play.value?.header, handoffPos(), danmakuUrl.value, meta)) {
+  if (openNative(nativePlayUrl(u), title, play.value?.header, handoffPos(), danmakuUrl.value, meta)) {
     error.value = ''
     autoRetryHint.value = '已改用原生播放器（ExoPlayer）'
   } else {
@@ -1713,7 +1744,7 @@ watch(
     if (!iosNativeLayer.value || !u) return
     if (u.includes('/api/transcode')) return
     // 带上这一集的 header（换线路时防盗链头可能和上一条不同）与字幕
-    iosNativeOpen(absoluteApi(u), play.value?.header, nativeSubUrl())
+    iosNativeOpen(absoluteApi(nativePlayUrl(u)), play.value?.header, nativeSubUrl())
   },
 )
 
@@ -1753,7 +1784,7 @@ function tryIosNative(): boolean {
   const abs = absoluteApi(u)
   if (!/^https?:/i.test(abs)) return false
   const ok = openIosNative(
-    abs,
+    absoluteApi(nativePlayUrl(abs)),
     title,
     play.value?.header,
     handoffPos(),
@@ -3856,6 +3887,13 @@ const prefetchedEp = new Set<string>()
 const prefetchLead = ref(180)
 /** 预取开关（设置页可关，policy.json 的 danmakuPrefetch） */
 const prefetchOn = ref(true)
+/**
+ * 原生播放器（TV ExoPlayer / iOS VLCKit）是否也经后端中转。
+ *
+ * <p>网页播放器本来就走 `/api/proxy/stream`；原生播放器拿的是源站直链，
+ * 配了应用内代理也只有开这个开关才会生效（policy.json 的 playViaProxy）。
+ */
+const playViaProxy = ref(false)
 
 // ---------------------------------------------------------------- 下集地址预取
 
@@ -4015,6 +4053,7 @@ async function loadPrefetchPolicy() {
   try {
     const p = await fetchPolicy()
     if (typeof p.danmakuPrefetch === 'boolean') prefetchOn.value = p.danmakuPrefetch
+    playViaProxy.value = p.playViaProxy === true
     if (typeof p.danmakuPrefetchLead === 'number' && p.danmakuPrefetchLead >= 10) {
       prefetchLead.value = p.danmakuPrefetchLead
     }

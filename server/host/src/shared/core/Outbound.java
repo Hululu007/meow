@@ -116,11 +116,43 @@ public final class Outbound {
     }
 
     /**
+     * 这个 URL 实际会走哪条出口：{@code direct} / {@code http-proxy} / {@code socks5}。
+     *
+     * <p>只描述传输层，不包含 DoH（DoH 由调用方显式记为 {@code doh}）。
+     */
+    public static String via(String url) {
+        Config c = config();
+        String host = hostOf(url);
+        if (!c.enabled || host == null || isLocal(host)
+                || host.equalsIgnoreCase(c.host)) return "direct";
+        return c.socks ? "socks5" : "http-proxy";
+    }
+
+    /**
      * 打开连接：按目标决定直连还是走代理。调用方按原类型强转即可。
      */
     public static URLConnection open(URL url) throws IOException {
         Proxy p = proxyFor(url.toString());
+        trace(url.toString(), p == null ? "direct" : (p.type() == Proxy.Type.SOCKS ? "socks5" : "http-proxy"));
         return p == null ? url.openConnection() : url.openConnection(p);
+    }
+
+    /**
+     * 记录一条出站 trace span（仅当当前请求带 traceId）。
+     *
+     * <p>只记"选了哪条出口"（direct / doh / http-proxy / socks5），
+     * 不记 URL 原文；host 走已有的 meta 白名单。分片这类高频请求没有
+     * traceId，不会被记录。
+     */
+    public static void trace(String url, String via) {
+        if (Trace.currentTraceId().isEmpty()) return;
+        try {
+            org.json.JSONObject meta = new org.json.JSONObject().put("via", via);
+            String host = hostOf(url);
+            if (host != null && !host.isEmpty()) meta.put("host", host);
+            Trace.span("net.outbound", null, true, null, 0, 0, meta.toString());
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -166,6 +198,41 @@ public final class Outbound {
                 }
             });
         } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 给子进程（ffmpeg / curl / 外部运行时）注入代理环境变量。
+     *
+     * <p>Java 自身不读这些变量（走 {@link #open} / OkHttp selector），但
+     * ffmpeg 的 http 协议、Node/Python 运行时都按环境变量走系统代理。
+     * 不注入的话「设置页配了代理，转码/JS 源仍然直连」。
+     *
+     * <p>SOCKS 统一写 {@code socks5h://}（域名交给代理解析）；HTTP(S)_PROXY
+     * 只在 HTTP 代理时设置——不少库看到 socks 方案会直接报错。
+     */
+    public static void applyEnv(ProcessBuilder pb) {
+        if (pb == null) return;
+        Config c = config();
+        if (!c.enabled) return;
+        try {
+            java.util.Map<String, String> env = pb.environment();
+            String all = c.socks
+                    ? "socks5h://" + c.host + ":" + c.port
+                    : c.raw;
+            env.put("ALL_PROXY", all);
+            env.put("all_proxy", all);
+            if (!c.socks) {
+                env.put("HTTP_PROXY", c.raw);
+                env.put("HTTPS_PROXY", c.raw);
+                env.put("http_proxy", c.raw);
+                env.put("https_proxy", c.raw);
+            }
+            String no = "localhost,127.0.0.1,::1,10.0.0.0/8,192.168.0.0/16,172.16.0.0/12,.local,.lan";
+            env.put("NO_PROXY", no);
+            env.put("no_proxy", no);
+        } catch (Throwable ignored) {
+            // 子进程环境拿不到时不能拖垮主流程
         }
     }
 

@@ -1593,6 +1593,7 @@ public final class Transcode {
         Process p = null;
         try {
             ProcessBuilder pb = new ProcessBuilder(cmd);
+            Outbound.applyEnv(pb);
             p = pb.start();
             final Process proc = p;
             final java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
@@ -1667,6 +1668,7 @@ public final class Transcode {
                 j.allowHevc);
         java.nio.file.Files.createDirectories(dirOf(j.id));
         ProcessBuilder pb = new ProcessBuilder(cmd);
+        Outbound.applyEnv(pb);
         pb.redirectErrorStream(true);
         j.proc = pb.start();
         /*
@@ -1796,6 +1798,7 @@ public final class Transcode {
             cmd.add("-f"); cmd.add("mpegts");
             cmd.add(seg.toString());
             ProcessBuilder pb = new ProcessBuilder(cmd);
+            Outbound.applyEnv(pb);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             Thread drain = new Thread(() -> {

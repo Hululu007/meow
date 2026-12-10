@@ -62,6 +62,52 @@ fn proxy_url_from_policy(data_dir: &std::path::Path) -> Option<String> {
     }
 }
 
+/**
+ * 把 policy.proxy 展开成子进程用的代理环境变量。
+ *
+ * <p>JVM 自身不读这些变量（走 `core.Outbound`），但 Java 拉起的 ffmpeg、
+ * drpy 的 Node、pyrt 的 Python 都按环境变量走系统代理；不注入的话
+ * 「设置页配了代理，转码/JS 源仍然直连」。
+ *
+ * <p>SOCKS 统一写成 `socks5h://`（域名交给代理解析）；HTTP(S)_PROXY
+ * 只在 HTTP 代理时设置——很多库看到 socks 方案会直接报错。
+ */
+pub fn proxy_env(data_dir: &std::path::Path) -> Vec<(&'static str, String)> {
+    let Some(raw) = proxy_url_from_policy(data_dir) else {
+        return Vec::new();
+    };
+    let lower = raw.to_ascii_lowercase();
+    let socks = lower.starts_with("socks");
+    let all = if lower.starts_with("socks://") {
+        format!("socks5h://{}", &raw["socks://".len()..])
+    } else if lower.starts_with("socks5://") {
+        format!("socks5h://{}", &raw["socks5://".len()..])
+    } else {
+        raw.clone()
+    };
+    let mut out = vec![
+        ("ALL_PROXY", all.clone()),
+        ("all_proxy", all),
+        (
+            "NO_PROXY",
+            "localhost,127.0.0.1,::1,10.0.0.0/8,192.168.0.0/16,172.16.0.0/12,.local,.lan"
+                .to_string(),
+        ),
+        (
+            "no_proxy",
+            "localhost,127.0.0.1,::1,10.0.0.0/8,192.168.0.0/16,172.16.0.0/12,.local,.lan"
+                .to_string(),
+        ),
+    ];
+    if !socks {
+        out.push(("HTTP_PROXY", raw.clone()));
+        out.push(("HTTPS_PROXY", raw.clone()));
+        out.push(("http_proxy", raw.clone()));
+        out.push(("https_proxy", raw));
+    }
+    out
+}
+
 pub async fn forward(State(st): State<AppState>, req: Request<Body>) -> Response {
     let path_and_query = req
         .uri()

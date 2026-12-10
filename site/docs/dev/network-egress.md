@@ -1,6 +1,6 @@
 # 网络出口（代理 / 安全 DNS / GitHub 加速）
 
-> **状态：已实现（P0/P1/P3 已验收；P2 部分）**。2026-12-10 在 .76 MuMu TV（local/remote 双形态）与本机后端验收通过，记录见文末 §11。
+> **状态：已实现（P0/P1/P2/P3 已完成；meowd 仅 HTTP）**。2026-12-10 在 .76 MuMu TV（local/remote 双形态）与本机后端验收通过，记录见文末 §11。
 > 不覆盖整机 TUN / VPN / DNS 分流——那是用户环境的职责。
 
 ## 0. 一句话
@@ -44,12 +44,14 @@
 | 5 | 弹幕抓取、`/api/proxy/stream`、`/api/proxy/image` | 后端 | 同上 |
 | 6 | 缓存回源（`VideoCache`） | 后端 | 同上 |
 | 7 | LLM 中转（`LlmRelay`） | 后端 | 同上（HTTP 代理可见明文，UI 提示） |
-| 8 | 播放流（m3u8/分片） | **前端** | 直连；可选 `playViaProxy` 中转 |
-| 9 | 更新/插件/fpk/配置导入（GitHub） | **前端** | git 加速候选 > 直连 |
-| 10 | PC 安装包下载（curl.exe） | 桌面端 | git 加速（P2 补代理） |
-| 11 | fpk 升级（meowd reqwest） | 后端侧 | git 加速 + 代理（P2） |
-| 12 | 投屏 SOAP（`Cast`） | 后端 | **永远直连**（局域网） |
-| 13 | 局域网扫描/设备访问 | 前后端 | **永远直连** |
+| 8 | 播放流（网页 `<video>` / hls.js） | 后端中转 | 一律经 `/api/proxy/stream`（防盗链/302/CORS），受后端代理影响 |
+| 9 | 播放流（TV ExoPlayer / iOS VLCKit） | 前端 | 默认直连；`playViaProxy=true` 时经 `/api/proxy/stream` |
+| 10 | 更新/插件/fpk/配置导入（GitHub） | **前端** | git 加速候选 > 直连 |
+| 11 | PC 更新包/插件包下载（curl.exe） | 桌面端 | 应用内代理（HTTP/SOCKS5h）> 直连 |
+| 12 | fpk 升级（meowd reqwest） | 后端侧 | git 加速 + HTTP 代理 |
+| 13 | 后端子进程（ffmpeg / Node / Python） | 后端 | 启动时按 policy.proxy 注入环境变量 |
+| 14 | 投屏 SOAP（`Cast`） | 后端 | **永远直连**（局域网） |
+| 15 | 局域网扫描/设备访问 | 前后端 | **永远直连** |
 
 ## 3. 优先级（按链路唯一）
 
@@ -78,11 +80,12 @@
 - 只对 GitHub 宿主，只覆盖 `appUpdate` / `pluginSource` / `fpk` / `configImport`。
 - **不是代理**：不用于源站、不用于播放；与后端代理是叠加关系。
 
-### 3.3 播放流（链路 8）
+### 3.3 播放流
 
 ```
-① 默认前端直连（不受后端代理影响）
-② playViaProxy=true → /api/proxy/stream（受后端代理影响，带宽压后端）
+① 网页播放器：本来就经 /api/proxy/stream → 受后端代理影响（无需开关）
+② 原生播放器（TV ExoPlayer / iOS VLCKit）：默认直连源站
+   playViaProxy=true → 包成 /api/proxy/stream（带宽压后端，局域网地址仍直连）
 ```
 
 ## 4. 稳定性（10 条，全部可验收）
@@ -90,7 +93,7 @@
 1. 热生效：`Outbound` 读 policy 带版本号（mtime+size），改配置下一次请求生效，不重启。
 2. 超时分离：代理连接 8s（可配），目标读超时沿用 30s。
 3. 不静默降级：代理失败报"代理不可用"，不悄悄直连。
-4. 测试通过才保存：设置页"测试连接"成功才写 policy。
+4. 保存即生效：设置页改代理后下一次请求生效；「测试连接」只做诊断，不阻塞保存。
 5. 局域网白名单：硬编码 + 本机网关动态加入；单测锁死。
 6. 凭据安全：密码全程 scrub；policy.json 在 Unix 下 600。
 7. 配置隔离：代理只存后端；前端不存密码；切后端重新拉取。
@@ -160,12 +163,13 @@
 11. 失败三分类文案。
 12. 密码 scrub 接入。
 
-### P2 播放 / 壳 / 容器（1.5 天）
+### P2 播放 / 壳 / 容器（已完成）
 
-13. `playViaProxy` 开关 + host 白名单。
-14. PC `curl.exe --proxy`。
-15. meowd 出站 `reqwest.proxy()`（与入站 `proxy.rs` 区分）。
-16. 容器 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 注入。
+13. `playViaProxy`：**只作用于原生播放器**（网页播放器本来就经 `/api/proxy/stream`）；默认关，局域网/本机地址不包中转。
+14. PC `curl.exe --proxy`：`client/apps/desktop/src-tauri/src/egress.rs` 读同一份 `policy.json`，四处 curl 调用统一接入；`socks5://` 转 `socks5h://`（域名交给代理解析）。
+15. meowd 出站 `reqwest.proxy()`：已接 HTTP 代理；SOCKS5 需 `socks` feature，未开（体积原因），会 warn 跳过。
+16. 容器/子进程 env：不再依赖 compose 注入——`Outbound.applyEnv()` 给 Java 拉起的 ffmpeg 等子进程写 `HTTP(S)_PROXY` / `ALL_PROXY`，meowd 给 Java 子进程做同样注入。
+17. `/api/proxy/test` 安全核对：POST 走 `originAllowed`（CSRF）+ `proxy` 限流桶；目标只允许公网 http(s)（按字面 host 拒绝回环/内网），不回响应体。
 
 ### P3 TV（0.5~1 天，P0 完成后）
 
@@ -225,7 +229,22 @@
 
 1. **TV local 的 DoH 未让位**：`LocalDns` 按配置 `doh` 表工作，代理启用时仍会本地解析（SOCKS 下 CONNECT 带 IP）。功能不受影响（代理仍生效），但"解析交给代理"只在 JVM 后端 + HTTP 代理下成立。
 2. **meowd 仅 HTTP 代理**：reqwest 未开 `socks` feature，SOCKS5 会 warn 后跳过。
-3. **PC 安装包下载（curl.exe）未接代理**：P2 待做。
-4. **trace `via` 字段未做**：目前只有 `/api/proxy/test` 能看出口，单条请求的 `via` 还没进 trace。
-5. **播放中转（playViaProxy）未做**：播放流仍直连，这是设计边界，不是缺陷。
-6. **单测未补**：本机验证用集成用例（代理日志）代替；`Outbound` 的 scheme 分派/白名单还没有 Java 单测。
+3. **网页播放器始终经后端中转**：这是现有防盗链/302/CORS 设计，不是可选项；`playViaProxy` 只决定原生播放器是否加入中转。
+4. **Java 侧单测**：`Outbound` 的白名单/scheme 分派由 `test-fixtures/OutboundSelfTest.java` 覆盖（无 JUnit 依赖，`java core.OutboundSelfTest` 直接跑）；未接入构建流水线。PC 的 `egress` 单测已随 crate 编译，但本机 GNU 测试进程缺运行库，未实际执行。
+
+### 11.4 P2 验收记录（2026-12-10 追加）
+
+环境：本机后端 `--port=19851` + 同一套测试代理（HTTP 17891 / SOCKS5 17890）。
+
+| 用例 | 结果 | 证据 |
+|---|---|---|
+| HTTP 代理 `/api/proxy/test` | ✅ | `{"ok":true,"proxyType":"http","code":200,"ms":382}`；代理日志 `HTTP CONNECT www.baidu.com:443` |
+| SOCKS5 代理 | ✅ | `{"ok":true,"proxyType":"socks5","code":200,"ms":244}`；日志 `SOCKS5 CONNECT 36.144.42.93:443` |
+| `/api/proxy/test` 内网目标 | ✅ | HTTP 400 `{"ok":false,"error":"目标必须是公网地址"}` |
+| trace `via` | ✅ | 带 `X-Meow-Trace` 请求后 `/api/trace` 出现 `stage=net.outbound`、`meta.via=http-proxy`、`meta.host=www.baidu.com` |
+| `Outbound` 自测 | ✅ | `OutboundSelfTest OK`（白名单 / scheme / 凭据 / 热生效 / scrub） |
+| 前端 | ✅ | `vue-tsc --noEmit` exit 0；`vite build` ✓ built |
+| 桌面端 | ✅（编译） | `cargo check --target x86_64-pc-windows-gnu` 通过；`egress` 单测已编译，但本机 GNU 测试进程因 `STATUS_DLL_NOT_FOUND` 无法启动（环境问题，未计入门禁） |
+| fpk meowd | ✅ | `cargo check --target x86_64-unknown-linux-musl` 通过 |
+
+未做端到端验证的部分：PC 真实更新下载走代理、TV/iOS 原生播放器开 `playViaProxy` 后的实际播放（本机无对应设备会话）。

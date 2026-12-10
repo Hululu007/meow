@@ -1414,6 +1414,10 @@ export function proxyImage(url?: string): string {
 export interface Policy {
   safeDns?: boolean
   dnsProvider?: string
+  /** 后端出站代理（http:// 或 socks5://）；播放默认只影响网页播放器 */
+  proxy?: { url?: string; connectTimeoutMs?: number; fallbackDirect?: boolean } | null
+  /** 原生播放器（TV ExoPlayer / iOS VLCKit）的播放地址也经后端中转 */
+  playViaProxy?: boolean
   /** 自定义弹幕 API（danmu_api / 兼容站），多个用换行或逗号分隔 */
   danmakuApi?: string
   /** 是否让腾讯参与自动抓取（默认 false，时间轴有问题） */

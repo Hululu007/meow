@@ -263,6 +263,15 @@ fn spawn_api(cfg: &Config, java: &Path) -> anyhow::Result<Child> {
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err));
 
+    /*
+     * 代理环境变量给 Java 拉起的子进程（ffmpeg / Node / Python）用。
+     * JVM 自身走 core.Outbound；这两条链路互不冲突。
+     * 读取发生在启动时：改代理后需要重启应用才作用于子进程（后端出站即时生效）。
+     */
+    for (k, v) in crate::proxy::proxy_env(&cfg.data_dir) {
+        cmd.env(k, v);
+    }
+
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

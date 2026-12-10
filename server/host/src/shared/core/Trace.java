@@ -36,7 +36,7 @@ public final class Trace {
             "host", "method", "path", "status", "bytes", "count", "engine", "format",
             "level", "retries", "hits", "lines", "eps", "parse", "site", "line", "ep",
             "frags", "failed", "ttfbP95", "poolBusy", "ssrfBlocked", "cached",
-            "segments", "code", "scene", "goal", "attempt",
+            "segments", "code", "scene", "goal", "attempt", "via",
     };
 
     private static final ThreadLocal<Ctx> TL = new ThreadLocal<>();
