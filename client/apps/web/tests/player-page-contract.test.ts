@@ -369,7 +369,13 @@ describe('直播播放页：播放交互（缓冲/音量/亮度/调试/画中画
   })
 
   it('换台后恢复用户音量（stopMedia 会静音）', () => {
-    expect(src, '换源没补回音量').toMatch(/const p = getPrefs\(\)[\s\S]{0,160}v\.muted = p\.muted/)
+    /*
+     * 2026-12-10：恢复动作收敛到 applyElementVolume —— 有系统音量桥（TV/iOS）
+     * 时元素音量必须固定 1、muted 恒 false，否则会被系统音量再乘一次
+     * （换台后"音量掉到最小"，与点播切集同款）。
+     */
+    expect(src, '换源没补回音量').toContain('applyElementVolume(v)')
+    expect(src, '缺 applyElementVolume 定义').toContain('function applyElementVolume(')
   })
 })
 

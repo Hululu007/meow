@@ -127,7 +127,12 @@ describe('问题3：切集/切线路/返回重播后音轨重叠', () => {
     // 中间允许插入其它换源复位代码（2026-11-20 插入位置/时长清零时踩过这条死板断言）
     const fn = code.indexOf('function setupSource')
     const stop = code.indexOf('stopMedia()', fn)
-    const vol = code.indexOf('v.volume = volume.value', stop)
+    /*
+     * 2026-12-10：恢复动作收敛到 applyElementVolume(v) ——
+     * 有系统音量桥（TV）时元素音量必须固定 1，不能直接写 volume.value
+     * （否则系统音量与元素音量相乘，切集后 40% 听成 16%）。
+     */
+    const vol = code.indexOf('applyElementVolume(v)', stop)
     // 换源后要按用户偏好恢复，否则新源也是哑的
     expect(stop).toBeGreaterThan(fn)
     expect(vol).toBeGreaterThan(stop)

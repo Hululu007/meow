@@ -983,6 +983,16 @@ function play() {
 function unmute() {
   const v = video.value
   if (!v) return
+  /*
+   * 有系统音量桥（TV / iOS）：静音由系统音量 0 表达，只翻元素 muted 不会出声。
+   * 恢复"最近可听音量"走 applyVolumePct（同时写系统音量 + 解除元素静音）；
+   * 没有历史音量才退回元素层解除静音。
+   */
+  if (hasSystemVolume()) {
+    const restore = lastAudiblePct.value > 0 ? lastAudiblePct.value : 50
+    applyVolumePct(restore)
+    return
+  }
   v.muted = false
   muted.value = false
   savePrefs({ muted: false, volume: v.volume }, { silent: true })
@@ -2959,8 +2969,8 @@ function setupSource(url: string) {
   // 无声检测也跟着新源重来（见 armNoAudioWatch 的注释）
   clearNoAudioWatch()
 
-  v.volume = volume.value
-  v.muted = muted.value
+  // 元素音量按"有没有系统音量桥"落值（TV 上固定 1，见 applyElementVolume）
+  applyElementVolume(v)
   // 片库直连以 CORS 模式加载（WebAudio 无声探测的前提），见 applyNoAudioCrossOrigin
   applyNoAudioCrossOrigin()
 
@@ -5214,9 +5224,8 @@ function onLoaded() {
   }
   // 恢复用户上次的倍速（切集后也要生效）
   if (Math.abs(v.playbackRate - rate.value) > 0.01) v.playbackRate = rate.value
-  // 恢复用户上次的音量
-  v.volume = volume.value
-  v.muted = muted.value
+  // 恢复用户上次的音量（TV 有系统桥时元素音量必须固定 1，见 applyElementVolume）
+  applyElementVolume(v)
   // 通知父组件可以安全 seek 了（续播恢复挂在这里）
   emit('loaded', { duration: duration.value })
   // 直连源的「音频零解码」检测挂在这里：metadata 已到、hls/dash 有没有走
@@ -5422,6 +5431,23 @@ function onHeatClick(e: MouseEvent) {
   if (dragTime.value != null) return
   const t = timeFromEvent(e)
   if (t != null) userSeek(t)
+}
+
+/**
+ * 把"用户音量"落到 `<video>` 元素上（换源 / 切集 / 挂载时的恢复点）。
+ *
+ * ★ 有系统音量桥（TV / iOS）时元素音量必须固定 1：系统音量与元素音量是
+ *   **相乘**的。TV 上 `volume.value` 跟的是系统音量百分比（rememberSystemVolume /
+ *   applySystemVolume 会把系统真值同步进来），换集时再把它写进元素就是 pct²
+ *   —— 30% 的系统音量被再乘 30% = 9%，听感就是"切集后音量掉到最小"；
+ *   按音量键走 applySystemVolume 把元素音量拉回 1，又"恢复成切集前的音量"
+ *   （2026-12-10 用户实报）。系统桥模式下元素也不要 muted（静音由系统音量 0
+ *   表达），理由同 applyVolumePct。
+ */
+function applyElementVolume(v: HTMLVideoElement) {
+  const sys = hasSystemVolume()
+  v.volume = sys ? 1 : volume.value
+  v.muted = sys ? false : muted.value
 }
 
 /**
@@ -7655,12 +7681,15 @@ function onKey(e: KeyboardEvent) {
       // PC/Web：保留原有调音量（键盘用户没有独立音量键）。
       e.preventDefault()
       if (isTvEnv()) {
-        const vv = video.value
-        if (!vv) break
-        vv.muted = !vv.muted
-        muted.value = vv.muted
-        savePrefs({ muted: muted.value }, { silent: true })
-        flashMarks(vv.muted ? '已静音' : '已取消静音')
+        /*
+         * ★ 必须走 toggleMute()，不能直接翻元素 muted（2026-12-10）：
+         *   有系统音量桥时静音由系统音量 0 表达，元素 muted 是"粘住"的；
+         *   而且切集/换源会用 applyElementVolume 把元素 muted 归 false ——
+         *   直接翻元素的话，上键静音后一切集声音就自己回来了。
+         *   toggleMute 与底栏静音按钮同一个入口，两种静音语义不再打架。
+         */
+        toggleMute()
+        flashMarks(muted.value ? '已静音' : '已取消静音')
         break
       }
       v.volume = Math.min(1, v.volume + 0.1)
@@ -8553,9 +8582,8 @@ onMounted(() => {
     loadDanmaku(props.danmakuUrl)
   }
   if (v) {
-    // 先把上次的音量/静音/倍速应用上（元数据到之前就能设）
-    v.volume = volume.value
-    v.muted = muted.value
+    // 先把上次的音量/静音/倍速应用上（元数据到之前就能设；TV 固定元素音量 1）
+    applyElementVolume(v)
     if (Math.abs(v.playbackRate - rate.value) > 0.01) v.playbackRate = rate.value
   }
   v?.addEventListener('play', () => {

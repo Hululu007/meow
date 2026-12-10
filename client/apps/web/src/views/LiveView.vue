@@ -96,6 +96,7 @@ import { isTvEnv } from '@/composables/useCardCols'
 import {
   beginInlineInput,
   hasNativeInput,
+  hasSystemVolume,
   nativeInputText,
   setIosNavGesture,
   setIosVolumeHud,
@@ -1941,12 +1942,40 @@ function applySwipe(kind: 'volume' | 'brightness', pct: number) {
   swipeHintTimer = window.setTimeout(() => (swipeHint.value = null), 900)
 }
 
+/**
+ * 把偏好音量落到 `<video>` 上（换台 / 首次起播）。
+ *
+ * ★ 有系统音量桥（TV / iOS）时元素音量必须固定 1：系统音量与元素音量是
+ *   相乘的，把 prefs.volume 写进元素会让实际响度变成 pct²。prefs.volume
+ *   可能来自跨设备同步（WebDAV），所以不能假设它是 1 —— 点播页
+ *   2026-12-10 实报过同款"切集后音量掉到最小"。
+ *   系统桥模式下元素也不要 muted：静音由系统音量 0 表达，元素 muted 会粘住。
+ */
+function applyElementVolume(v: HTMLVideoElement) {
+  const p = getPrefs()
+  const sys = hasSystemVolume()
+  v.volume = sys ? 1 : Math.max(0, Math.min(1, p.volume))
+  v.muted = sys ? false : p.muted
+}
+
+/** 落盘音量偏好：有系统桥时存系统真值（元素音量恒 1，存它等于存 100%） */
+function saveVolumePref(v: HTMLVideoElement) {
+  if (hasSystemVolume()) {
+    const pct = systemVolume()
+    if (pct != null) {
+      savePrefs({ volume: pct / 100, muted: pct === 0 }, { silent: true })
+      return
+    }
+  }
+  savePrefs({ volume: v.volume, muted: v.muted }, { silent: true })
+}
+
 function endSwipe() {
   if (!swipe.active) return
   // 只在松手时落盘一次：localStorage 每帧写会卡顿
   if (swipe.kind === 'volume') {
     const v = video.value
-    if (v) savePrefs({ volume: v.volume, muted: v.muted }, { silent: true })
+    if (v) saveVolumePref(v)
   }
   swipe.active = false
   swipe.kind = ''
@@ -1987,7 +2016,7 @@ function onStageWheel(e: WheelEvent) {
   if (wheelSaveTimer) window.clearTimeout(wheelSaveTimer)
   wheelSaveTimer = window.setTimeout(() => {
     const v = video.value
-    if (v) savePrefs({ volume: v.volume, muted: v.muted }, { silent: true })
+    if (v) saveVolumePref(v)
   }, 400)
 }
 
@@ -2764,15 +2793,25 @@ function switchUrl(url: string) {
    * stopMedia() 停播时静音了（防切台残留出声），换源后不补回来就会
    * "每次换台都变静音，要手动调一下"（点播那边踩过同款）。
    */
-  const p = getPrefs()
-  v.volume = Math.max(0, Math.min(1, p.volume))
-  v.muted = p.muted
+  /*
+   * 恢复用户音量（换台 / 首次起播）。
+   *
+   * stopMedia() 停播时静音了（防切台残留出声），换源后不补回来就会
+   * "每次换台都变静音，要手动调一下"（点播那边踩过同款）。
+   *
+   * ★ 有系统音量桥时元素音量固定 1（见 applyElementVolume）：prefs.volume
+   *   可能是跨设备同步来的非 1 值，直接写进元素会被系统音量再乘一次，
+   *   换台后"音量掉到最小"（点播页 2026-12-10 同款）。
+   */
+  applyElementVolume(v)
   // 这里是点击触发的，属于"用户手势"，可以带声音自动播；
   // 失败（部分浏览器仍拦）就退回静音重试，并把控制权交给用户。
   // autoPlayPending 让缓冲看门狗能识别"被策略拒绝"（#3 ③）。
   autoPlayPending = true
   void v.play().catch(() => {
-    v.muted = true
+    // 系统桥模式下元素 muted 会粘住（侧键把系统音量拉回来也无声），
+    // 只在纯浏览器路径用元素静音兜底
+    v.muted = !hasSystemVolume()
     void v.play().catch(() => {
       /* 仍然失败：缓冲看门狗会在 8 秒后按坏台处理 */
     })
