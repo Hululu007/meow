@@ -73,6 +73,20 @@ describe('文件名解析', () => {
     expect(parseVideoName('[Group][Title][01-03][HEVC].mp4').episode).toBe(0)
   })
 
+  it('四位数集号（千集长剧）', () => {
+    expect(parseVideoName('名侦探柯南.E1001.1080p.WEB-DL.mkv').episode).toBe(1001)
+    expect(parseVideoName('海贼王 第1001集.mp4').episode).toBe(1001)
+    expect(parseVideoName('航海王.S01E1001.1080p.mkv').episode).toBe(1001)
+    expect(parseVideoName('1001 _ 某集标题.mkv').episode).toBe(1001)
+    expect(parseVideoName('1001.mp4').episode).toBe(1001)
+  })
+
+  it('四位数方括号集号要跳过前面的年份', () => {
+    const p = parseVideoName('[GM-Team][国漫][海贼王][2026][1001][HEVC][GB][4K].mp4')
+    expect(p.episode).toBe(1001)
+    expect(p.year).toBe(2026)
+  })
+
   it('解析不出时退回原名，不返回空标题', () => {
     const p = parseVideoName('随机文件.mp4')
     expect(p.title.length).toBeGreaterThan(0)
@@ -127,6 +141,18 @@ describe('按片名归组', () => {
     const groups = groupByTitle(files, folder)
     expect(groups.length, '每集各成一组 —— 方括号集号没被识别').toBe(1)
     expect(groups[0].files.map((f) => f.episode)).toEqual([1, 2, 3])
+  })
+
+  it('千集长剧整体归成一部剧（1000–1002）', () => {
+    const files = ['1000', '1001', '1002'].map((ep) => ({
+      path: `动漫/海贼王/${ep}.mp4`,
+      name: `${ep}.mp4`,
+      dir: false,
+      size: 1,
+    }))
+    const groups = groupByTitle(files, '海贼王')
+    expect(groups.length, '每集各成一组 —— 四位数集号没被识别').toBe(1)
+    expect(groups[0].files.map((f) => f.episode)).toEqual([1000, 1001, 1002])
   })
 })
 

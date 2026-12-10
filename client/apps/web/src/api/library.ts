@@ -341,6 +341,14 @@ export function isVideoFile(name: string): boolean {
 }
 
 /**
+ * 4 位数字既可能是集号也可能是年份（`1917.mp4` / `[2026]`）。
+ * 年份一律不当集号：千集长剧用 4 位集号时，这是唯一需要显式排除的歧义。
+ * 画质数字（`[2160]` / `[1080]`）**不排除**——发布命名一般带 `p`（`[1080p]`）
+ * 本就匹配不上；而长剧真能播到第 1080 集，排掉反而让那一集单独成组。
+ */
+const YEAR_LIKE = /^(19|20)\d{2}$/
+
+/**
  * 从文件名提取剧名/季/集/年份/部号。
  *
  * 规则来自实测的真实片库（docs/37 §零）：
@@ -373,37 +381,39 @@ export function parseVideoName(fileName: string): ParsedName {
   // 另外要认「纯数字开头」：国产剧常见 `01 _ 郭女俠怒砸同福店.mkv`、`02 掌櫃的…`，
   // 编号后面既没有 E 也没有「第N集」。不认这种会让每集都被当成一部独立影片
   // （实测：武林外传 80 集在片库页刷出 80 张卡）。
-  // 只认开头的 1–3 位数字 + 明确分隔符，且排除年份段（19xx/20xx），
+  // 认 1–4 位数字 + 明确分隔符，且排除年份段（19xx/20xx），
   // 避免把 `1917.rmvb` 这种片名本身就是数字的当成集号。
-  let m = s.match(/S(\d{1,2})[\s._-]*E(\d{1,3})/i)
+  // ★ 上限 4 位是给千集长剧留的（柯南 / 海贼王 > 1000 集）；3 位时
+  //   `E1001` / `第1001集` / `1001.mp4` 全部解析不到 → 每集各成一组。
+  let m = s.match(/S(\d{1,2})[\s._-]*E(\d{1,4})/i)
   if (m) {
     out.season = Number(m[1])
     out.episode = Number(m[2])
     s = s.replace(m[0], ' ')
   } else {
-    m = s.match(/(?:^|[\s._-])E(?:P)?(\d{1,3})(?:[\s._-]|$)/i)
+    m = s.match(/(?:^|[\s._-])E(?:P)?(\d{1,4})(?:[\s._-]|$)/i)
     if (m) {
       out.episode = Number(m[1])
       s = s.replace(m[0], ' ')
     } else {
-      m = s.match(/第\s*(\d{1,3})\s*[集话話]/)
+      m = s.match(/第\s*(\d{1,4})\s*[集话話]/)
       if (m) {
         out.episode = Number(m[1])
         s = s.replace(m[0], ' ')
       } else {
         // `01 _ 标题` / `02 - 标题` / `03.标题`：数字在最前，紧跟分隔符
-        const hm = s.match(/^(\d{1,3})[._\-\s]+/)
+        const hm = s.match(/^(\d{1,4})[._\-\s]+/)
         const num = hm ? Number(hm[1]) : 0
-        if (hm && num > 0 && !/^(19|20)\d{2}$/.test(hm[1])) {
+        if (hm && num > 0 && !YEAR_LIKE.test(hm[1])) {
           out.episode = num
-          s = s.replace(/^\d{1,3}[._\-\s]+/, ' ')
+          s = s.replace(/^\d{1,4}[._\-\s]+/, ' ')
         } else {
           // `01.mp4`：剥掉扩展名后整个名字就是 `01`，没有分隔符可跟。
           // 实测踩过——毛骗S01/01.mp4 这种季目录不认就刷出 20 张"影片"卡。
-          // 只认 1–3 位纯数字：`1917.mp4`（4 位）仍是片名，不会被当成第 1917 集。
+          // 4 位只放行非年份：`1917.mp4` / `2012.mkv` 仍是片名（YEAR_LIKE）。
           // ★ 用 bare[0] 不是 bare[1]：这个正则没有捕获组，配整个串才是 m[0]。
-          const bare = s.match(/^\d{1,3}$/)
-          if (bare && Number(bare[0]) > 0) {
+          const bare = s.match(/^\d{1,4}$/)
+          if (bare && Number(bare[0]) > 0 && !YEAR_LIKE.test(bare[0])) {
             out.episode = Number(bare[0])
             s = ' '
           }
@@ -419,16 +429,19 @@ export function parseVideoName(fileName: string): ParsedName {
    * 既没有 E 也没有「第N集」，前面还隔着 `[2026]` 年份。原来解析不到集号
    * → 每集各成一组、片库刷出 3 张"影片"卡（用户实报「每集识别成文件夹」）。
    *
-   * 只认 1–3 位纯数字，天然跳过 `[2026]`（4 位）、`[1080p]`、`[4K]`、
+   * 认 1–4 位纯数字，跳过 `[2026]`（年份，YEAR_LIKE）、`[1080p]`、`[4K]`、
    * `[01-03]`（后面还有 -03，正则要求紧跟右括号）。
+   * ★ 要**逐个方括号扫**，不能只取第一个：`[2026][01]` 里第一个是年份，
+   *   取首个匹配就会把这一集判成"没集号"。
    */
   if (out.episode === 0) {
-    const bm = s.match(/[[(（【]\s*(?:第\s*)?(\d{1,3})\s*(?:集|话|話)?\s*[\])）】]/)
-    if (bm) {
+    const re = /[[(（【]\s*(?:第\s*)?(\d{1,4})\s*(?:集|话|話)?\s*[\])）】]/g
+    for (const bm of s.matchAll(re)) {
       const n = Number(bm[1])
-      if (n > 0) {
+      if (n > 0 && !YEAR_LIKE.test(bm[1])) {
         out.episode = n
         s = s.replace(bm[0], ' ')
+        break
       }
     }
   }
