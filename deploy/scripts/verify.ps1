@@ -505,7 +505,7 @@ Check 'CHANGELOG 更新说明格式' {
     if (-not $ver) { throw '找不到版本小节（## x.y.z）' }
     $items = @($body | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     if ($items.Count -lt 1) { throw "$ver 小节是空的" }
-    if ($items.Count -gt 6) { throw "$ver 有 $($items.Count) 条，超过 6 条上限（弹框只显示 4 条）" }
+    if ($items.Count -gt 10) { throw "$ver 有 $($items.Count) 条，超过 10 条上限（摘要面板只显示 4 条，完整日志在详情里可滚动）" }
     $i = 0
     foreach ($t in $items) {
         $i++
