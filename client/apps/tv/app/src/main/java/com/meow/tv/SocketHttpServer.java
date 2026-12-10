@@ -98,6 +98,8 @@ public final class SocketHttpServer extends HttpServer {
         // 配置可能刚被 /api/config/import 换掉，而那条路径走的是复用来的后端代码，
         // 不经过本工程的任何类 —— 只能在这里做一次"变了没"的检查，
         // 让 hosts/doh 在导入后立刻生效（见 LocalDns.refreshIfChanged）。
+        // policy.json 同理：外部直接改文件时，下一次请求重注入代理。
+        GatewayServer.refreshPolicyIfChanged();
         LocalDns.refreshIfChanged(GatewayServer.appContext());
         // 用显式变量而不是 try-with-resources：catch 里要看"响应头有没有发出去"，
         // 决定是补一条 500 还是静默断开（喷两段报文会把响应彻底弄坏）。

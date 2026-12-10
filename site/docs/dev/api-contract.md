@@ -187,7 +187,7 @@ Cache-Control: no-store, no-cache, must-revalidate
 常用键：`authToken`、`corsOrigins`、`rateLimit{parse,proxy,windowSec}`、`filterAds`、
 `safeDns`、`dnsProvider`、`jsRuntime`、`pyRuntimeAddr`、`danmakuApi`、`trustProxy`、`cacheQuotaGb`、
 `cacheEvictMode`、`cacheDir`、`jarStrictMd5`、`llmRelay.enabled`、
-`proxy{url,connectTimeoutMs,fallbackDirect}`、`playViaProxy`。
+`proxy{url,connectTimeoutMs}`、`playViaProxy`。
 `proxy` 是应用级出站代理（HTTP/SOCKS5），与站点配置里的按 host `proxy` 表不是一回事；
 `GET` 会把 `proxy.url` 的密码脱敏为 `***` 并带 `passwordSet`，脱敏值原样 `POST` 回来会被忽略。
 `jarStrictMd5=true` 时 jar 的 `;md5;` 不一致按致命错误处理（默认 `false`：

@@ -1418,7 +1418,6 @@ export interface Policy {
   proxy?: {
     url?: string
     connectTimeoutMs?: number
-    fallbackDirect?: boolean
     /** GET /api/policy 的脱敏回显：true 表示已保存密码（url 里是 ***） */
     passwordSet?: boolean
   } | null

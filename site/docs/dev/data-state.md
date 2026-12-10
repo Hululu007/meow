@@ -53,7 +53,7 @@
 | DNS / 源 / 搜索 | `safeDns`、`dnsProvider`、`jsRuntime`、`pyRuntimeAddr`、`filterAds`、`searchNoise`、`searchNoiseMode` |
 | 缓存 | `cacheDir`、`cacheQuotaGb`、`cacheEvictMode`、`danmakuCacheQuotaMb`、`danmakuCacheEvictMode`、`ffmpegPath` |
 | 安全 / 网络 | `authToken`、`corsOrigins`、`rateLimit`（`parse`/`proxy`/`windowSec`）、`trustProxy` |
-| 出站代理 | `proxy{url,connectTimeoutMs,fallbackDirect}`、`playViaProxy` |
+| 出站代理 | `proxy{url,connectTimeoutMs}`、`playViaProxy` |
 | 模型转发 | `llmRelay.enabled`（`LlmRelay.java:67-70`） |
 
 - `authToken` / `corsOrigins` 都是**环境变量优先**（`MEOW_AUTH_TOKEN` / `MEOW_CORS`，

@@ -1052,6 +1052,9 @@ const proxyMasked = ref('')
 const proxyBusy = ref(false)
 const proxyMsg = ref('')
 const proxyMsgOk = ref(false)
+/** Docker 部署提示：Java 与应用内代理已生效，但 drpy/pyrt 仍需容器 env */
+const dockerMode = ref(false)
+const proxyEnvOn = ref(false)
 /** 原生播放器（TV/iOS）是否也经后端中转；只在配置了代理时有意义 */
 const playViaProxy = ref(false)
 
@@ -1110,6 +1113,16 @@ async function loadPolicy() {
     proxyUrl.value = po && typeof po.url === 'string' ? po.url : ''
     proxyMasked.value = proxyUrl.value
     playViaProxy.value = p.playViaProxy === true
+    if (proxyUrl.value) {
+      try {
+        const health = await (await fetch(`${apiBase()}/api/health`)).json()
+        dockerMode.value = Boolean(health.docker)
+        proxyEnvOn.value = Boolean(health.proxyEnv)
+      } catch {
+        dockerMode.value = false
+        proxyEnvOn.value = false
+      }
+    }
     if (typeof p.danmakuApi === 'string') danmakuApi.value = p.danmakuApi
     // 后端的缺省值也是 true（腾讯时间轴问题已修，2026-11-02），
     // 所以 undefined 要当成 true，而不是 false。
@@ -10786,6 +10799,9 @@ onBeforeUnmount(() => {
       <p class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
         支持 HTTP 与 SOCKS5（可带 user:pass@）。局域网/本机地址永远直连；代理启用时安全 DNS 自动让位。
         <span v-if="proxyMasked.includes('***')">已保存密码；修改地址时请重新填写完整 URL（含密码）。</span>
+      </p>
+      <p v-if="dockerMode && proxyUrl.trim() && !proxyEnvOn" class="mt-1 text-[11px] leading-relaxed text-hot">
+        Docker：Java 已走上面的代理；drpy/pyrt 还需在 deploy/docker/.env 配 HTTP_PROXY/ALL_PROXY（ffmpeg 自动继承）。
       </p>
       <label
         class="mt-2 flex items-center gap-1.5 text-[11px]"

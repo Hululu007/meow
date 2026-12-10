@@ -67,7 +67,7 @@
 - **② 与 ③ 互斥**：代理启用时 safeDns 自动让位（代理接管解析），UI 置灰并提示。
 - **`forceDoh` 同样让位**：弹幕抓取那条 `openStream(..., forceDoh=true)` 在代理启用时不走 DoH。
 - **hosts 表优先于代理**：`tableHostOverride` 是用户显式写的域名→IP 映射，代理只处理"没有 hosts 覆盖"的目标；否则 hosts 表会被代理悄悄废掉。
-- **② 失败不自动降级直连**（默认），`fallbackDirect` 显式开关默认关，防真实 IP 泄露。实现方式：调用方捕获代理连接异常后，显式再发一次"无代理"请求，而不是在 `Outbound` 里偷偷重试。
+- **② 失败不自动降级直连**：代理失败直接报错，**不提供自动 fallback**，防止真实 IP 泄露。需要直连时由用户显式关闭代理；不在 `Outbound` 里偷偷重试。
 - **① 永远优先**：`localhost` / `127.0.0.1` / `::1` / `192.168.*` / `10.*` / `172.16-31.*` / `169.254.*` / 本机网关（路由表动态读）。
 
 ### 3.2 前端更新下载（链路 9~11）
@@ -92,7 +92,7 @@
 
 ## 4. 稳定性（10 条，全部可验收）
 
-1. 热生效：`Outbound` 读 policy 带版本号（mtime+size），改配置下一次请求生效，不重启。
+1. 热生效：`Outbound` 读 policy 带版本号（mtime+size），改配置下一次请求生效，不重启；TV local 由 `GatewayServer.refreshPolicyIfChanged()` 在请求入口发现外部改文件并重注入。
 2. 超时分离：代理连接 8s（可配），目标读超时沿用 30s。
 3. 不静默降级：代理失败报"代理不可用"，不悄悄直连。
 4. 保存即生效：设置页改代理后下一次请求生效；「测试连接」只做诊断，不阻塞保存。
@@ -150,7 +150,7 @@
 ### P0 后端出口层（2 天）
 
 1. 新建 `core/Outbound.java`：读 `policy.proxy`，按 scheme 建 `java.net.Proxy`；SOCKS 用 `createUnresolved`；局域网白名单；版本号缓存。
-2. `policy.json` 增加 `proxy{url,connectTimeoutMs,fallbackDirect}`，读写走 `handlePolicy()`。
+2. `policy.json` 增加 `proxy{url,connectTimeoutMs}`，读写走 `handlePolicy()`。
 3. `ApiServer.openStream()` 接入；代理启用时跳过 safeDns。
 4. `Scrape.httpConnection()` 接入。
 5. `com/github/catvod/net/OkHttp.java` 的 `getBuilder()` 挂 selector + authenticator。
@@ -202,7 +202,7 @@
 ## 10. 拍板结论（2026-12-10）
 
 1. **safeDns 让位**：代理启用时 safeDns 自动失效并置灰，不提供二选一。
-2. **fallbackDirect**：默认关（代理失败不降级直连）。
+2. **失败不降级**：代理失败直接报错，不提供自动直连；需要直连由用户显式关闭代理。
 3. **playViaProxy**：默认关（带宽成本），单独开关。
 4. **TV 双形态**：local 走 P3-B（保留 `OkProxySelector` + policy 变更钩子），remote 零改动；TV 作为终极验证载体。
 
@@ -270,3 +270,5 @@
 | `playViaProxy` 全链路 | ✅ | 同一播放页点「用原生播放器打开」：开= `MeowNative open host=192.168.1.2 proxy=true`；关= `open host=invalid.example proxy=false` |
 | PC Tauri 更新/插件 curl | ✅ | `app_update_manifest_text` 拉 baidu 返回 `ok:2349`；代理日志 `CONNECT www.baidu.com:443`；GitHub API 请求同样出现 `CONNECT api.github.com:443` |
 | policy.json 权限 | ✅ | Linux 容器内 `ls -l` → `-rw------- 1 root root` |
+| 外部改 policy 热生效 | ✅ | adb 直接改设备 `files/gateway/policy.json`（不经设置页）后下一次请求：`policy changed -> re-apply proxy` → `proxy rules=1` / 清空后 `rules=0` + DoH 恢复 |
+| Docker 提示检测 | ✅ | 容器内 `docker=true`；未设 env 时 `proxyEnv=false`，设 `HTTP_PROXY` 后为 true |

@@ -58,22 +58,22 @@ public final class OutboundSelfTest {
 
     private static void schemeDispatch() throws Exception {
         Method parse = Outbound.class.getDeclaredMethod(
-                "parse", String.class, int.class, boolean.class);
+                "parse", String.class, int.class);
         parse.setAccessible(true);
 
         Outbound.Config http = (Outbound.Config) parse.invoke(
-                null, "http://user:pass@127.0.0.1:7890", 8000, false);
+                null, "http://user:pass@127.0.0.1:7890", 8000);
         check("http enabled", http.enabled && !http.socks);
         check("http port", http.port == 7890);
         check("http user", "user".equals(http.user) && "pass".equals(http.pass));
 
         Outbound.Config socks = (Outbound.Config) parse.invoke(
-                null, "socks5://127.0.0.1:1080", 8000, false);
+                null, "socks5://127.0.0.1:1080", 8000);
         check("socks enabled", socks.enabled && socks.socks);
         check("socks port", socks.port == 1080);
 
         Outbound.Config bad = (Outbound.Config) parse.invoke(
-                null, "ftp://127.0.0.1:21", 8000, false);
+                null, "ftp://127.0.0.1:21", 8000);
         check("bad scheme disabled", !bad.enabled);
     }
 

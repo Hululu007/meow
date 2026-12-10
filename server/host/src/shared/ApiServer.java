@@ -2748,6 +2748,12 @@ public class ApiServer {
             o.put("nativeSources", sources.NativeSources.size());
             o.put("version", VERSION);
             o.put("capabilities", caps);
+            /*
+             * Docker 提示用：Java 的代理在 policy.json，drpy/pyrt 是独立容器，
+             * 只能读 .env 注入的 HTTP_PROXY/ALL_PROXY。前端据此提示"还差一层"。
+             */
+            o.put("docker", new java.io.File("/.dockerenv").exists());
+            o.put("proxyEnv", core.Outbound.envConfigured());
             o.put("sites", siteCount());
             /*
              * configured vs implemented（issue #9 P2）：

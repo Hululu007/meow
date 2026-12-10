@@ -271,6 +271,9 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 | `MEOW_SOURCES_BASE` | 空（按请求 Host 自动生成） | B | 反代改写 Host / 固定域名时才填，见 §3.3 |
 | `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` | 空（不启用） | B | 出站代理，透传给 apiserver 子进程、drpy、pyrt；`socks5://` 建议写 `socks5h://`；容器里的 `127.0.0.1` 指容器自己 |
 
+设置页会读 `/api/health` 的 `docker` / `proxyEnv`：当应用内代理已开、但容器没有代理 env 时，
+代理区块下方会出现提示「drpy/pyrt 还需在 .env 配 HTTP_PROXY/ALL_PROXY」。
+
 A 组只在宿主生效（镜像 tag、端口、绑定地址），B 组会传进容器。**★ `DRPY_VERSION` 不能
 跟 `MEOW_VERSION` 走**：drpy 只在主版本发版时顺带重打，中间的主版本号在远端不存在。跟着
 走会让**新机器 / 清过镜像的机器** `up` 时报 `manifest unknown`；老机器因本地已有旧镜像

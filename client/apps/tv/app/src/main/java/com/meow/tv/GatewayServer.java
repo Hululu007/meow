@@ -34,6 +34,8 @@ import platform.HttpServer;
 public final class GatewayServer {
 
     private static final String TAG = "MeowGateway";
+    /** 上次应用的 policy.json 版本（mtime*31+length）；外部改文件时靠它发现变化 */
+    private static volatile long policyVer = Long.MIN_VALUE;
 
     /** 与 jar 的 Proxy 握手约定一致：{@code Proxy.a()} 会扫 9978..9999 找本服务。 */
     public static final int PORT = 9978;
@@ -509,6 +511,7 @@ public final class GatewayServer {
      */
     private static void applyProxyFromPolicy() {
         try {
+            policyVer = policyVersion();
             String raw = core.DataPaths.read("policy.json");
             java.util.List<com.github.catvod.bean.Proxy> list = java.util.Collections.emptyList();
             if (raw != null && !raw.trim().isEmpty()) {
@@ -539,6 +542,32 @@ public final class GatewayServer {
             if (ctx != null) LocalDns.applyStored(ctx);
         } catch (Throwable t) {
             android.util.Log.w(TAG, "apply proxy failed", t);
+        }
+    }
+
+    /**
+     * 外部改了 policy.json（adb / 文件编辑 / 别的进程）时，下一次请求重新注入。
+     *
+     * <p>设置页保存会走 {@code Outbound.notifyChanged()}，但直接改文件不会触发；
+     * 每个请求一次 stat 的开销可以接受（与 LocalDns.refreshIfChanged 同思路）。
+     */
+    static void refreshPolicyIfChanged() {
+        long v = policyVersion();
+        if (v == policyVer) return;
+        android.util.Log.i(TAG, "policy changed -> re-apply proxy");
+        applyProxyFromPolicy();
+    }
+
+    private static long policyVersion() {
+        try {
+            android.content.Context ctx = appContext();
+            if (ctx == null) return Long.MIN_VALUE;
+            java.io.File f = new java.io.File(
+                    new java.io.File(ctx.getFilesDir(), "gateway"), "policy.json");
+            if (!f.isFile()) return 0L;
+            return f.lastModified() * 31L + f.length();
+        } catch (Throwable t) {
+            return 0L;
         }
     }
 

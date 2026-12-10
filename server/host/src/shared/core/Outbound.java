@@ -22,7 +22,7 @@ import java.util.Locale;
  * 统一出站代理。
  *
  * <p>配置来自 {@code policy.json} 的 {@code proxy} 字段：
- * <pre>{"url":"socks5://127.0.0.1:7890","connectTimeoutMs":8000,"fallbackDirect":false}</pre>
+ * <pre>{"url":"socks5://127.0.0.1:7890","connectTimeoutMs":8000}</pre>
  * URL 支持 {@code http://} 与 {@code socks5://}（{@code socks://} 等价），可带
  * {@code user:pass@}。
  *
@@ -47,7 +47,7 @@ public final class Outbound {
     /** 解析后的代理配置。 */
     public static final class Config {
         public static final Config DISABLED =
-                new Config(false, "", false, "", 0, null, null, 8000, false);
+                new Config(false, "", false, "", 0, null, null, 8000);
 
         public final boolean enabled;
         /** 原始 URL，仅用于诊断与脱敏，不要直接进日志。 */
@@ -58,10 +58,9 @@ public final class Outbound {
         public final String user;
         public final String pass;
         public final int connectTimeoutMs;
-        public final boolean fallbackDirect;
 
         private Config(boolean enabled, String raw, boolean socks, String host, int port,
-                       String user, String pass, int connectTimeoutMs, boolean fallbackDirect) {
+                       String user, String pass, int connectTimeoutMs) {
             this.enabled = enabled;
             this.raw = raw;
             this.socks = socks;
@@ -70,7 +69,6 @@ public final class Outbound {
             this.user = user;
             this.pass = pass;
             this.connectTimeoutMs = connectTimeoutMs;
-            this.fallbackDirect = fallbackDirect;
         }
     }
 
@@ -267,6 +265,24 @@ public final class Outbound {
     }
 
     /**
+     * 容器/子进程是否已通过环境变量配置了代理。
+     *
+     * <p>Java 自身用 policy.proxy；drpy/pyrt 等独立容器读不到 policy，
+     * 只能靠 compose/.env 注入。`/api/health` 用它给设置页提示。
+     */
+    public static boolean envConfigured() {
+        for (String k : new String[]{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                "http_proxy", "https_proxy", "all_proxy"}) {
+            try {
+                String v = System.getenv(k);
+                if (v != null && !v.trim().isEmpty()) return true;
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    /**
      * 代理密码脱敏。日志、trace、诊断包都必须过它。
      */
     public static String scrub(String text) {
@@ -330,14 +346,13 @@ public final class Outbound {
             if (o == null) return Config.DISABLED;
             String url = o.optString("url", "").trim();
             if (url.isEmpty()) return Config.DISABLED;
-            return parse(url, o.optInt("connectTimeoutMs", 8000),
-                    o.optBoolean("fallbackDirect", false));
+            return parse(url, o.optInt("connectTimeoutMs", 8000));
         } catch (Throwable t) {
             return Config.DISABLED;
         }
     }
 
-    private static Config parse(String raw, int timeoutMs, boolean fallbackDirect) {
+    private static Config parse(String raw, int timeoutMs) {
         try {
             URI u = new URI(raw);
             String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
@@ -359,7 +374,7 @@ public final class Outbound {
                 }
             }
             return new Config(true, raw, socks, host, port, user, pass,
-                    Math.max(1000, timeoutMs), fallbackDirect);
+                    Math.max(1000, timeoutMs));
         } catch (Throwable t) {
             return Config.DISABLED;
         }
