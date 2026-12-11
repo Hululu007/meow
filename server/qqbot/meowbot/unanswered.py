@@ -84,11 +84,15 @@ class MissStore:
                 state        TEXT NOT NULL DEFAULT 'queued',
                 issue_no     INTEGER,
                 issue_url    TEXT NOT NULL DEFAULT '',
-                issue_ts     REAL
+                issue_ts     REAL,
+                ignored      INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_misses_last ON misses(last_ts);
             """
         )
+        cols = {row[1] for row in self._db.execute("PRAGMA table_info(misses)")}
+        if "ignored" not in cols:
+            self._db.execute("ALTER TABLE misses ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0")
         self._db.commit()
 
     # -- 记录 ---------------------------------------------------------------
@@ -224,23 +228,29 @@ class MissStore:
                     "SELECT state, COUNT(*) FROM misses GROUP BY state"
                 ).fetchall()
                 total = self._db.execute("SELECT COUNT(*) FROM misses").fetchone()[0]
+                ignored = self._db.execute(
+                    "SELECT COUNT(*) FROM misses WHERE ignored=1"
+                ).fetchone()[0]
         except sqlite3.Error:
-            return {"total": 0, "queued": 0, "reported": 0, "failed": 0}
+            return {"total": 0, "queued": 0, "reported": 0, "failed": 0, "ignored": 0}
         counts = dict(rows)
         return {
             "total": int(total),
             "queued": counts.get("queued", 0),
             "reported": counts.get("reported", 0),
             "failed": counts.get("failed", 0),
+            "ignored": int(ignored),
         }
 
-    def recent(self, limit: int = 20) -> list[dict]:
+    def recent(self, limit: int = 20, order: str = "recent", include_ignored: bool = False) -> list[dict]:
+        where = "" if include_ignored else " WHERE ignored=0"
+        order_by = "count DESC, last_ts DESC" if order == "count" else "last_ts DESC"
         try:
             with self._lock:
                 rows = self._db.execute(
-                    "SELECT question, status, top, count, last_ts, state, issue_url, issue_no"
-                    " FROM misses ORDER BY last_ts DESC LIMIT ?",
-                    (max(1, min(100, limit)),),
+                    "SELECT question, status, top, count, last_ts, state, issue_url, issue_no,"
+                    " norm, ignored FROM misses" + where + " ORDER BY " + order_by + " LIMIT ?",
+                    (max(1, min(200, limit)),),
                 ).fetchall()
         except sqlite3.Error:
             return []
@@ -254,9 +264,128 @@ class MissStore:
                 "state": r[5],
                 "issue_url": r[6],
                 "issue_no": r[7],
+                "norm": r[8],
+                "ignored": bool(r[9]),
             }
             for r in rows
         ]
+
+    def clusters(self, limit: int = 8) -> list[dict]:
+        """未命中按高频二字词粗聚类，用来判断“缺哪一类文档”。"""
+        items = self.recent(60, order="count")
+        import re as _re
+        from collections import Counter
+
+        stop = {"怎么", "如何", "什么", "为什么", "可以", "一个", "这个", "那个", "没有", "不能", "就是"}
+        counts: Counter = Counter()
+        for item in items:
+            grams = {
+                q[i : i + 2]
+                for q in [item["question"]]
+                for i in range(len(q) - 1)
+                if _re.match(r"[\u4e00-\u9fff]{2}", q[i : i + 2])
+            }
+            for gram in grams:
+                if gram not in stop:
+                    counts[gram] += 1
+        out = []
+        for term, _ in counts.most_common(limit):
+            matched = [i for i in items if term in i["question"]]
+            if not matched:
+                continue
+            out.append(
+                {
+                    "term": term,
+                    "count": sum(int(i.get("count") or 1) for i in matched),
+                    "questions": [i["question"] for i in matched[:3]],
+                }
+            )
+        return out
+
+    def search(self, text: str, limit: int = 5) -> list[dict]:
+        """控制台全局搜索：按原文模糊找未命中，按次数排序。"""
+        needle = (text or "").strip()
+        if not needle:
+            return []
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT question, status, count, last_ts, state, norm, ignored FROM misses"
+                    " WHERE question LIKE ? ORDER BY count DESC, last_ts DESC LIMIT ?",
+                    (f"%{needle}%", max(1, min(50, limit))),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {
+                "question": r[0],
+                "status": r[1],
+                "count": r[2],
+                "ts": r[3],
+                "state": r[4],
+                "norm": r[5],
+                "ignored": bool(r[6]),
+            }
+            for r in rows
+        ]
+
+    def count_for(self, question: str) -> int:
+        """同一规范化问题的累计次数（跨 7 天窗口），用于分级话术。"""
+        norm = normalize(question)
+        if not norm:
+            return 0
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT count FROM misses WHERE norm=?", (norm,)
+                ).fetchone()
+        except sqlite3.Error:
+            return 0
+        return int(row[0]) if row else 0
+
+    def issue_url_for(self, question: str) -> str:
+        norm = normalize(question)
+        if not norm:
+            return ""
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT issue_url FROM misses WHERE norm=?", (norm,)
+                ).fetchone()
+        except sqlite3.Error:
+            return ""
+        return str(row[0]) if row else ""
+
+    def set_ignored(self, norm: str, ignored: bool = True) -> bool:
+        try:
+            with self._lock:
+                cur = self._db.execute(
+                    "UPDATE misses SET ignored=? WHERE norm=?", (1 if ignored else 0, norm)
+                )
+                self._db.commit()
+            return cur.rowcount > 0
+        except sqlite3.Error:
+            return False
+
+    def report_norm(self, norm: str) -> str:
+        """面板「提 issue」：按 norm 取原文强制提交。"""
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT question, status, top, score FROM misses WHERE norm=?", (norm,)
+                ).fetchone()
+        except sqlite3.Error:
+            return "failed"
+        if not row:
+            return "failed"
+        record = {
+            "norm": norm,
+            "question": row[0],
+            "status": row[1],
+            "top": row[2],
+            "score": row[3] or 0.0,
+        }
+        return self.maybe_report(record, force=True)
 
     def retry_queued(self) -> int:
         """补上 token 后把队列里的问题补提；返回成功条数。"""

@@ -23,6 +23,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import media
+
 log = logging.getLogger("meowbot.autoanswer")
 
 QUESTION_WORDS = (
@@ -39,6 +41,7 @@ PRODUCT_WORDS = (
     "配置", "设置", "更新", "升级", "备份", "webdav", "docker", "飞牛", "nas",
     "ios", "安卓", "mac", "windows", "播放器", "直播", "缓存", "字幕", "画质",
     "登录", "连接", "搜索", "接口", "插件", "python", "node",
+    "源", "软件", "版本", "线路", "片源", "资源", "报错", "app", "客户端",
 )
 CHAT_WORDS = (
     "哈哈", "hhh", "草", "666", "牛", "收到", "谢谢", "感谢", "辛苦了", "晚安",
@@ -151,6 +154,7 @@ class Candidate:
     raw: dict
     admin: bool = False
     delay: int = 90
+    attachments: list = field(default_factory=list)
     created: float = field(default_factory=time.time)
     task: asyncio.Task | None = None
 
@@ -182,13 +186,32 @@ class AutoDecisionStore:
                 docs         INTEGER NOT NULL DEFAULT 0,
                 delay        INTEGER NOT NULL DEFAULT 0,
                 admin        INTEGER NOT NULL DEFAULT 0,
-                note         TEXT NOT NULL DEFAULT ''
+                note         TEXT NOT NULL DEFAULT '',
+                answer       TEXT NOT NULL DEFAULT '',
+                reply_id     TEXT NOT NULL DEFAULT '',
+                delivery     TEXT NOT NULL DEFAULT '',
+                card_path    TEXT NOT NULL DEFAULT '',
+                interaction_id INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_auto_ts ON auto_decisions(ts);
             CREATE INDEX IF NOT EXISTS idx_auto_norm ON auto_decisions(group_openid, norm, ts);
+            CREATE INDEX IF NOT EXISTS idx_auto_group ON auto_decisions(group_openid, ts);
             """
         )
         self._db.commit()
+        # 老库补列：详情抽屉需要回答全文与回复 id
+        for ddl in (
+            "ALTER TABLE auto_decisions ADD COLUMN answer TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE auto_decisions ADD COLUMN reply_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE auto_decisions ADD COLUMN delivery TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE auto_decisions ADD COLUMN card_path TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE auto_decisions ADD COLUMN interaction_id INTEGER NOT NULL DEFAULT 0",
+        ):
+            try:
+                self._db.execute(ddl)
+                self._db.commit()
+            except sqlite3.Error:
+                pass
 
     def record(
         self,
@@ -206,18 +229,26 @@ class AutoDecisionStore:
         admin: bool = False,
         note: str = "",
         norm: str = "",
+        answer: str = "",
+        reply_id: str = "",
+        delivery: str = "",
+        card_path: str = "",
+        interaction_id: int = 0,
     ) -> None:
         try:
             with self._lock:
                 self._db.execute(
                     "INSERT INTO auto_decisions(ts, group_openid, user_openid, question, norm,"
-                    " action, reason, top, score, hits, docs, delay, admin, note)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " action, reason, top, score, hits, docs, delay, admin, note,"
+                    " answer, reply_id, delivery, card_path, interaction_id)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         time.time(), group or "", user or "", (question or "")[:1000],
                         norm or _norm(question), action or "", reason or "", top or "",
                         float(score or 0), int(hits or 0), int(docs or 0),
                         int(delay or 0), 1 if admin else 0, (note or "")[:600],
+                        (answer or "")[:2000], reply_id or "", delivery or "",
+                        card_path or "", int(interaction_id or 0),
                     ),
                 )
                 self._db.commit()
@@ -340,6 +371,7 @@ class AutoDecisionStore:
         counts = dict(rows)
         return {
             "candidates": counts.get("candidate", 0),
+            "total": sum(int(v or 0) for v in counts.values()),
             "sent": counts.get("sent", 0),
             "shadow": counts.get("shadow", 0),
             "cancelled": counts.get("cancelled", 0),
@@ -350,27 +382,119 @@ class AutoDecisionStore:
             "welcome_shadow": counts.get("welcome_shadow", 0),
         }
 
-    def recent(self, limit: int = 50, group: str = "") -> list[dict]:
-        sql = (
-            "SELECT ts, group_openid, user_openid, question, action, reason, top,"
-            " score, hits, docs, delay, admin, note FROM auto_decisions"
-        )
+    def funnel(self, group: str = "", since: float = 0.0, until: float = 0.0) -> dict:
+        """面板漏斗：候选 → 实答/影子/取消/拦截/跳过，以及跳过原因分布。"""
+        sql = "SELECT action, COUNT(*) FROM auto_decisions WHERE ts>=?"
+        args: list = [since]
+        if until:
+            sql += " AND ts<?"
+            args.append(until)
+        if group:
+            sql += " AND group_openid=?"
+            args.append(group)
+        sql += " GROUP BY action"
+        try:
+            with self._lock:
+                actions = dict(self._db.execute(sql, args).fetchall())
+                rsql = (
+                    "SELECT reason, COUNT(*) FROM auto_decisions"
+                    " WHERE ts>=? AND action IN ('skipped','cancelled','blocked','filtered')"
+                )
+                rargs: list = [since]
+                if until:
+                    rsql += " AND ts<?"
+                    rargs.append(until)
+                if group:
+                    rsql += " AND group_openid=?"
+                    rargs.append(group)
+                rsql += " GROUP BY reason ORDER BY COUNT(*) DESC"
+                reasons = self._db.execute(rsql, rargs).fetchall()
+        except sqlite3.Error:
+            actions, reasons = {}, []
+        return {
+            "actions": {k: int(v) for k, v in actions.items()},
+            "reasons": [{"reason": r[0], "count": int(r[1])} for r in reasons],
+            "total": int(sum(actions.values())),
+        }
+
+    def recent(self, limit: int = 50, group: str = "", action: str = "", q: str = "") -> list[dict]:
+        return self.query(limit=limit, group=group, action=action, q=q)
+
+    def _where(self, group: str, action: str, q: str) -> tuple[str, list]:
+        where: list[str] = []
         args: list = []
         if group:
-            sql += " WHERE group_openid=?"
+            where.append("group_openid=?")
             args.append(group)
-        sql += " ORDER BY ts DESC LIMIT ?"
-        args.append(max(1, min(200, limit)))
+        if action:
+            where.append("action=?")
+            args.append(action)
+        text = " ".join((q or "").split())
+        if text:
+            like = f"%{text}%"
+            where.append("(question LIKE ? OR answer LIKE ? OR note LIKE ?)")
+            args.extend([like, like, like])
+        return (" WHERE " + " AND ".join(where)) if where else "", args
+
+    def count(self, *, group: str = "", action: str = "", q: str = "") -> int:
+        sql_where, args = self._where(group, action, q)
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT COUNT(*) FROM auto_decisions" + sql_where, args
+                ).fetchone()
+            return int(row[0]) if row else 0
+        except sqlite3.Error:
+            return 0
+
+    def query(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        group: str = "",
+        action: str = "",
+        q: str = "",
+    ) -> list[dict]:
+        sql_where, args = self._where(group, action, q)
+        sql = (
+            "SELECT id, ts, group_openid, user_openid, question, action, reason, top,"
+            " score, hits, docs, delay, admin, note, answer, reply_id, delivery,"
+            " card_path, interaction_id FROM auto_decisions" + sql_where
+        )
+        sql += " ORDER BY ts DESC LIMIT ? OFFSET ?"
+        args.extend([max(1, min(200, limit)), max(0, int(offset))])
         try:
             with self._lock:
                 rows = self._db.execute(sql, args).fetchall()
         except sqlite3.Error:
             return []
         keys = (
-            "ts", "group", "user", "question", "action", "reason", "top",
-            "score", "hits", "docs", "delay", "admin", "note",
+            "id", "ts", "group", "user", "question", "action", "reason", "top",
+            "score", "hits", "docs", "delay", "admin", "note", "answer", "reply_id",
+            "delivery", "card_path", "interaction_id",
         )
         return [dict(zip(keys, row)) for row in rows]
+
+    def get(self, decision_id: int) -> dict | None:
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT id, ts, group_openid, user_openid, question, action, reason, top,"
+                    " score, hits, docs, delay, admin, note, answer, reply_id, delivery,"
+                    " card_path, interaction_id FROM auto_decisions WHERE id=?",
+                    (int(decision_id),),
+                ).fetchone()
+        except (sqlite3.Error, TypeError, ValueError):
+            return None
+        if not row:
+            return None
+        keys = (
+            "id", "ts", "group", "user", "question", "action", "reason", "top",
+            "score", "hits", "docs", "delay", "admin", "note", "answer", "reply_id",
+            "delivery", "card_path", "interaction_id",
+        )
+        return dict(zip(keys, row))
 
     def close(self) -> None:
         with self._lock:
@@ -399,6 +523,8 @@ class AutoAnswerer:
         # 由 MeowClient 注入：async (raw, text, question, status) -> delivery
         self.sender = None
         self._pending: dict[str, Candidate] = {}
+        # 图片消息常与文字分两条发：先到的图先存 180 秒，等下一条文字问题一起交给模型
+        self._images: dict[str, tuple[float, list]] = {}
         self._lock = threading.RLock()
 
     # -- 观察与取消 ---------------------------------------------------------
@@ -476,7 +602,27 @@ class AutoAnswerer:
         author = str(((data or {}).get("author") or {}).get("member_openid") or "")
         mid = str((data or {}).get("id") or "")
         text = _clean((data or {}).get("content"))
-        if not author or author == "bot" or not mid or not text:
+        attachments = list((data or {}).get("attachments") or [])
+        has_image = any(
+            str((item or {}).get("content_type") or "").startswith("image/")
+            or str((item or {}).get("filename") or "").lower().endswith(
+                (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+            )
+            for item in attachments
+            if isinstance(item, dict)
+        )
+        if not author or author == "bot" or not mid:
+            return
+        if not text and not has_image:
+            return
+        if not text and has_image:
+            # 图片单独到达：先记下，等用户补文字（同群 180 秒内有效）；不立刻插话
+            with self._lock:
+                self._images[group] = (time.time(), attachments)
+            self.decisions.record(
+                group=group, user=author, question="[图片]", action="filtered",
+                reason="image_buffered",
+            )
             return
         if self.settings.is_privileged(group, author) and bool(
             self.settings.value("auto_skip_admins", group)
@@ -516,6 +662,11 @@ class AutoAnswerer:
         delay = int(
             self.settings.value("auto_admin_delay" if admin_mentioned else "auto_delay", group)
         )
+        with self._lock:
+            saved = self._images.pop(group, None)
+        images_raw = attachments
+        if saved and time.time() - saved[0] <= 180:
+            images_raw = list(saved[1]) + list(attachments)
         candidate = Candidate(
             group=group,
             mid=mid,
@@ -524,6 +675,7 @@ class AutoAnswerer:
             raw=dict(data or {}),
             admin=admin_mentioned,
             delay=max(0, delay),
+            attachments=images_raw[:4],
         )
         try:
             loop = asyncio.get_running_loop()
@@ -579,13 +731,23 @@ class AutoAnswerer:
                 return
 
         min_score = float(self.settings.value("auto_min_score", group))
+        images: list[str] = []
+        if candidate.attachments:
+            try:
+                images = await asyncio.to_thread(
+                    media.fetch_image_data_urls,
+                    candidate.attachments,
+                    getattr(self.config, "max_images", 1),
+                )
+            except Exception:
+                log.warning("自动答图片下载失败 group=%s", group, exc_info=True)
         try:
             answer = await asyncio.to_thread(
                 self.engine.answer,
                 group,
                 candidate.user,
-                candidate.content,
-                None,
+                candidate.content or ("请看一下这张图，告诉我报错或需要处理的问题。" if images else ""),
+                images or None,
                 count_quota=False,
                 allow_agent=False,
                 session_key=f"auto:{group}:{candidate.user}",
@@ -604,7 +766,7 @@ class AutoAnswerer:
         top = str(meta.get("top") or "")
         min_docs = int(self.settings.value("auto_min_docs", group))
         if status == "no_hit" or (
-            status != "fixed" and (score < min_score or docs < min_docs)
+            not images and status != "fixed" and (score < min_score or docs < min_docs)
         ):
             self.decisions.record(
                 group=group, user=candidate.user, question=candidate.content,
@@ -629,36 +791,55 @@ class AutoAnswerer:
                 group=group, user=candidate.user, question=candidate.content,
                 action="shadow", reason="would_answer", top=top, score=score,
                 hits=hits, docs=docs, delay=candidate.delay, admin=candidate.admin,
-                note=text[:400],
+                answer=text,
             )
             return
 
         text = "（自动回答，没 @ 我；不需要可忽略）\n\n" + text
-        delivery = "failed"
-        if self.sender is not None:
-            try:
-                delivery = await self.sender(candidate.raw, text, candidate.content, "auto")
-            except Exception:
-                log.exception("自动答发送失败 group=%s", group)
-        ok = delivery not in ("failed", "")
-        self.decisions.record(
-            group=group, user=candidate.user, question=candidate.content,
-            action="sent" if ok else "skipped", reason="sent" if ok else "send_failed",
-            top=top, score=score, hits=hits, docs=docs, delay=candidate.delay,
-            admin=candidate.admin, note=f"delivery={delivery}",
+        delivery, sent_meta = await self._deliver(
+            candidate.raw, text, candidate.content, "auto"
         )
+        ok = delivery not in ("failed", "")
+        reply_id = str(sent_meta.get("reply_id") or "")
+        card_path = str(sent_meta.get("card_path") or "")
+        interaction_id = 0
         if ok and self.interactions:
-            self.interactions.record(
+            interaction_id = self.interactions.record(
                 group=group, user=candidate.user, question=candidate.content,
                 status="auto", tools="", hits=hits, top=top,
                 llm_ms=int(meta.get("llm_ms") or 0),
                 total_ms=int(meta.get("total_ms") or 0),
                 reply_len=len(text), delivery=delivery, note="auto", answer=text,
+                reply_id=reply_id, card_path=card_path, top_score=score, docs=docs,
+                reason="auto",
             )
+        self.decisions.record(
+            group=group, user=candidate.user, question=candidate.content,
+            action="sent" if ok else "skipped", reason="sent" if ok else "send_failed",
+            top=top, score=score, hits=hits, docs=docs, delay=candidate.delay,
+            admin=candidate.admin, note=f"delivery={delivery}", answer=text,
+            reply_id=reply_id, delivery=delivery, card_path=card_path,
+            interaction_id=interaction_id or 0,
+        )
         log.info(
             "自动答已发 group=%s admin=%s score=%.1f docs=%s delivery=%s",
             group, candidate.admin, score, docs, delivery,
         )
+
+    async def _deliver(self, raw, text: str, question: str, status: str) -> tuple[str, dict]:
+        """调发送器，兼容两种返回：纯 delivery 字符串 / (delivery, meta)。"""
+        if self.sender is None:
+            return "failed", {}
+        try:
+            result = await self.sender(raw, text, question, status)
+        except Exception:
+            log.exception("自动答发送失败")
+            return "failed", {}
+        if isinstance(result, tuple):
+            delivery = str(result[0] or "failed") if result else "failed"
+            meta = dict(result[1] or {}) if len(result) > 1 else {}
+            return delivery, meta
+        return str(result or "failed"), {}
 
     def _skip(self, candidate: Candidate, reason: str) -> None:
         self.decisions.record(
@@ -733,27 +914,28 @@ class AutoAnswerer:
         if mode == "shadow":
             self.decisions.record(
                 group=group, user=author, question=text, action="welcome_shadow",
-                reason="would_send", note=body[:200], norm=norm,
+                reason="would_send", note=body[:200], norm=norm, answer=body,
             )
             return True
 
-        delivery = "failed"
-        if self.sender is not None:
-            try:
-                delivery = await self.sender(dict(data or {}), body, "", "welcome")
-            except Exception:
-                log.exception("入群欢迎回复失败 group=%s", group)
+        delivery, sent_meta = await self._deliver(dict(data or {}), body, "", "welcome")
         ok = delivery not in ("failed", "")
+        reply_id = str(sent_meta.get("reply_id") or "")
+        card_path = str(sent_meta.get("card_path") or "")
+        interaction_id = 0
+        if ok and self.interactions:
+            interaction_id = self.interactions.record(
+                group=group, user=author, question="[入群欢迎]", status="welcome",
+                delivery=delivery, note="welcome", answer=body,
+                reply_id=reply_id, card_path=card_path, reason="welcome",
+            )
         self.decisions.record(
             group=group, user=author, question=text,
             action="welcome_sent" if ok else "welcome_failed",
             reason="sent" if ok else "send_failed", note=f"delivery={delivery}", norm=norm,
+            answer=body, reply_id=reply_id, delivery=delivery, card_path=card_path,
+            interaction_id=interaction_id or 0,
         )
-        if ok and self.interactions:
-            self.interactions.record(
-                group=group, user=author, question="[入群欢迎]", status="welcome",
-                delivery=delivery, note="welcome", answer=body,
-            )
         log.info("入群欢迎回复 group=%s delivery=%s", group, delivery)
         return True
 
@@ -764,8 +946,17 @@ class AutoAnswerer:
         if not raw:
             return None
         head = raw.split()[0]
-        if head not in ("自动答", "设置"):
+        if head not in ("自动答", "设置", "帮助", "help", "命令"):
             return None
+        if head in ("帮助", "help", "命令"):
+            return (
+                "可用命令（管理员/群主）：\n"
+                "自动答 状态 / 开 / 关 / 影子\n"
+                "自动答 延迟 90 / 上限 10 / 分数 12 / 冷却 600 / 间隔 30 / 字数 900\n"
+                "自动答 接管 开|关 / 重置\n"
+                "设置 图片 开|关 / 阈值 12 / 分段 700 / 检索 4 / 字数 1200\n"
+                "例：@MeowBot 自动答 延迟 60"
+            )
         if not self.settings.is_privileged(group, member):
             return "只有管理员/群主能改自动答疑配置。"
 
@@ -880,3 +1071,4 @@ class AutoAnswerer:
                 }
             )
         return out
+

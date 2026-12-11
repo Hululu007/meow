@@ -19,6 +19,8 @@ from botpy.message import GroupMessage
 from . import log as event_log
 from . import attachments as attach
 from . import render, richmedia, view, watchdog
+from . import brief as brief_mod
+from .alerts import AlertService
 from .announce import AnnouncementService, AnnouncementStore
 from .autoanswer import AutoAnswerer, AutoDecisionStore
 from .cache import CachedMessage, RecentMessages
@@ -26,8 +28,10 @@ from .config import Config
 from .embed import Embedder
 from .engine import Engine
 from .facts import Facts
+from .faq import FaqStore
 from .feedback import FeedbackStore, detect_vote
 from .interactions import InteractionStore
+from .session import SessionStore
 from .notify import Notifier
 from .payload import msg_idx as payload_msg_idx
 from .payload import normalize_attachments, quoted_from_elements, reference
@@ -171,6 +175,8 @@ class MeowClient(botpy.Client):
         if self.auto is not None:
             self.auto.sender = self._send_auto
         self._notify_task = None
+        self._brief_task = None
+        self._alert_task = None
         self.seen = SeenSet()
         self.recent = RecentMessages(
             config.state_dir / "recent.sqlite3",
@@ -187,6 +193,42 @@ class MeowClient(botpy.Client):
         log.info("已连接 QQ 网关，机器人 %s 就绪", self.config.appid)
         if self.notifier and not self._notify_task:
             self._notify_task = asyncio.create_task(self.notifier.run(self._send_active))
+        if self.settings is not None and not self._brief_task:
+            self._brief_task = asyncio.create_task(self._brief_loop())
+        if self.settings is not None and not self._alert_task:
+            self._alert_task = asyncio.create_task(
+                AlertService(self.config, self.settings, self.status).run(self._send_active)
+            )
+
+    async def _brief_loop(self) -> None:
+        """每天到点把前一日摘要排进群发队列；时间/开关/群都在设置页改。"""
+        last_path = self.config.state_dir / "brief.json"
+        while True:
+            try:
+                last = ""
+                if last_path.exists():
+                    last = last_path.read_text(encoding="utf-8").strip()[:10]
+                if brief_mod.should_send(self.settings, last):
+                    groups = [
+                        g.strip()
+                        for g in str(self.settings.value("brief_groups") or "").split(",")
+                        if g.strip()
+                    ]
+                    announce = getattr(self.status, "announce", None)
+                    if groups and announce is not None:
+                        text = brief_mod.build(
+                            self.interactions,
+                            getattr(self.status, "auto", None).decisions
+                            if getattr(self.status, "auto", None) else None,
+                            self.feedback,
+                            self.misses,
+                        )
+                        announce.enqueue(groups=groups, text=text, operator="brief")
+                        last_path.write_text(time.strftime("%Y-%m-%d"), encoding="utf-8")
+                        log.info("日报已入队 groups=%s", len(groups))
+            except Exception:
+                log.exception("日报任务失败")
+            await asyncio.sleep(300)
 
     async def on_error(self, event_method: str, *args, **kwargs):
         self.status.error(f"事件处理异常：{event_method}")
@@ -256,15 +298,20 @@ class MeowClient(botpy.Client):
         except Exception:
             return default
 
-    async def _send_auto(self, raw: dict, text: str, question: str, status: str) -> str:
-        """自动答疑的发送入口：复用 _send，被动回复原消息（不占主动额度）。"""
+    async def _send_auto(self, raw: dict, text: str, question: str, status: str):
+        """自动答疑的发送入口：复用 _send，被动回复原消息（不占主动额度）。
+
+        返回 (delivery, meta)：meta 带 reply_id / card_path，自动答详情抽屉要用。
+        """
         data = raw or {}
         message = GroupMessage(self.api, data.get("id"), data)
         message.content = re.sub(r"<@[^>]+>", "", str(message.content or "")).strip()
+        meta: dict = {}
         # 入群欢迎只发一条短文本，不渲染卡片图
-        return await self._send(
-            message, text, question, status, prefer_image=status != "welcome"
+        delivery = await self._send(
+            message, text, question, status, prefer_image=status != "welcome", meta=meta
         )
+        return delivery, meta
 
     async def _send(
         self,
@@ -500,15 +547,69 @@ class MeowClient(botpy.Client):
                 event_log.event(event="user_rate_limited", group=group_id, user=member_id)
                 return
 
+            # 差评追问：上一条 👎 之后，只回 1-4 归因；不调模型、不占配额。
+            compact = "".join(user_question.split())
+            if self.feedback and not quoted and compact in ("1", "2", "3", "4"):
+                pending_mid = self.feedback.take_prompt(group_id, member_id)
+                if pending_mid:
+                    labels = {
+                        "1": "答案不对/编造",
+                        "2": "答非所问",
+                        "3": "步骤不完整/看不懂",
+                        "4": "文档过时",
+                    }
+                    self.feedback.set_reason(group_id, pending_mid, member_id, labels[compact])
+                    await self._send(message, "已记录原因，谢谢。", prefer_image=False)
+                    event_log.event(
+                        event="feedback_reason", group=group_id, user=member_id, reason=compact
+                    )
+                    return
+
             # 反馈投票：引用机器人回复 + 只发一个 👍/👎，不调模型、不占配额。
             vote = detect_vote(user_question) if quoted else None
             if vote and quoted and quoted.is_bot and quoted.mid and self.feedback:
                 recorded = self.feedback.vote(group_id, quoted.mid, member_id, vote)
                 if recorded:
-                    await self._send(message, "已记录反馈，谢谢。", prefer_image=False)
+                    if vote == "down":
+                        self.feedback.ask_reason(group_id, quoted.mid, member_id)
+                        await self._send(
+                            message,
+                            "已记录 👎。方便的话回个数字，帮我们知道差在哪：\n"
+                            "1 答案不对/编造\n2 答非所问\n3 步骤不完整/看不懂\n4 文档过时",
+                            prefer_image=False,
+                        )
+                    else:
+                        await self._send(message, "已记录反馈，谢谢。", prefer_image=False)
                 event_log.event(
                     event="feedback", group=group_id, user=member_id, vote=vote, recorded=bool(recorded)
                 )
+                return
+
+            # 管理员把某条回答收录成 FAQ（引用机器人回复 + 「收录」）
+            if quoted and quoted.is_bot and quoted.mid and re.match(
+                r"^收录(\s*faq)?\s*$", user_question, re.I
+            ):
+                if not (self.settings and self.settings.is_privileged(group_id, member_id)):
+                    await self._send(message, "只有管理员/群主能收录 FAQ。", prefer_image=False)
+                    return
+                faq = getattr(self.status, "faq", None)
+                idx = self.interactions.by_reply(group_id, quoted.mid) if self.interactions else None
+                row = self.interactions.get(idx) if idx else None
+                if not faq or not row or not row.get("answer"):
+                    await self._send(
+                        message, "没找到这条回答的完整内容，换一条再试。", prefer_image=False
+                    )
+                    return
+                try:
+                    result = faq.add(
+                        row["question"], row["answer"], group=group_id, by=member_id, source="qq"
+                    )
+                except ValueError as exc:
+                    await self._send(message, f"收录失败：{exc}", prefer_image=False)
+                    return
+                tip = "（已存在，跳过）" if result["duplicated"] else "，下轮检索生效"
+                await self._send(message, "已收录 FAQ" + tip, prefer_image=False)
+                event_log.event(event="faq_added", group=group_id, user=member_id)
                 return
 
             # 群内配置命令：管理员/群主可用（自动答 开/关/延迟/上限…）
@@ -594,10 +695,38 @@ class MeowClient(botpy.Client):
                 None, self.engine.answer, group_id, member_id, question, images
             )
             status = answer.meta.get("status") or ""
+            miss_text = ""
+            if status == "no_hit" and self.misses:
+                if self.settings is not None:
+                    # 面板/群内命令可随时开关自动提 issue 与当天上限
+                    self.misses.enabled = bool(
+                        self.settings.value("issue_enabled", group_id)
+                    )
+                    self.misses.daily = int(self.settings.value("issue_daily", group_id))
+                asked_before = self.misses.count_for(user_question or question)
+                record = self.misses.record(
+                    group_id,
+                    user_question or question,
+                    status,
+                    answer.meta.get("top") or "",
+                    float(answer.meta.get("top_score") or 0),
+                )
+                issue_state = self.misses.maybe_report(record)
+                if issue_state:
+                    event_log.event(event="unanswered", group=group_id, state=issue_state)
+                url = self.misses.issue_url_for(user_question or question)
+                times = asked_before + 1
+                if url:
+                    miss_text = f"\n\n（已自动开 issue：{url}）"
+                elif times >= 2:
+                    miss_text = f"\n\n（这个问题已被问到 {times} 次，已进待补清单）"
+                else:
+                    miss_text = "\n\n（已记录，管理员会补文档；着急可以 @ 管理员）"
+
             send_meta: dict = {}
             delivery = await self._send(
                 message,
-                answer.text,
+                answer.text + miss_text,
                 user_question or question,
                 status,
                 # 配额/拒答/空问题这类一句话提示保持文本，避免“已到上限”也发一张图
@@ -627,24 +756,6 @@ class MeowClient(botpy.Client):
                     docs=int(answer.meta.get("docs") or 0),
                     reason=str(answer.meta.get("reason") or ""),
                 )
-
-            if status == "no_hit" and self.misses:
-                if self.settings is not None:
-                    # 面板/群内命令可随时开关自动提 issue 与当天上限
-                    self.misses.enabled = bool(
-                        self.settings.value("issue_enabled", group_id)
-                    )
-                    self.misses.daily = int(self.settings.value("issue_daily", group_id))
-                record = self.misses.record(
-                    group_id,
-                    user_question or question,
-                    status,
-                    answer.meta.get("top") or "",
-                    float(answer.meta.get("top_score") or 0),
-                )
-                issue_state = self.misses.maybe_report(record)
-                if issue_state:
-                    event_log.event(event="unanswered", group=group_id, state=issue_state)
 
             event_log.event(
                 event="answer",
@@ -780,7 +891,10 @@ def main():
 
     facts = Facts(config.group_no, config.site_base, config.version)
     settings = SettingsStore(config.state_dir / "settings.sqlite3", config)
-    engine = Engine(config, store, facts, settings=settings)
+    sessions = SessionStore(
+        config.state_dir / "sessions.sqlite3", max_turns=config.max_turns, ttl=config.session_ttl
+    )
+    engine = Engine(config, store, facts, settings=settings, sessions=sessions)
     limiter = Limiters(
         group_rate=config.group_rate,
         group_burst=config.group_burst,
@@ -801,6 +915,7 @@ def main():
         daily=config.issue_daily,
         min_chars=config.issue_min_chars,
     )
+    faq = FaqStore(config.faq_root)
 
     if not config.group_allowlist:
         log.warning("未设置 QQBOT_GROUPS：允许所有群 @ 触发；首次上线建议先用沙箱群")
@@ -816,6 +931,11 @@ def main():
     status.feedback_store = feedback
     status.interactions = interactions
     status.settings = settings
+    status.faq = faq
+    status.sessions = sessions
+    status.misses = misses
+    status.decisions = decisions
+    status.engine = engine
     auto = AutoAnswerer(
         config,
         settings,

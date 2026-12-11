@@ -45,12 +45,14 @@ def _excerpt(body: str, limit: int = 220) -> str:
 
 
 class Engine:
-    def __init__(self, config, store: DocStore, facts: Facts, settings=None):
+    settings = None  # 测试里用 __new__ 构造时不经过 __init__，留类级默认
+
+    def __init__(self, config, store: DocStore, facts: Facts, settings=None, sessions=None):
         self.config = config
         self.store = store
         self.facts = facts
         self.settings = settings
-        self.sessions = Sessions(max_turns=config.max_turns, ttl=config.session_ttl)
+        self.sessions = sessions or Sessions(max_turns=config.max_turns, ttl=config.session_ttl)
         self._rewrite_cache: dict[str, str] = {}
         self._answer_cache: dict[str, tuple] = {}
         self._cache_sig: tuple | None = None
@@ -198,6 +200,7 @@ class Engine:
                 messages,
                 tools=tools,
                 tool_choice="required" if step == 0 else "auto",
+                settings=self.settings,
             )
             if not msg:
                 break
@@ -229,7 +232,9 @@ class Engine:
             messages.append(
                 {"role": "user", "content": "不要再调用工具，直接根据已检索到的内容回答；没有就直说文档没写。"}
             )
-            msg = llm.chat(self.config, messages, tools=None, tool_choice=None)
+            msg = llm.chat(
+                self.config, messages, tools=None, tool_choice=None, settings=self.settings
+            )
             reply = (msg or {}).get("content") or ""
 
         meta["llm_ms"] = int((time.monotonic() - started) * 1000)
@@ -250,14 +255,27 @@ class Engine:
     def _build_query(
         self, question: str, history: list[dict], key: str, rewrite_enabled: bool | None = None
     ) -> str:
+        hint = ""
+        q_low = question.lower()
+        if any(word in q_low for word in ("tv", "电视", "遥控", "大屏", "投影")):
+            hint = "TV 电视 大屏 遥控器"
+        elif any(word in q_low for word in ("ios", "iphone", "ipad", "苹果")):
+            hint = "iOS iPhone iPad"
+        elif any(word in q_low for word in ("安卓", "android", "手机")):
+            hint = "安卓 Android 手机"
+        elif any(word in q_low for word in ("windows", "pc", "电脑", "桌面")):
+            hint = "Windows PC 桌面端"
+        elif any(word in q_low for word in ("飞牛", "fnos", "nas", "docker")):
+            hint = "飞牛 fnOS NAS Docker"
+        base = f"{question} {hint}".strip()
         follow_up = len(question) <= 16 or any(m in question for m in FOLLOW_MARKERS)
         if follow_up:
             hits = self.sessions.get_hits(key)
             if hits:
-                return " ".join(hits[:2] + [question])
+                return " ".join(hits[:2] + [base])
             prev = next((m["content"] for m in reversed(history) if m.get("role") == "user"), "")
             if prev:
-                return f"{prev} {question}".strip()
+                return f"{prev} {base}".strip()
         # 没有上下文可借时，短问/口语先改写成检索词（结果缓存，避免重复调用模型）
         rewrite_on = (
             self.config.rewrite_enabled if rewrite_enabled is None else bool(rewrite_enabled)
@@ -265,14 +283,14 @@ class Engine:
         if rewrite_on and len(question) <= 30:
             rewritten = self._rewrite_cache.get(question)
             if rewritten is None:
-                rewritten = llm.rewrite_query(self.config, question, history)
+                rewritten = llm.rewrite_query(self.config, question, history, settings=self.settings)
                 if rewritten:
                     if len(self._rewrite_cache) > 500:
                         self._rewrite_cache.pop(next(iter(self._rewrite_cache)))
                     self._rewrite_cache[question] = rewritten
             if rewritten:
-                return f"{rewritten} {question}"
-        return question
+                return f"{rewritten} {base}"
+        return base
 
     def answer(
         self,
@@ -292,7 +310,9 @@ class Engine:
         meta = {"status": "empty", "hits": 0, "top": "", "llm_ms": 0, "images": len(images)}
 
         if not question:
-            return Answer("我在，直接问问题就行（例如：怎么导入源包 / 播不了怎么办）。", meta)
+            if not images:
+                return Answer("我在，直接问问题就行（例如：怎么导入源包 / 播不了怎么办）。", meta)
+            question = "请看一下这张图，告诉我报错或需要处理的问题。"
 
         verdict = safety.check(question)
         if verdict:
@@ -402,7 +422,10 @@ class Engine:
                 return answer
 
         with self._llm_slots:
-            reply = llm.ask(self.config, question, contexts, history, images=images)
+            reply = llm.ask(
+                self.config, question, contexts, history, images=images,
+                settings=self.settings,
+            )
         meta["llm_ms"] = int((time.monotonic() - llm_started) * 1000)
 
         if not reply:
@@ -422,3 +445,4 @@ class Engine:
         meta["status"] = "llm"
         meta["total_ms"] = int((time.monotonic() - started) * 1000)
         return Answer(text, meta)
+

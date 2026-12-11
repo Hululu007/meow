@@ -35,8 +35,18 @@ def fetch_image_data_urls(attachments, max_images: int = MAX_IMAGES, max_bytes: 
         except (TypeError, ValueError):
             size = 0
         local_path = str(_attr(item, "local_path") or "")
+        filename = str(_attr(item, "filename") or "").lower()
         if not mime:
-            mime = "image/png" if local_path else ""
+            if filename.endswith((".jpg", ".jpeg")):
+                mime = "image/jpeg"
+            elif filename.endswith(".webp"):
+                mime = "image/webp"
+            elif filename.endswith(".gif"):
+                mime = "image/gif"
+            elif filename.endswith(".bmp"):
+                mime = "image/bmp"
+            elif local_path or filename.endswith(".png"):
+                mime = "image/png"
         if not mime.startswith("image/"):
             continue
         if size and size > max_bytes:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -128,6 +129,41 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertEqual(self.store.value("auto_delay", "g1"), 90)
         self.assertEqual(self.store.value("min_score", "g1"), 5)
+
+    def test_audit_masks_api_key(self):
+        raw = json.dumps(
+            {
+                "strategy": "provider_first",
+                "providers": [
+                    {
+                        "name": "主站",
+                        "base_url": "https://x.example/v1",
+                        "api_key": "sk-secret-123",
+                        "models": [{"name": "m1"}],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+        self.store.set("llm_config", raw)
+        rows = self.store.history(limit=5)
+        text = json.dumps(rows, ensure_ascii=False)
+        self.assertNotIn("sk-secret-123", text)
+        self.assertIn("***", text)
+        self.assertIn("主站", text)
+
+    def test_llm_config_encrypted_at_rest(self):
+        raw = json.dumps(
+            {"providers": [{"name": "主站", "api_key": "sk-plain-xyz", "models": []}]},
+            ensure_ascii=False,
+        )
+        self.store.set("llm_config", raw)
+        row = self.store._db.execute(
+            "SELECT value FROM settings WHERE key='llm_config'"
+        ).fetchone()
+        self.assertTrue(row[0].startswith("enc:v1:"))
+        self.assertNotIn("sk-plain-xyz", row[0])
+        self.assertIn("sk-plain-xyz", self.store.value("llm_config"))
 
 
 if __name__ == "__main__":
