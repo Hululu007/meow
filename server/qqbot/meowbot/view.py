@@ -793,6 +793,7 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                             raise ValueError("群不在允许列表里")
                         text = str(body.get("text") or "").strip()[:2000]
                         image_path = str(body.get("image_path") or "").strip()
+                        image_mode = str(body.get("image_mode") or "").strip()
                         if image_path:
                             path = Path(image_path).resolve()
                             if (
@@ -818,6 +819,7 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                             groups=groups,
                             text=text,
                             image_path=image_path,
+                            image_mode=image_mode,
                             at_all=at_all,
                             send_at=send_at,
                             operator="panel",

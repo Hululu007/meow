@@ -1456,7 +1456,7 @@ async function anSend(){
     const sendAt = whenRaw ? new Date(whenRaw).getTime()/1000 : 0;
     anMsg('提交中…');
     document.querySelectorAll('.an-form button').forEach(b => b.disabled = true);
-    const d = await anPost('/api/announce/send', {groups, text, image_path:imagePath, at_all:atAll, send_at:sendAt, request_id:String(Date.now())});
+    const d = await anPost('/api/announce/send', {groups, text, image_path:imagePath, image_mode:imagePath ? mode : '', at_all:atAll, send_at:sendAt, request_id:String(Date.now())});
     anMsg(`已排队：${d.count} 个群（批次 ${d.batch}）`);
     setTimeout(()=>location.reload(), 2500);
   } catch(e) { document.querySelectorAll('.an-form button').forEach(b => b.disabled = false); anMsg('发送失败：'+e.message); }
@@ -2204,7 +2204,7 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
                     _ts(item["created_ts"]),
                     html.escape(_group_name(item["group"])),
                     _q(item["text"], 100),
-                    "图" if item["image_path"] else "-",
+                    ("卡片" if item.get("image_mode") == "card" else "图") if item["image_path"] else "-",
                     "@all" if item["at_all"] else "-",
                     html.escape(status_label.get(item["status"], item["status"])),
                     html.escape(item["error"] or "") + (" " + cancel + retry if (cancel or retry) else ""),

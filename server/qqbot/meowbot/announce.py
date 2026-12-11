@@ -63,6 +63,7 @@ class AnnouncementStore:
                 group_openid TEXT NOT NULL DEFAULT '',
                 text         TEXT NOT NULL DEFAULT '',
                 image_path   TEXT NOT NULL DEFAULT '',
+                image_mode   TEXT NOT NULL DEFAULT '',
                 at_all       INTEGER NOT NULL DEFAULT 0,
                 status       TEXT NOT NULL DEFAULT 'scheduled',
                 error        TEXT NOT NULL DEFAULT '',
@@ -75,6 +76,16 @@ class AnnouncementStore:
             """
         )
         self._db.commit()
+        # 老库补列：image_mode 用来区分「卡片正文已画进图」与「上传图 + 配文」
+        try:
+            cols = {row[1] for row in self._db.execute("PRAGMA table_info(announcements)")}
+            if "image_mode" not in cols:
+                self._db.execute(
+                    "ALTER TABLE announcements ADD COLUMN image_mode TEXT NOT NULL DEFAULT ''"
+                )
+                self._db.commit()
+        except sqlite3.Error:
+            pass
         # 进程重启时把中断的 sending 标成失败，避免永久卡住
         try:
             self._db.execute(
@@ -95,6 +106,7 @@ class AnnouncementStore:
         image_path: str,
         at_all: bool,
         operator: str,
+        image_mode: str = "",
     ) -> list[int]:
         now = time.time()
         ids: list[int] = []
@@ -102,8 +114,8 @@ class AnnouncementStore:
             for group in groups:
                 cur = self._db.execute(
                     "INSERT INTO announcements(batch, created_ts, send_at, group_openid,"
-                    " text, image_path, at_all, status, operator)"
-                    " VALUES(?,?,?,?,?,?,?, 'scheduled', ?)",
+                    " text, image_path, image_mode, at_all, status, operator)"
+                    " VALUES(?,?,?,?,?,?,?,?, 'scheduled', ?)",
                     (
                         batch,
                         now,
@@ -111,6 +123,7 @@ class AnnouncementStore:
                         group,
                         (text or "")[:2000],
                         image_path or "",
+                        image_mode if image_mode in ("card", "upload") else "",
                         1 if at_all else 0,
                         operator or "",
                     ),
@@ -123,14 +136,14 @@ class AnnouncementStore:
         try:
             with self._lock:
                 rows = self._db.execute(
-                    "SELECT id, batch, group_openid, text, image_path, at_all, send_at"
+                    "SELECT id, batch, group_openid, text, image_path, image_mode, at_all, send_at"
                     " FROM announcements WHERE status='scheduled' AND send_at<=?"
                     " ORDER BY send_at ASC LIMIT ?",
                     (now, max(1, min(100, limit))),
                 ).fetchall()
         except sqlite3.Error:
             return []
-        keys = ("id", "batch", "group", "text", "image_path", "at_all", "send_at")
+        keys = ("id", "batch", "group", "text", "image_path", "image_mode", "at_all", "send_at")
         return [dict(zip(keys, row)) for row in rows]
 
     def mark(
@@ -196,7 +209,7 @@ class AnnouncementStore:
             with self._lock:
                 rows = self._db.execute(
                     "SELECT id, batch, created_ts, send_at, group_openid, text,"
-                    " image_path, at_all, status, error, sent_ts, operator"
+                    " image_path, image_mode, at_all, status, error, sent_ts, operator"
                     " FROM announcements ORDER BY created_ts DESC LIMIT ?",
                     (max(1, min(200, limit)),),
                 ).fetchall()
@@ -204,7 +217,7 @@ class AnnouncementStore:
             return []
         keys = (
             "id", "batch", "created_ts", "send_at", "group", "text", "image_path",
-            "at_all", "status", "error", "sent_ts", "operator",
+            "image_mode", "at_all", "status", "error", "sent_ts", "operator",
         )
         return [dict(zip(keys, row)) for row in rows]
 
@@ -353,6 +366,7 @@ class AnnouncementService:
         group = row["group"]
         text = (row.get("text") or "").strip()
         image = (row.get("image_path") or "").strip()
+        image_mode = str(row.get("image_mode") or "")
         at_all = bool(row.get("at_all"))
         if at_all and not text:
             return False, "@全体成员需要同时提供文字内容"
@@ -370,8 +384,11 @@ class AnnouncementService:
             if not ok:
                 return False, f"图片发送失败：{error}"
             sent_any = True
-        if text:
+        # 自动卡片图的正文已经画进图里，不再重复发一遍；只有 @全体 需要单独一条文本
+        if text and not (image_mode == "card" and not at_all):
             content = (AT_ALL if at_all else "") + text
+            if image_mode == "card" and at_all:
+                content = AT_ALL + "见上图"
             ok, error = self.send_text(group, content)
             if not ok:
                 return False, ("图片已发，" if sent_any else "") + f"文字发送失败：{error}"
@@ -386,6 +403,7 @@ class AnnouncementService:
         groups: list[str],
         text: str,
         image_path: str = "",
+        image_mode: str = "",
         at_all: bool = False,
         send_at: float | None = None,
         operator: str = "",
@@ -400,6 +418,7 @@ class AnnouncementService:
             image_path=image_path,
             at_all=at_all,
             operator=operator,
+            image_mode=image_mode,
         )
         self.wake()
         return batch, ids

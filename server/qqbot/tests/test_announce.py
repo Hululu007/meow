@@ -111,6 +111,34 @@ class AnnouncementTest(unittest.TestCase):
         files = [call for call in self.http.calls if call[0].endswith("/files")]
         self.assertEqual(len(files), 1)
 
+    def test_card_sends_image_only(self):
+        image = self.root / "card.png"
+        image.write_bytes(PNG)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="卡片正文",
+            image_path=str(image), image_mode="card", at_all=False, operator="test",
+        )
+        row = self.store.due(time.time() + 1)[0]
+        ok, error = self.service.send_one(row)
+        self.assertTrue(ok, error)
+        kinds = [call[1].get("msg_type") for call in self._messages()]
+        self.assertEqual(kinds, [7])
+
+    def test_card_with_at_all_sends_short_text(self):
+        image = self.root / "card.png"
+        image.write_bytes(PNG)
+        self.store.create_batch(
+            batch="b1", send_at=0, groups=["g1"], text="卡片正文",
+            image_path=str(image), image_mode="card", at_all=True, operator="test",
+        )
+        row = self.store.due(time.time() + 1)[0]
+        ok, error = self.service.send_one(row)
+        self.assertTrue(ok, error)
+        contents = [call[1].get("content") for call in self._messages() if call[1].get("msg_type") == 0]
+        self.assertEqual(len(contents), 1)
+        self.assertTrue(contents[0].startswith(announce.AT_ALL))
+        self.assertNotIn("卡片正文", contents[0])
+
     def test_store_due_and_cancel(self):
         ids = self.store.create_batch(
             batch="b1", send_at=time.time() + 3600, groups=["g1", "g2"],
