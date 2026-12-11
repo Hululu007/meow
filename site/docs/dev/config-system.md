@@ -52,7 +52,20 @@ data/
   cache/                转码与 TTL 缓存（可丢）
   jars/                 spider jar 缓存
   posters/              刮削封面
+  park-sources/         Park 源脚本（导入期按 parkSources 下载）
+  hgx-sources/          HGhubX 源包（导入期按 hgxSources 下载）
 ```
+
+配置顶层的两个"源脚本跟源链走"字段（与 `sites` 同级）：
+
+```json
+{ "parkSources": "https://example.com/packs/18no/park-sources",
+  "hgxSources":  "https://example.com/packs/18no/hgx-sources" }
+```
+
+二者都是 `{base}/index.json` + 逐个文件下载，失败只跳过、不阻断导入；
+`hgxSources` 额外做包结构校验（`schemaVersion` / `manifest.id` / `apiVersion` /
+`runtime.kind` / `code` ≤2 MiB），不合格的包只记日志。
 
 数据根目录的解析优先级（`server/host/src/shared/core/DataPaths.java`）：
 
@@ -153,6 +166,8 @@ TV 端有 DexClassLoader 钩子，重复安装会把钩子顶掉，导致 jar �
 | 站点名在 `NativeSources` | 内置实现（如豆瓣） | `NativeSources` |
 | `http(s)://...` 开头 | 苹果 CMS 直连（**不看 `type`**） | `CmsSource` |
 | 以 `.js` 结尾、`js:`/`node:` 开头 | 脚本运行时（JS） | 转发到 `policy.json` 的 `jsRuntime` |
+| `park:<key>` | drpy 内置 Park 引擎 | `parkRuntimeAddr`（移动端 19332），未配回落 `jsRuntime` |
+| `hgx:<manifest.id>` | drpy 内置 HGhubX 引擎 | `hgxRuntimeAddr`（移动端 19332），未配回落 `jsRuntime` |
 | 以 `.py` 结尾、`py:` 开头 | 脚本运行时（PY） | 优先 `policy.json` 的 `pyRuntimeAddr`，未配才回落 `jsRuntime` |
 | 其余（`csp_XXX`） | spider jar（反射 `crawler.Spider`） | `call()` 的 jar 分支 |
 
@@ -161,18 +176,25 @@ TV 端有 DexClassLoader 钩子，重复安装会把钩子顶掉，导致 jar �
 `NativeSources.get(site)` / `CmsSource.invoke` / `isScriptApi(jsApi)`）。
 
 ::: tip JS 脚本的方言边界
-`.js` 源在加载边界会做一次 P0 归一（`server/drpy/host.js` 的 `normalizeSpider` 与
-`QuickJsSpider.NORMALIZE_JS` 同一套判据）：vbox/Fongmi 短名
-（`home/category/detail/search/play/proxy`）→ CatVod `*Content`，并适配
-`detailContent(ids[])`、JSON 字符串返回；同时补 `getProxy` / `joinUrl`，TV 的
-`req` 还额外给 Fongmi 脚本常判的 `code` 字段。TV QuickJS 还会把
-`export default {...}` 转成 `module.exports`、剥掉纯副作用
-`import 'assets://...'`。脚本里引用了 `CryptoJS` / `crypto-js` 时，TV 还会从
-assets 按需加载仓库内的 crypto-js（MIT，约 198KB）成全局 `CryptoJS`，
-所以加密封面代理也能走。
+`.js` 源的兼容层只有一份：`server/drpy/lib/compat.js`（构建期复制到 TV 的
+`assets/js/lib/compat.js`，`deploy/scripts/verify.ps1` 比对 sha256）。它负责
+方言归一（vbox/Fongmi 短名 `home/category/detail/search/play/proxy` →
+CatVod `*Content`）、12 个常用 Fongmi 全局的名字/别名/参数处理
+（`pdfh/pdfa/pd`、`md5X/aesX/desX/rsaX`、`base64`、`joinUrl/getProxy`），
+以及 `req` 的 String 包装与 `buffer` 语义。宿主只提供原语：
 
-这只覆盖「短名 + 基础全局」的脚本；Fongmi 的 `pdfh/pdfa/aesX/md5X` 等宿主工具
-仍未实现，脚本用到时会在对应动作上报错，而不是静默空。
+- Node：cheerio（DOM）、node:crypto、`sync-http`
+- TV：`Parser.java`（jsoup，CatVod Parser 移植）、`Crypto.java`（JDK crypto，
+  Fongmi Crypto 移植）、OkHttp
+
+TV 的 QuickJS 还会把 `export default {...}` 转成 `module.exports`、剥掉纯副作用
+`import 'assets://...'`；引用 `CryptoJS` / `crypto-js` 时从 assets 按需加载
+crypto-js（MIT，约 198KB）成全局。**Java 里不再写任何 JS 逻辑**，避免同一套
+判据在 Node / TV 各写一遍后漂移。
+
+需要模块系统（带绑定的 ESM import、`require()`、`node:`、cheerio/drpy2/npm）
+的源在 TV 上会在 `init` 阶段被识别并明确拒绝，提示「请连接后端（PC/Docker）」，
+不再静默返空；站点 `ext` 可用 `{"runtime":"quickjs"|"node"}` 覆盖探测结果。
 :::
 
 ::: tip 为什么原生源排最前

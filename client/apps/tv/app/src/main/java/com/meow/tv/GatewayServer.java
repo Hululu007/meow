@@ -1129,10 +1129,21 @@ public final class GatewayServer {
                 android.util.Log.i(TAG, "parkRuntimeAddr: 保留已配置的 " + old);
                 return;
             }
-            if (local.equals(old)) return;
+            /*
+             * HGhubX 与 Park 共用这一个 node 载荷端口：TV 的 jsRuntime 是 QuickJS，
+             * 跑不了 `hgx:` 包（包里的 host.fetch 是同步 HTTP，QuickJS 侧没有）。
+             * 不写这个键，callScriptRuntime 会回落到 jsRuntime → 包被当脚本下载 → 必失败。
+             */
+            obj.put("hgxRuntimeAddr", local);
+            if (local.equals(old)) {
+                // park 地址已是本机，但 hgx 键可能是旧版本没有的：补写一次
+                boolean okHgx = core.DataPaths.write("policy.json", obj.toString());
+                android.util.Log.i(TAG, "hgxRuntimeAddr -> " + local + " written=" + okHgx);
+                return;
+            }
             obj.put("parkRuntimeAddr", local);
             boolean ok = core.DataPaths.write("policy.json", obj.toString());
-            android.util.Log.i(TAG, "parkRuntimeAddr -> " + local + " written=" + ok);
+            android.util.Log.i(TAG, "parkRuntimeAddr/hgxRuntimeAddr -> " + local + " written=" + ok);
         } catch (Throwable t) {
             android.util.Log.w(TAG, "ensureParkRuntime failed", t);
         }

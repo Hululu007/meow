@@ -114,6 +114,7 @@ Check '全库脚本已被清单覆盖' {
         'server\host\dev-clean.ps1',       # 回收开发实例/孤儿兜底（见 AGENTS §5.4）
         'server\serve-release.ps1',
         'server\serve-update-test.ps1',   # 本地测「应用在线更新」：造一份假版本清单，不发版
+        'server\qqbot\run.ps1',            # QQ 机器人本地守护（自带 .venv/Dockerfile，不属于发版链路）
         'deploy\scripts\verify.ps1',       # 本脚本
         'deploy\scripts\fetch-dex2jar.ps1', # 拉取本机 dex2jar 工具链（产物 gitignore，不发版）
         'deploy\scripts\build-plugins.ps1', # 插件单链路入口
@@ -123,6 +124,7 @@ Check '全库脚本已被清单覆盖' {
         'deploy\scripts\gen-history.ps1'             # CI 专用：生成 updates/history.json
         'deploy\scripts\gen-altstore-source.ps1'     # CI 专用：生成侧载商店源清单 altstore-source.json
         'deploy\scripts\build-push-sources.ps1'      # 私仓专用：源导入镜像（独立版本线，不在 CI 链）
+        'deploy\scripts\sync-compat.ps1'             # compat.js 单真源 → TV assets 的复制/校验
     )
 
     # 只扫「可能放脚本的目录」，不递归全库：-Recurse + Include 实测 10 秒，
@@ -479,6 +481,15 @@ Check '构建目录无一次性脚本' {
         Write-Host ("         ...还有 $($found.Count - 3) 个") -ForegroundColor Yellow
     }
     "历史遗留 $($found.Count) 个（不 FAIL，新增请放 tmp/）"
+}
+
+# ---------------------------------------------------------------- compat.js 单一真源
+# Node（server/drpy/lib）与 TV QuickJS（app/src/main/assets）各加载一份同源文件；
+# 只允许改源码那份，TV 是构建期副本。两份不一致 = 已经漂了，必须 FAIL。
+Check 'compat.js 单一真源' {
+    $sync = Join-Path $root 'deploy\scripts\sync-compat.ps1'
+    if (-not (Test-Path $sync)) { throw '找不到 deploy/scripts/sync-compat.ps1' }
+    & $sync -Check
 }
 
 # ---------------------------------------------------------------- 更新说明格式

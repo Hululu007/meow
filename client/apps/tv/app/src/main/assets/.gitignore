@@ -8,6 +8,9 @@
 !js/
 !js/lib/
 !js/lib/crypto-js.js
+# compat.js：Fongmi 宿主兼容层，源码在 server/drpy/lib/compat.js，
+# 构建期由 deploy/scripts/sync-compat.ps1 复制到这里（verify.ps1 比对 sha256）。
+!js/lib/compat.js
 # 运行时模块的启动器与壳侧载荷代码（手写源码，不是第三方二进制）。
 !launch.js
 # Park wrapper：nodejs-mobile 一进程只能 node_start 一次，弹幕与 park 同进程串起（手写源码）。

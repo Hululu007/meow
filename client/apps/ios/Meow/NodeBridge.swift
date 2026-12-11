@@ -138,6 +138,18 @@ enum NodeBridge {
          */
         if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
             setenv("PARKRT_SOURCES", docs.appendingPathComponent("gateway/park-sources").path, 1)
+            /*
+             * HGhubX 源包（`hgx:` 前缀）：导入时落到 Documents/gateway/hgx-sources
+             * （DataPaths.file("hgx-sources")）。与 park 同理，不传就只剩远程
+             * HGXRT_SOURCE_BASE（Docker 形态），iOS 上没设 → hgx: 源报「包不存在」。
+             * STATE 必须可写：源自己的 KV（登录态、去重游标）落这里。
+             */
+            let hgxSources = docs.appendingPathComponent("gateway/hgx-sources")
+            let hgxState = docs.appendingPathComponent("gateway/hgx-state")
+            try? FileManager.default.createDirectory(at: hgxSources, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: hgxState, withIntermediateDirectories: true)
+            setenv("HGXRT_SOURCES", hgxSources.path, 1)
+            setenv("HGXRT_STATE", hgxState.path, 1)
         }
         let script = dir.appendingPathComponent("danmu_api/server.js").path
         guard FileManager.default.fileExists(atPath: script) else {

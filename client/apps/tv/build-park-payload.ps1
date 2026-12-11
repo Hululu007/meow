@@ -24,9 +24,14 @@ $tmp = Join-Path $repo 'build\.tmp\park-payload'
 if ($Clean -and (Test-Path $tmp)) { Remove-Item $tmp -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
-foreach ($f in @('park-server.js', 'park-engine.js', 'park-host.js')) {
+foreach ($f in @('park-server.js', 'park-engine.js', 'park-host.js',
+                 'hgx-engine.js', 'hgx-host.js',
+                 # hgx 的 host.fetch 是同步接口：桌面上由 sync-fetch（curl）实现，
+                 # 移动端没有 curl，sync-http 会退到 worker_threads + fetch。
+                 # 这两个文件漏了，`hgx:` 源在 TV 上会报 Cannot find module './sync-http'。
+                 'sync-http.js', 'sync-http-worker.js')) {
     $src = Join-Path $drpy $f
-    if (-not (Test-Path $src)) { throw "缺少 $src（先提交 Park 引擎）" }
+    if (-not (Test-Path $src)) { throw "缺少 $src（先提交 Park/HGhubX 引擎）" }
     Copy-Item $src (Join-Path $tmp $f) -Force
 }
 
@@ -54,7 +59,9 @@ if (Test-Path $out) { Remove-Item $out -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::Open($out, 'Create')
 try {
-    foreach ($f in @('park-server.js', 'park-engine.js', 'park-host.js', 'package.json', 'package-lock.json')) {
+    foreach ($f in @('park-server.js', 'park-engine.js', 'park-host.js',
+                     'hgx-engine.js', 'hgx-host.js', 'sync-http.js', 'sync-http-worker.js',
+                     'package.json', 'package-lock.json')) {
         $p = Join-Path $tmp $f
         if (Test-Path $p) {
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $p, $f, 'Optimal')
