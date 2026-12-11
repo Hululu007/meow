@@ -135,6 +135,17 @@ async function main() {
     globalThis.fetch = undefined
     const viaHttp = await loadSpider('http://127.0.0.1:' + port + '/spider.js', '', { req: fakeReq })
     check('无全局 fetch 时仍能下载 http 脚本', typeof viaHttp.homeContent === 'function')
+
+    // req 要同时满足两派脚本：Fongmi 把返回值当字符串用（.includes/.length），
+    // CatVod 读 .content。返回 String 包装对象即可两边都成立。
+    const reqSpider = await loadSpider(
+      'js:module.exports={homeContent:function(){var r=req("http://127.0.0.1:' + port + '/spider.js");' +
+        'return JSON.stringify({class:[],list:[{vod_id:String(r.length===r.content.length),vod_name:String(r.content.length>100)}]})}}',
+      '',
+    )
+    const rh = JSON.parse(String(await reqSpider.homeContent(false)))
+    check('req 返回值可当字符串用', rh.list[0].vod_id === 'true', JSON.stringify(rh))
+    check('req 返回值保留 .content', rh.list[0].vod_name === 'true', JSON.stringify(rh))
   } finally {
     globalThis.fetch = savedFetch
     child.kill()

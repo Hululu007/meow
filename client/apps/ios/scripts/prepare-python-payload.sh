@@ -106,8 +106,17 @@ cp -R "$ROOT/python-shim/pyaes" "$SITE/pyaes"
 find "$SITE" -name __pycache__ -type d -prune -exec rm -rf {} +
 
 cp "$ROOT/../../../server/pyrt/pyrt.py" "$RT/pyrt.py"
-# 版本标记：App 按它判断要不要重拷（运行时本身在 bundle，主要给日志/自检）
-echo "${PV}-${PB}-1" > "$OUT/.payload-version"
+# 版本标记：App 按它判断要不要重拷（运行时本身在 bundle，主要给日志/自检）。
+#
+# ★ 必须包含载荷**内容**（pyrt.py + python-shim），不能只写 PV-PB：
+#   改了 pyrt.py 或 shim 而标记不变 → App 判定"已是最新"→ 升级后仍跑旧载荷。
+#   drpy 载荷在 1.5.8 踩过这个坑（见 prepare-drpy-payload.sh 的注释）。
+if command -v shasum >/dev/null 2>&1; then
+  PH=$( { cat "$RT/pyrt.py"; find "$ROOT/python-shim" -type f | sort | xargs cat; cat "$0"; } | shasum -a 256 | cut -d' ' -f1 )
+else
+  PH=$( { cat "$RT/pyrt.py"; find "$ROOT/python-shim" -type f | sort | xargs cat; cat "$0"; } | sha256sum | cut -d' ' -f1 )
+fi
+echo "${PV}-${PB}-${PH:0:12}" > "$OUT/.payload-version"
 
 echo "[py] sizes:"
 du -sh "$OUT/Python.framework" "$OUT/pyext" "$RT/lib/python${PV}" "$RT/pyrt.py" | sed 's/^/[py]   /'

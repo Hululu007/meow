@@ -478,14 +478,14 @@ function createSandbox(opts) {
     } catch (e) {
       /* 某些实现没有 forEach，headers 留空 */
     }
-    // CatVod 的 req 契约是返回 {code, headers, content}，**不是字符串**：
-    // drpy2 的 request() 里写死了 `let html = res.content || ""`。
-    // 同时让对象在字符串上下文里退化成正文，这样老式 `var html = req(u)`
-    // 后面直接 pdfh(html) 也不会坏（两种写法生态里都有）。
-    const out = { code: res.status, headers, content }
-    out.toString = () => content
-    out.valueOf = () => content
-    out[Symbol.toPrimitive] = () => content
+    // CatVod 的 req 契约是 {code, headers, content}；Fongmi 的是**纯字符串**
+    // （脚本直接 `req(u).match(...)`）。用 String 包装对象两边都满足：
+    // 字符串方法可用，又能挂 .content / .code / .headers。
+    // 实测黄果这类脚本走 `r.content`，TVBox 系的走 `req(u)` 直接当字符串。
+    const out = new String(content)
+    out.code = res.status
+    out.headers = headers
+    out.content = content
     if (o.returnObj) return out
     if (o.withHeaders) return [out, headers]
     return out

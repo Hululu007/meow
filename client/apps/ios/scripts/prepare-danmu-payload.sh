@@ -27,14 +27,17 @@ URL_PINNED="https://github.com/upchr/meow/releases/download/release-v1.2.21/${ZI
 
 mkdir -p "$CACHE"
 ZIP="$CACHE/$ZIP_NAME"
-if [ ! -s "$ZIP" ]; then
-  echo "[danmu] 下载 $URL_LATEST"
-  if ! curl -fL --retry 2 --retry-delay 2 -o "$ZIP.part" "$URL_LATEST"; then
-    echo "[danmu] latest 失败，回退 $URL_PINNED" >&2
-    curl -fL --retry 3 --retry-delay 3 -o "$ZIP.part" "$URL_PINNED"
-  fi
-  mv "$ZIP.part" "$ZIP"
+# ★ 每次都重下：发布出来的 zip 文件名固定（danmu-api-1.0.0.zip），内容却随每次
+#   发版更新。用本地缓存会让"同一台机器第二次构建"拿到旧包，载荷版本也跟着旧。
+if [ -s "$ZIP" ]; then
+  rm -f "$ZIP"
 fi
+echo "[danmu] 下载 $URL_LATEST"
+if ! curl -fL --retry 2 --retry-delay 2 -o "$ZIP.part" "$URL_LATEST"; then
+  echo "[danmu] latest 失败，回退 $URL_PINNED" >&2
+  curl -fL --retry 3 --retry-delay 3 -o "$ZIP.part" "$URL_PINNED"
+fi
+mv "$ZIP.part" "$ZIP"
 echo "[danmu] 载荷包 $(du -h "$ZIP" | cut -f1)"
 
 rm -rf "$OUT"
@@ -64,6 +67,16 @@ if [ -f "$UTIL" ]; then
   echo "[danmu] listen util patched for DANMU_API_BIND"
 fi
 
-echo "$VERSION" > "$OUT/.payload-version"
+# 版本标记用**载荷内容哈希**，不是版本号。
+#
+# ★ 只写 $VERSION 时，发版换了 zip 内容但文件名不变（danmu-api-1.0.0.zip），
+#   App 比对 .payload-version 相同 → 不重拷 → 升级后仍跑旧弹幕载荷。
+#   drpy 载荷在 1.5.8 踩过同一个坑（见 prepare-drpy-payload.sh 的注释）。
+if command -v shasum >/dev/null 2>&1; then
+  H=$(shasum -a 256 "$ZIP" | cut -d' ' -f1)
+else
+  H=$(sha256sum "$ZIP" | cut -d' ' -f1)
+fi
+echo "danmu-${H:0:16}" > "$OUT/.payload-version"
 du -sh "$OUT"
 echo "[danmu] ok: $OUT"
