@@ -168,8 +168,9 @@ CSS = r"""
   --r:12px; --r-sm:8px; --shadow:0 1px 0 rgba(255,255,255,.03) inset,0 8px 24px rgba(0,0,0,.25);
 }
 *{box-sizing:border-box}
-html,body{height:100%}
-body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,#12202a 0,transparent 60%),var(--bg);
+html{min-height:100%;background:var(--bg)}
+body{margin:0;min-height:100vh;background:radial-gradient(1200px 600px at 80% -10%,#12202a 0,transparent 60%),var(--bg);
+  background-attachment:fixed;
   color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   -webkit-font-smoothing:antialiased}
 a{color:var(--accent);text-decoration:none}
@@ -198,7 +199,7 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
 .sidenav a.active .dot{opacity:1}
 .sidefoot{margin-top:auto;display:flex;flex-direction:column;gap:8px;padding:10px 8px 0;border-top:1px solid var(--line);
   font-size:11px;color:var(--muted)}
-.main{min-width:0;padding:22px 30px 64px;max-width:1360px}
+.main{min-width:0;width:100%;min-height:100vh;padding:22px 30px 64px;max-width:1680px}
 
 /* 页头 */
 .page-head{display:flex;align-items:flex-end;gap:16px;margin-bottom:18px}
@@ -237,6 +238,7 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
 .panel-head .panel-actions{margin-left:auto;display:flex;gap:8px;align-items:center}
 
 .kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(172px,1fr));gap:10px;margin-bottom:16px}
+.kpis.k4{grid-template-columns:repeat(4,minmax(0,1fr))}
 .kpi{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);
   border-radius:var(--r);padding:12px 14px}
 .kpi .k{color:var(--muted);font-size:11.5px;letter-spacing:.3px}
@@ -251,6 +253,8 @@ input:not([type]),input[type=text],input[type=password],input[type=number],input
 select,textarea{background:#0a1017;border:1px solid var(--line2);border-radius:8px;color:var(--ink);
   padding:7px 9px;font:13px/1.4 inherit;min-width:0}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(45,212,191,.12)}
+input:-webkit-autofill,input:-webkit-autofill:hover,input:-webkit-autofill:focus{
+  -webkit-box-shadow:0 0 0 1000px #0a1017 inset;-webkit-text-fill-color:var(--ink);caret-color:var(--ink)}
 input:disabled,select:disabled{opacity:.55;cursor:not-allowed}
 .toolbar input,.toolbar select{padding:6px 9px;font-size:12.5px}
 .toolbar label{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
@@ -429,6 +433,7 @@ details.raw summary{cursor:pointer}
 .trend .bar span{position:absolute;bottom:-18px;left:50%;transform:translateX(-50%);font-size:10px;color:var(--muted);white-space:nowrap}
 .trend .bar:hover{filter:brightness(1.25)}
 .trend-wrap{padding-bottom:20px;overflow-x:auto}
+.trend-empty{margin:18px 0 6px;color:var(--muted);font-size:12.5px;text-align:center}
 .spark{display:flex;align-items:flex-end;gap:6px;height:56px}
 .spark .bar{flex:1;background:#1f6f68;border-radius:3px 3px 0 0}
 .spark .bar.b{background:#77452a}
@@ -440,6 +445,8 @@ details.raw summary{cursor:pointer}
 .todo .row{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px dashed var(--line)}
 .todo .row:last-child{border:0}
 .todo .row b{margin-left:auto}
+.todo.setup .row b{margin-left:0}
+.todo.setup .row span{flex:1;min-width:0}
 table.compact td,table.compact th{padding:5px 8px;font-size:12px}
 .row-actions{display:flex;gap:6px;flex-wrap:wrap}
 .llm-card{border:1px solid var(--line2);border-radius:10px;padding:10px;background:var(--panel2);margin-bottom:10px}
@@ -451,6 +458,9 @@ table.compact td,table.compact th{padding:5px 8px;font-size:12px}
 .danger-text{color:#ffb4b0}
 .mono-wrap{word-break:break-all}
 
+@media (max-width:1100px){
+  .kpis.k4{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 @media (max-width:1000px){
   .md{grid-template-columns:1fr}
   .glist{flex-direction:row;overflow-x:auto;padding-bottom:2px}
@@ -1751,8 +1761,8 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
         else list(getattr(status.config, "group_allowlist", []) or [])
     )
 
-    def kpis(items):
-        return '<div class="kpis">' + "".join(
+    def kpis(items, cls=""):
+        return f'<div class="kpis {cls}">' + "".join(
             f'<div class="kpi"><div class="k">{html.escape(k)}</div><div class="v">{v}</div></div>'
             for k, v in items
         ) + "</div>"
@@ -1827,7 +1837,7 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
         setup_html = (
             '<div class="panel"><div class="panel-head"><div><h2>开始使用</h2>'
             "<p>这些项没配好时，群里的表现会像“机器人不在”。</p></div></div>"
-            '<div class="todo">'
+            '<div class="todo setup">'
             + "".join(
                 f'<div class="row"><b>{idx}. {html.escape(name)}</b>'
                 f'<span class="muted">{html.escape(desc)}</span>'
@@ -1847,18 +1857,23 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
             ("好评率", "-" if feedback.get("rate") is None else f'{feedback["rate"]:.0%}'),
             ("未命中", f'{unanswered.get("total", 0)} <small>待提 {unanswered.get("queued", 0)}</small>'),
             ("引用解析", f'命中 {quote_stats.get("hit", 0)} / 未命中 {quote_stats.get("miss", 0)}'),
-        ])
+        ], "k4")
         + '<div class="panel"><div class="panel-head"><div><h2>24 小时走势</h2>'
         '<p>柱高=每小时问答条数；悬停看命中/未命中。</p></div>'
         f'<div class="panel-actions"><span class="tag">近 7 天</span><div class="spark">{week_html}</div></div></div>'
-        f'<div class="trend-wrap"><div class="trend">{trend_html}</div></div></div>'
+        + (
+            f'<div class="trend-wrap"><div class="trend">{trend_html}</div></div>'
+            if any(row["total"] for row in trend)
+            else '<p class="trend-empty">今天还没有问答数据；群里 @ 一次就能看到走势。</p>'
+        )
+        + '</div>'
         + '<div class="panel"><div class="panel-head"><div><h2>需要处理</h2>'
         '<p>按影响排序；点按钮直达对应页面。</p></div></div><div class="todo">'
         + ("".join(f'<div class="row">{item}</div>' for item in todo_items) or '<div class="row muted">没有待办，挺好</div>')
         + "</div></div>"
         + '<div class="panel"><div class="panel-head"><div><h2>状态分布（今日）</h2>'
         '<p>每次触发最后落在哪个状态。</p></div></div><div class="tags">'
-        + ("".join(f'<span class="tag">{html.escape(str(k))}: {v}</span>' for k, v in sorted((today.get("statuses") or {}).items())) or '<span class="muted">暂无</span>')
+        + ("".join(f'<span class="tag">{html.escape(STATUS_LABEL.get(str(k), (str(k), ""))[0])}: {v}</span>' for k, v in sorted((today.get("statuses") or {}).items())) or '<span class="muted">暂无</span>')
         + "</div></div>"
         + '<div class="panel"><div class="panel-head"><div><h2>最近问答</h2>'
         '<p>点任意一行看完整回答与命中文档。</p></div>'

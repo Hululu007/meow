@@ -985,7 +985,7 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                         if engine is None:
                             raise ValueError("检索引擎未就绪")
                         changed = engine.store.rebuild(force=True)
-                        status.docs = len(engine.store.docs)
+                        status.docs = engine.store.docs
                         status.chunks = len(engine.store.chunks)
                         result.update(
                             {"changed": bool(changed), "docs": status.docs, "chunks": status.chunks}
