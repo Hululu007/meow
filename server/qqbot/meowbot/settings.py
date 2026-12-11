@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -29,6 +30,8 @@ GROUP_LABELS = {
     "retrieval": "检索",
     "limit": "配额与限流",
     "issue": "未命中 issue",
+    "brief": "运营简报",
+    "llm": "模型与降级",
 }
 
 
@@ -134,6 +137,16 @@ def build_specs(config) -> dict[str, Spec]:
         Spec("issue_enabled", "未命中自动提 issue", "bool", config.issue_enabled, "issue"),
         Spec("issue_daily", "issue 每天上限", "int", config.issue_daily, "issue",
              minimum=0, maximum=200),
+
+        Spec("brief_enabled", "每日简报", "bool", False, "brief", per_group=False,
+             help="每天定时把前一日数据摘要排进群发队列"),
+        Spec("brief_time", "简报时间", "str", "09:00", "brief", per_group=False,
+             help="HH:MM，按服务器本地时区"),
+        Spec("brief_groups", "简报群", "str", "", "brief", per_group=False,
+             help="勾选要发的群；全不勾=不发"),
+
+        Spec("llm_config", "模型与降级", "str", "", "llm", per_group=False,
+             help="留空=沿用 .env 单模型；面板里用结构化编辑器改"),
     ]
     return {item.key: item for item in items}
 
@@ -170,6 +183,17 @@ class SettingsStore:
                 note         TEXT NOT NULL DEFAULT '',
                 updated_ts   REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS config_audit (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts           REAL NOT NULL,
+                scope        TEXT NOT NULL,
+                group_openid TEXT NOT NULL DEFAULT '',
+                key          TEXT NOT NULL,
+                old          TEXT NOT NULL DEFAULT '',
+                new          TEXT NOT NULL DEFAULT '',
+                by           TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_audit_ts ON config_audit(ts DESC);
             """
         )
         self._db.commit()
@@ -271,6 +295,7 @@ class SettingsStore:
         now = time.time()
         payload = json.dumps(typed, ensure_ascii=False)
         with self._lock:
+            old = self.value(key, group)
             if group:
                 self._db.execute(
                     "INSERT INTO group_settings(group_openid, key, value, updated_ts, updated_by)"
@@ -287,15 +312,17 @@ class SettingsStore:
                     (key, payload, now, by),
                 )
                 self._global[key] = typed
+            self._audit("set" if not group else "set", group or "", key, old, typed, by, now)
             self._db.commit()
         log.info("配置变更 %s=%r group=%s by=%s", key, typed, group or "-", by or "-")
         return typed
 
-    def unset(self, key: str, group: str | None = None) -> bool:
+    def unset(self, key: str, group: str | None = None, by: str = "") -> bool:
         spec = self.specs.get(key)
         if not spec:
             raise KeyError(key)
         with self._lock:
+            old = self.value(key, group)
             if group:
                 cur = self._db.execute(
                     "DELETE FROM group_settings WHERE group_openid=? AND key=?", (group, key)
@@ -304,21 +331,132 @@ class SettingsStore:
             else:
                 cur = self._db.execute("DELETE FROM settings WHERE key=?", (key,))
                 self._global.pop(key, None)
+            if cur.rowcount:
+                self._audit("unset", group or "", key, old, None, by, time.time())
             self._db.commit()
             return cur.rowcount > 0
 
-    def reset_group(self, group: str, prefix: str = "") -> int:
+    def reset_key(self, key: str, group: str | None = None, by: str = "") -> bool:
+        """把单个字段退回上一层（群 → 全局 → .env）。"""
+        return self.unset(key, group, by=by)
+
+    def reset_group(self, group: str, prefix: str = "", by: str = "") -> int:
         with self._lock:
             keys = list((self._group.get(group) or {}).keys())
             if prefix:
                 keys = [k for k in keys if k.startswith(prefix)]
+            now = time.time()
             for key in keys:
+                old = self.value(key, group)
                 self._db.execute(
                     "DELETE FROM group_settings WHERE group_openid=? AND key=?", (group, key)
                 )
                 self._group[group].pop(key, None)
+                self._audit("reset", group, key, old, None, by, now)
             self._db.commit()
             return len(keys)
+
+    # -- 审计与导入导出 -----------------------------------------------------
+
+    def _audit(self, scope: str, group: str, key: str, old, new, by: str, ts: float) -> None:
+        def dump(value):
+            if value is None:
+                return ""
+            # 字符串里如果装的是 JSON（如 llm_config），先解出来再落审计，
+            # 否则引号会被二次转义，下面的打码正则匹配不到。
+            if isinstance(value, str) and value.strip()[:1] in ("{", "["):
+                try:
+                    value = json.loads(value)
+                except ValueError:
+                    pass
+            # 审计只留“改了什么”，不留凭据：llm_config 里的 api_key 会被打码。
+            text = json.dumps(value, ensure_ascii=False)
+            return re.sub(r'("api_key"\s*:\s*)"[^"]*"', r'\1"***"', text)
+
+        self._db.execute(
+            "INSERT INTO config_audit(ts, scope, group_openid, key, old, new, by)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (ts, scope, group, key, dump(old), dump(new), by),
+        )
+
+    def history(self, limit: int = 50, group: str | None = None, key: str = "") -> list[dict]:
+        sql = "SELECT ts, scope, group_openid, key, old, new, by FROM config_audit"
+        where, args = [], []
+        if group:
+            where.append("group_openid=?")
+            args.append(group)
+        if key:
+            where.append("key=?")
+            args.append(key)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(max(1, min(500, int(limit))))
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [
+            {
+                "ts": row[0],
+                "scope": row[1],
+                "group": row[2],
+                "key": row[3],
+                "old": row[4],
+                "new": row[5],
+                "by": row[6],
+            }
+            for row in rows
+        ]
+
+    def export_config(self, groups: list[str] | None = None) -> dict:
+        with self._lock:
+            global_items = {
+                key: self._coerce(self.specs[key], raw)
+                for key, raw in self._global.items()
+                if key in self.specs
+            }
+            group_items = {
+                group: {k: v for k, v in bucket.items() if k in self.specs}
+                for group, bucket in self._group.items()
+                if not groups or group in groups
+            }
+            meta = {
+                group: dict(info) for group, info in self._meta.items()
+                if not groups or group in groups
+            }
+        return {"version": 1, "exported_ts": time.time(), "global": global_items,
+                "groups": group_items, "meta": meta}
+
+    def import_config(self, data: dict, by: str = "import") -> dict:
+        """导入面板导出的配置；逐项校验，非法项跳过并计数，不中断整批。"""
+        if not isinstance(data, dict):
+            raise ValueError("配置必须是 JSON 对象")
+        applied, skipped = 0, []
+        for key, value in (data.get("global") or {}).items():
+            spec = self.specs.get(key)
+            if not spec:
+                skipped.append(key)
+                continue
+            try:
+                self.set(key, value, by=by)
+                applied += 1
+            except ValueError as exc:
+                skipped.append(f"{key}: {exc}")
+        for group, bucket in (data.get("groups") or {}).items():
+            for key, value in (bucket or {}).items():
+                spec = self.specs.get(key)
+                if not spec or not spec.per_group:
+                    skipped.append(f"{group}/{key}")
+                    continue
+                try:
+                    self.set(key, value, group=group, by=by)
+                    applied += 1
+                except ValueError as exc:
+                    skipped.append(f"{group}/{key}: {exc}")
+        for group, info in (data.get("meta") or {}).items():
+            if isinstance(info, dict) and (info.get("owner") or info.get("note")):
+                self.set_owner(group, info.get("owner", ""), info.get("note", ""), by=by)
+                applied += 1
+        return {"applied": applied, "skipped": skipped}
 
     def effective(self, group: str | None = None) -> dict[str, dict]:
         return {
@@ -355,12 +493,17 @@ class SettingsStore:
             return
         now = time.time()
         with self._lock:
+            old = dict(self._meta.get(group) or {})
             self._db.execute(
                 "INSERT INTO group_meta(group_openid, owner_openid, note, updated_ts)"
                 " VALUES(?,?,?,?) ON CONFLICT(group_openid) DO UPDATE SET"
                 " owner_openid=excluded.owner_openid, note=excluded.note,"
                 " updated_ts=excluded.updated_ts",
                 (group, owner or "", note or "", now),
+            )
+            self._audit(
+                "meta", group, "owner", old.get("owner", ""),
+                owner or "", by, now,
             )
             self._db.commit()
             self._meta[group] = {"owner": owner or "", "note": note or ""}

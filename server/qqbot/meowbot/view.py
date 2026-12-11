@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import base64
+import csv
 import html
+import io
 import json
 import logging
 import threading
@@ -22,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from . import llm
 from .console import (  # noqa: F401  (对外保留旧名字)
     AUTO_ACTION_LABEL,
     AUTO_REASON_LABEL,
@@ -230,32 +233,158 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                 return
             if parsed.path == "/api/status":
                 self._json(200, status.snapshot())
+            elif parsed.path == "/api/export/interactions":
+                if status.interactions is None:
+                    self._json(503, {"error": "问答流水未启用"})
+                    return
+                try:
+                    days = int(query.get("days", ["0"])[0] or 0)
+                except ValueError:
+                    days = 0
+                since = time.time() - days * 86400 if days else 0.0
+                has_image = query.get("has_image", [""])[0] == "1"
+                reply_ids = None
+                if query.get("has_feedback", [""])[0] == "1":
+                    reply_ids = (
+                        status.feedback_store.voted_reply_ids() if status.feedback_store else []
+                    )
+                rows = status.interactions.export_rows(
+                    limit=5000,
+                    q=(query.get("q", [""])[0] or "").strip(),
+                    group=(query.get("group", [""])[0] or "").strip(),
+                    status=(query.get("status", [""])[0] or "").strip(),
+                    since=since,
+                    has_image=has_image,
+                    reply_ids=reply_ids,
+                )
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                writer.writerow(["时间", "群", "问题", "状态", "回答", "命中文档", "检索分", "耗时ms", "投递", "reply_id"])
+                for row in rows:
+                    writer.writerow([
+                        _ts(row.get("ts") or 0),
+                        _group_name(row.get("group") or ""),
+                        (row.get("question") or "").replace("\n", " "),
+                        row.get("status") or "",
+                        (row.get("answer") or "").replace("\r", ""),
+                        row.get("top") or "",
+                        row.get("top_score") or "",
+                        row.get("total_ms") or 0,
+                        row.get("delivery") or "",
+                        row.get("reply_id") or "",
+                    ])
+                body = ("\ufeff" + buf.getvalue()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header(
+                    "Content-Disposition",
+                    f"attachment; filename=meowbot-qa-{time.strftime('%Y%m%d-%H%M')}.csv",
+                )
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             elif parsed.path == "/api/interactions":
                 if status.interactions is None:
-                    self._json(200, [])
+                    self._json(200, [] if not query.get("with_total") else {"items": [], "total": 0})
                     return
                 try:
                     limit = int(query.get("limit", ["100"])[0] or 100)
                     offset = int(query.get("offset", ["0"])[0] or 0)
+                    days = int(query.get("days", ["0"])[0] or 0)
                 except ValueError:
-                    limit, offset = 100, 0
-                items = status.interactions.query(
-                    limit=limit,
-                    offset=offset,
+                    limit, offset, days = 100, 0, 0
+                since = time.time() - days * 86400 if days else 0.0
+                common = dict(
                     q=(query.get("q", [""])[0] or "").strip(),
                     group=(query.get("group", [""])[0] or "").strip(),
                     status=(query.get("status", [""])[0] or "").strip(),
+                    since=since,
+                    has_image=query.get("has_image", [""])[0] == "1",
                 )
-                self._json(200, items)
+                reply_ids = None
+                if query.get("has_feedback", [""])[0] == "1":
+                    reply_ids = (
+                        status.feedback_store.voted_reply_ids() if status.feedback_store else []
+                    )
+                sort = (query.get("sort", ["time"])[0] or "time").strip()
+                items = status.interactions.query(
+                    limit=limit, offset=offset, sort=sort, reply_ids=reply_ids, **common
+                )
+                if query.get("with_total", [""])[0] == "1":
+                    total = status.interactions.count(reply_ids=reply_ids, **common)
+                    self._json(200, {"items": items, "total": total})
+                else:
+                    self._json(200, items)
+            elif parsed.path == "/api/overview":
+                data = {"status": status.snapshot()}
+                if status.interactions is not None:
+                    day = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+                    today = status.interactions.today_stats()
+                    data.update(
+                        {
+                            "today": today,
+                            "p95_ms": status.interactions.percentile(day, 95),
+                            "trend": status.interactions.trend(24),
+                            "trend_days": status.interactions.trend_days(7),
+                            "groups": status.interactions.groups(time.time() - 30 * 86400),
+                        }
+                    )
+                self._json(200, data)
             elif parsed.path == "/api/misses":
-                items = status.miss_store.recent(100) if status.miss_store is not None else []
-                self._json(200, items)
+                if status.miss_store is None:
+                    self._json(200, [])
+                    return
+                try:
+                    limit = int(query.get("limit", ["50"])[0] or 50)
+                except ValueError:
+                    limit = 50
+                items = status.miss_store.recent(
+                    limit,
+                    order=(query.get("order", ["recent"])[0] or "recent"),
+                    include_ignored=query.get("ignored", [""])[0] == "1",
+                )
+                self._json(200, {"items": items, "stats": status.miss_store.stats()})
             elif parsed.path == "/api/feedback":
-                items = status.feedback_store.recent(100) if status.feedback_store is not None else []
-                self._json(200, items)
+                if status.feedback_store is None:
+                    self._json(200, {"items": [], "stats": {}, "reasons": []})
+                    return
+                self._json(
+                    200,
+                    {
+                        "items": status.feedback_store.recent(
+                            int(query.get("limit", ["100"])[0] or 100)
+                        ),
+                        "stats": status.feedback_store.stats(),
+                        "reasons": status.feedback_store.reasons(10),
+                        "worst": status.feedback_store.worst(8),
+                    },
+                )
             elif parsed.path == "/api/auto":
-                items = status.auto.decisions.recent(100) if status.auto is not None else []
-                self._json(200, items)
+                if status.auto is None:
+                    self._json(200, {"items": [], "total": 0, "funnel": {}})
+                    return
+                try:
+                    limit = int(query.get("limit", ["80"])[0] or 80)
+                    offset = int(query.get("offset", ["0"])[0] or 0)
+                    days = int(query.get("days", ["0"])[0] or 0)
+                except ValueError:
+                    limit, offset, days = 80, 0, 0
+                since = time.time() - days * 86400 if days else time.time() - 7 * 86400
+                group = (query.get("group", [""])[0] or "").strip()
+                action = (query.get("action", [""])[0] or "").strip()
+                q = (query.get("q", [""])[0] or "").strip()
+                items = status.auto.decisions.query(
+                    limit=limit, offset=offset, group=group, action=action, q=q
+                )
+                self._json(
+                    200,
+                    {
+                        "items": items,
+                        "total": status.auto.decisions.count(group=group, action=action, q=q),
+                        "funnel": status.auto.decisions.funnel(group=group, since=since),
+                        "stats": status.auto.stats(),
+                    },
+                )
             elif parsed.path.startswith("/api/auto/"):
                 try:
                     aid = int(parsed.path.rsplit("/", 1)[1])
@@ -306,6 +435,26 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                         {**item, "name": _group_name(item["group"])}
                         for item in status.settings.groups()
                     ]
+                # 只在问答里出现过的群也要能选，避免手填 openid
+                seen = {row["group"] for row in data["groups"]}
+                if status.interactions is not None:
+                    for row in status.interactions.groups(limit=200):
+                        if row["group"] in seen:
+                            continue
+                        seen.add(row["group"])
+                        data["groups"].append(
+                            {
+                                "group": row["group"],
+                                "name": _group_name(row["group"]),
+                                "owner": "",
+                                "mode": "-",
+                                "overrides": 0,
+                                "whitelisted": None,
+                                "effective": "off",
+                                "today_sent": 0,
+                                "messages": row["count"],
+                            }
+                        )
                 if status.settings is not None and group:
                     data["group"] = status.settings.effective(group)
                     data["override"] = status.settings.overrides(group)
@@ -322,6 +471,59 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                         if status.interactions is not None
                         else []
                     )
+                self._json(200, data)
+            elif parsed.path == "/api/settings/history":
+                limit = int(query.get("limit", ["50"])[0] or 50)
+                items = (
+                    status.settings.history(limit, group=(query.get("group", [""])[0] or ""))
+                    if status.settings is not None
+                    else []
+                )
+                for item in items:
+                    item["ts_text"] = _ts(item["ts"])
+                self._json(200, items)
+            elif parsed.path == "/api/settings/export":
+                data = status.settings.export_config() if status.settings else {}
+                body = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+                self._send_bytes(200, body, "application/json")
+            elif parsed.path == "/api/faq":
+                faq = getattr(status, "faq", None)
+                self._json(200, faq.list(200) if faq else [])
+            elif parsed.path == "/api/faq/export":
+                faq = getattr(status, "faq", None)
+                body = (faq.export_bundle() if faq else "").encode("utf-8")
+                self._send_bytes(200, body, "text/markdown; charset=utf-8")
+            elif parsed.path.startswith("/api/faq/"):
+                faq = getattr(status, "faq", None)
+                fid = unquote(parsed.path[len("/api/faq/") :])
+                text = faq.get(fid) if faq else ""
+                self._json(200 if text else 404, {"id": fid, "content": text})
+            elif parsed.path == "/api/system":
+                data = {
+                    "uptime_sec": int(time.time() - status.started),
+                    "docs": status.docs,
+                    "chunks": status.chunks,
+                    "docs_root": str(status.config.docs_root),
+                    "faq_root": str(status.config.faq_root),
+                    "faq_count": len(getattr(status, "faq", None).list(500))
+                    if getattr(status, "faq", None)
+                    else 0,
+                    "sessions": (status.config.max_turns, status.config.session_ttl),
+                    "state_dir": str(status.config.state_dir),
+                }
+                store = getattr(status, "engine", None)
+                if store is not None:
+                    try:
+                        data["index"] = store.store.stats()
+                    except Exception:
+                        pass
+                sizes = []
+                for path in sorted(status.config.state_dir.glob("*.sqlite3")):
+                    try:
+                        sizes.append({"name": path.name, "mb": round(path.stat().st_size / 1048576, 2)})
+                    except OSError:
+                        pass
+                data["db_sizes"] = sizes
                 self._json(200, data)
             elif parsed.path.startswith("/api/interaction/"):
                 try:
@@ -351,6 +553,7 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                     if status.feedback_store is not None
                     else {"up": 0, "down": 0, "items": []}
                 )
+                item["neighbors"] = status.interactions.neighbors(iid)
                 item["raw"] = {
                     key: value
                     for key, value in item.items()
@@ -396,13 +599,32 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                 ctype = "image/png" if name.lower().endswith(".png") else "image/jpeg"
                 self._send_bytes(200, data, ctype)
             elif parsed.path == "/logs":
-                lines = max(1, min(1000, int(query.get("lines", ["200"])[0] or 200)))
-                text = "\n".join(_tail(status.log_path.with_suffix(".log"), lines))
-                self._send(200, text or "(暂无日志)")
+                lines = max(1, min(5000, int(query.get("lines", ["200"])[0] or 200)))
+                rows = _tail(status.log_path.with_suffix(".log"), lines)
+                q = (query.get("q", [""])[0] or "").strip().lower()
+                level = (query.get("level", [""])[0] or "").strip().upper()
+                if q:
+                    rows = [row for row in rows if q in row.lower()]
+                if level:
+                    rows = [row for row in rows if (" " + level + " ") in row or f"[{level}]" in row]
+                text = "\n".join(rows) or "(暂无日志)"
+                if query.get("download", [""])[0] == "1":
+                    body = text.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header(
+                        "Content-Disposition",
+                        f"attachment; filename=meowbot-{time.strftime('%Y%m%d-%H%M')}.log",
+                    )
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self._send(200, text)
             elif parsed.path == "/":
                 tab = (query.get("tab", ["overview"])[0] or "overview").strip()
                 if tab not in (
-                    "overview", "qa", "auto", "announce", "miss", "feedback",
+                    "overview", "qa", "auto", "announce", "miss", "faq", "feedback",
                     "log", "settings", "system"
                 ):
                     tab = "overview"
@@ -413,7 +635,18 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                     "action": (query.get("action", [""])[0] or "").strip(),
                     "days": (query.get("days", [""])[0] or "").strip(),
                     "offset": (query.get("offset", [""])[0] or "").strip(),
+                    "sort": (query.get("sort", [""])[0] or "").strip(),
+                    "has_image": (query.get("has_image", [""])[0] or "").strip(),
+                    "has_feedback": (query.get("has_feedback", [""])[0] or "").strip(),
+                    "order": (query.get("order", [""])[0] or "").strip(),
+                    "ignored": (query.get("ignored", [""])[0] or "").strip(),
+                    "level": (query.get("level", [""])[0] or "").strip(),
                 }
+                if tab not in (
+                    "overview", "qa", "auto", "announce", "miss", "faq", "feedback",
+                    "log", "settings", "system"
+                ):
+                    tab = "overview"
                 self._send(200, _page(status, tab, params))
             else:
                 self._send(404, "not found", "text/plain; charset=utf-8")
@@ -510,9 +743,135 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                     elif action == "cancel":
                         ok = status.announce.cancel(int(body.get("id") or 0))
                         self._json(200, {"ok": ok})
+                    elif action == "retry":
+                        ok = status.announce.store.retry(int(body.get("id") or 0))
+                        self._json(200, {"ok": ok})
                     else:
                         self._send(404, "not found", "text/plain; charset=utf-8")
                 except (ValueError, TypeError, KeyError) as exc:
+                    self._json(400, {"error": str(exc)})
+                return
+            if parsed.path == "/api/action":
+                if not self._authorized():
+                    self._json(401, {"error": "需要登录"})
+                    return
+                if self.headers.get("X-Requested-With") != "meow":
+                    self._json(403, {"error": "missing X-Requested-With"})
+                    return
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 1024 * 1024)).decode("utf-8", "ignore")
+                try:
+                    body = json.loads(raw or "{}")
+                    action = str(body.get("action") or "")
+                    result: dict = {"ok": True}
+                    if action == "faq.add":
+                        faq = getattr(status, "faq", None)
+                        if faq is None:
+                            raise ValueError("FAQ 未启用")
+                        result.update(
+                            faq.add(
+                                str(body.get("question") or ""),
+                                str(body.get("answer") or ""),
+                                group=str(body.get("group") or ""),
+                                by="panel",
+                                source="panel",
+                            )
+                        )
+                    elif action == "faq.delete":
+                        faq = getattr(status, "faq", None)
+                        result["ok"] = bool(faq and faq.delete(str(body.get("id") or "")))
+                    elif action in ("miss.report", "miss.ignore"):
+                        if status.miss_store is None:
+                            raise ValueError("未命中库未启用")
+                        norm = str(body.get("norm") or "")
+                        if action == "miss.report":
+                            result["state"] = status.miss_store.report_norm(norm)
+                        else:
+                            result["ok"] = status.miss_store.set_ignored(
+                                norm, bool(body.get("ignored", True))
+                            )
+                    elif action == "miss.report_all":
+                        if status.miss_store is None:
+                            raise ValueError("未命中库未启用")
+                        sent = 0
+                        for item in status.miss_store.recent(10, order="count"):
+                            if item["state"] in ("queued", "failed"):
+                                if status.miss_store.report_norm(item["norm"]) == "reported":
+                                    sent += 1
+                        result["reported"] = sent
+                    elif action == "announce.retry":
+                        if status.announce is None:
+                            raise ValueError("群发服务未启用")
+                        result["ok"] = status.announce.store.retry(int(body.get("id") or 0))
+                    elif action == "llm.test":
+                        result.update(
+                            llm.test_provider(
+                                str(body.get("base_url") or ""),
+                                str(body.get("api_key") or ""),
+                                str(body.get("model") or ""),
+                                timeout=int(body.get("timeout") or 8),
+                            )
+                        )
+                    elif action == "settings.import":
+                        if status.settings is None:
+                            raise ValueError("设置存储未启用")
+                        data = body.get("data")
+                        if isinstance(data, str):
+                            data = json.loads(data)
+                        result.update(status.settings.import_config(data, by="panel"))
+                    elif action == "settings.reset":
+                        if status.settings is None:
+                            raise ValueError("设置存储未启用")
+                        result["ok"] = status.settings.reset_key(
+                            str(body.get("key") or ""),
+                            str(body.get("group") or "") or None,
+                            by="panel",
+                        )
+                    elif action == "brief.preview":
+                        from . import brief as brief_mod
+
+                        result["text"] = brief_mod.build(
+                            status.interactions,
+                            status.auto.decisions if status.auto else None,
+                            status.feedback_store,
+                            status.miss_store,
+                        )
+                    elif action == "brief.send":
+                        from . import brief as brief_mod
+
+                        if status.announce is None or status.settings is None:
+                            raise ValueError("群发服务未启用")
+                        groups = [
+                            g.strip()
+                            for g in str(status.settings.value("brief_groups") or "").split(",")
+                            if g.strip()
+                        ]
+                        if not groups:
+                            raise ValueError("先在设置里填简报群")
+                        text = brief_mod.build(
+                            status.interactions,
+                            status.auto.decisions if status.auto else None,
+                            status.feedback_store,
+                            status.miss_store,
+                        )
+                        batch, ids = status.announce.enqueue(
+                            groups=groups, text=text, operator="panel"
+                        )
+                        result.update({"batch": batch, "count": len(ids), "text": text})
+                    elif action == "index.rebuild":
+                        engine = getattr(status, "engine", None)
+                        if engine is None:
+                            raise ValueError("检索引擎未就绪")
+                        changed = engine.store.rebuild(force=True)
+                        status.docs = len(engine.store.docs)
+                        status.chunks = len(engine.store.chunks)
+                        result.update(
+                            {"changed": bool(changed), "docs": status.docs, "chunks": status.chunks}
+                        )
+                    else:
+                        raise ValueError(f"未知操作：{action}")
+                    self._json(200, result)
+                except (ValueError, KeyError, TypeError) as exc:
                     self._json(400, {"error": str(exc)})
                 return
             if parsed.path == "/api/settings":

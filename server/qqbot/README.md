@@ -229,6 +229,7 @@ docker compose logs -f
 - **混合检索**：`QQBOT_EMBED_ENABLED=1` 时 BM25 取 topN 再用余弦重排（`QQBOT_EMBED_WEIGHT`）；模型不可用自动退回纯 BM25。首次启动要建向量缓存，之后从 `state/embeddings-*.bin` 秒载。
 - **追问与改写**：追问（≤16 字或含“这个/那个/还有”等）会把上一轮命中的文档片段带进检索；没有上下文时，短问/口语先让模型改写成检索词（结果缓存 500 条，失败回退原问题）。
 - **问答沉淀**：`state/faq/*.md` 以 `faq/` 前缀并入索引（权重 1.9）。`tests/kb_curate.py --faq/--eval/--synonyms` 从群流水导出 FAQ 草稿（写 `state/faq-draft/`，审核后再挪进 `state/faq/`）、待标注评测题和高频未命中词。
+- **FAQ 回仓库**：群内引用机器人回复发「收录」、或在控制台「FAQ」页新增，都会写 `state/faq/*.md`；控制台「导出 Markdown」把当前条目打成一个可直接阅读的 Markdown。回仓库是人工一步：把导出的条目合并进 `site/docs/guide/faq.md`（按症状归类，补进症状索引表），再提交。容器内没有 git、也不挂仓库写权限，**不要指望 bot 自动提交**；想让改动立刻生效，把 `site/docs` 只读挂进容器（见上）或在发版时重建镜像。
 - **泛问模板**：`这是什么内容 / 在吗 / 赞 / 踩` 这类无效内容走固定帮助模板（怎么 @、能问什么、怎么评价），不调模型、不再给随机参考链接。
 - **文档热更新**：把 `site/docs` 挂到容器 `/docs` 并设 `QQBOT_DOCS_ROOT=/docs`，改完 md 下一条消息自动重建索引；挂载目录缺失时回退镜像内置文档，不会起不来。
 - **Agent 工具**：默认开启；第一轮强制调用 `search_docs`，之后模型可继续 `search_docs`/`read_doc`，最多 3 步。

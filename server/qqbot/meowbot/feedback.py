@@ -52,12 +52,26 @@ class FeedbackStore:
                 voter        TEXT NOT NULL,
                 vote         TEXT NOT NULL,
                 ts           REAL NOT NULL,
+                reason       TEXT NOT NULL DEFAULT '',
                 UNIQUE (group_openid, bot_msg_id, voter)
             );
             CREATE INDEX IF NOT EXISTS idx_votes_ts ON votes(ts);
+            CREATE TABLE IF NOT EXISTS reason_prompts (
+                group_openid TEXT NOT NULL,
+                voter        TEXT NOT NULL,
+                bot_msg_id   TEXT NOT NULL,
+                ts           REAL NOT NULL,
+                PRIMARY KEY (group_openid, voter)
+            );
             """
         )
+        self._migrate()
         self._db.commit()
+
+    def _migrate(self) -> None:
+        cols = {row[1] for row in self._db.execute("PRAGMA table_info(votes)")}
+        if "reason" not in cols:
+            self._db.execute("ALTER TABLE votes ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
 
     def record_answer(self, group: str, bot_mid: str, question: str, status: str) -> None:
         if not group or not bot_mid:
@@ -90,6 +104,79 @@ class FeedbackStore:
             log.warning("反馈写入失败：%s", exc)
             return None
 
+    def ask_reason(self, group: str, bot_mid: str, voter: str) -> None:
+        """差评后追问原因：记一条待回复，下一条消息按数字归因。"""
+        if not group or not bot_mid or not voter:
+            return
+        try:
+            with self._lock:
+                self._db.execute(
+                    "INSERT INTO reason_prompts(group_openid, voter, bot_msg_id, ts) VALUES(?,?,?,?)"
+                    " ON CONFLICT(group_openid, voter) DO UPDATE SET"
+                    " bot_msg_id=excluded.bot_msg_id, ts=excluded.ts",
+                    (group, voter, bot_mid, time.time()),
+                )
+                self._db.commit()
+        except sqlite3.Error as exc:
+            log.warning("追问原因失败：%s", exc)
+
+    def take_prompt(self, group: str, voter: str, max_age: float = 900) -> str:
+        """取出并清掉待归因记录，超过 max_age 视为过期。返回 bot_msg_id。"""
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT bot_msg_id, ts FROM reason_prompts WHERE group_openid=? AND voter=?",
+                    (group, voter or ""),
+                ).fetchone()
+                if not row:
+                    return ""
+                self._db.execute(
+                    "DELETE FROM reason_prompts WHERE group_openid=? AND voter=?", (group, voter)
+                )
+                self._db.commit()
+            return row[0] if time.time() - row[1] <= max_age else ""
+        except sqlite3.Error:
+            return ""
+
+    def set_reason(self, group: str, bot_mid: str, voter: str, reason: str) -> bool:
+        try:
+            with self._lock:
+                cur = self._db.execute(
+                    "UPDATE votes SET reason=? WHERE group_openid=? AND bot_msg_id=? AND voter=?"
+                    " AND vote='down'",
+                    (reason[:60], group, bot_mid, voter),
+                )
+                self._db.commit()
+            return cur.rowcount > 0
+        except sqlite3.Error:
+            return False
+
+    def reasons(self, limit: int = 8) -> list[dict]:
+        """差评原因聚合：最近 30 天，按次数倒序。"""
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT reason, COUNT(*) c FROM votes"
+                    " WHERE vote='down' AND reason != '' AND ts > ?"
+                    " GROUP BY reason ORDER BY c DESC LIMIT ?",
+                    (time.time() - 30 * 86400, max(1, min(30, limit))),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [{"reason": r[0], "count": r[1]} for r in rows]
+
+    def voted_reply_ids(self, limit: int = 200) -> list[str]:
+        """控制台「有反馈」筛选用：最近有票的 bot_msg_id。"""
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT DISTINCT bot_msg_id FROM votes ORDER BY ts DESC LIMIT ?",
+                    (max(1, min(1000, limit)),),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [r[0] for r in rows]
+
     def for_answer(self, group: str, bot_mid: str) -> dict:
         """控制台详情用：某条回答的赞/踩票与投票人（只给 openid 后 6 位由前端处理）。"""
         if not group or not bot_mid:
@@ -97,13 +184,13 @@ class FeedbackStore:
         try:
             with self._lock:
                 rows = self._db.execute(
-                    "SELECT vote, voter, ts FROM votes"
+                    "SELECT vote, voter, ts, reason FROM votes"
                     " WHERE group_openid=? AND bot_msg_id=? ORDER BY ts",
                     (group, bot_mid),
                 ).fetchall()
         except sqlite3.Error:
             return {"up": 0, "down": 0, "items": []}
-        items = [{"vote": r[0], "voter": r[1], "ts": r[2]} for r in rows]
+        items = [{"vote": r[0], "voter": r[1], "ts": r[2], "reason": r[3]} for r in rows]
         return {
             "up": sum(1 for item in items if item["vote"] == "up"),
             "down": sum(1 for item in items if item["vote"] == "down"),
@@ -173,3 +260,4 @@ class FeedbackStore:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+

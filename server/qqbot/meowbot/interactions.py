@@ -171,6 +171,8 @@ class InteractionStore:
         status: str = "",
         since: float = 0.0,
         user: str = "",
+        has_image: bool = False,
+        reply_ids: list[str] | None = None,
     ) -> tuple[str, list]:
         """面板筛选用；全部走参数绑定，不做字符串拼用户输入。"""
         where: list[str] = []
@@ -187,11 +189,20 @@ class InteractionStore:
         if user:
             where.append("user_openid=?")
             args.append(user)
+        if has_image:
+            where.append("images>0")
         text = " ".join((q or "").split())
         if text:
             like = f"%{text}%"
             where.append("(question LIKE ? OR answer LIKE ? OR top LIKE ? OR note LIKE ?)")
             args.extend([like, like, like, like])
+        if reply_ids is not None:
+            if not reply_ids:
+                where.append("0")
+            else:
+                marks = ",".join("?" for _ in reply_ids)
+                where.append(f"reply_id IN ({marks})")
+                args.extend(reply_ids)
         sql = (" WHERE " + " AND ".join(where)) if where else ""
         return sql, args
 
@@ -205,12 +216,22 @@ class InteractionStore:
         status: str = "",
         since: float = 0.0,
         user: str = "",
+        sort: str = "time",
+        has_image: bool = False,
+        reply_ids: list[str] | None = None,
     ) -> list[dict]:
-        sql_where, args = self._filters(q=q, group=group, status=status, since=since, user=user)
+        sql_where, args = self._filters(
+            q=q, group=group, status=status, since=since, user=user,
+            has_image=has_image, reply_ids=reply_ids,
+        )
+        order = {
+            "slow": "total_ms DESC",
+            "score": "top_score ASC, ts DESC",
+        }.get(sort, "ts DESC")
         try:
             with self._lock:
                 rows = self._db.execute(
-                    SELECT_SQL + sql_where + " ORDER BY ts DESC LIMIT ? OFFSET ?",
+                    SELECT_SQL + sql_where + " ORDER BY " + order + " LIMIT ? OFFSET ?",
                     (*args, max(1, min(200, limit)), max(0, int(offset))),
                 ).fetchall()
         except sqlite3.Error:
@@ -225,8 +246,13 @@ class InteractionStore:
         status: str = "",
         since: float = 0.0,
         user: str = "",
+        has_image: bool = False,
+        reply_ids: list[str] | None = None,
     ) -> int:
-        sql_where, args = self._filters(q=q, group=group, status=status, since=since, user=user)
+        sql_where, args = self._filters(
+            q=q, group=group, status=status, since=since, user=user,
+            has_image=has_image, reply_ids=reply_ids,
+        )
         try:
             with self._lock:
                 row = self._db.execute(
@@ -261,22 +287,6 @@ class InteractionStore:
             return None
         return _row(row) if row else None
 
-    def users(self, group: str, limit: int = 30) -> list[dict]:
-        """群成员候选（群主选择器用）：按提问次数排。"""
-        if not group:
-            return []
-        try:
-            with self._lock:
-                rows = self._db.execute(
-                    "SELECT user_openid, COUNT(*), MAX(ts) FROM interactions"
-                    " WHERE group_openid=? AND user_openid<>''"
-                    " GROUP BY user_openid ORDER BY COUNT(*) DESC, MAX(ts) DESC LIMIT ?",
-                    (group, max(1, min(100, limit))),
-                ).fetchall()
-        except sqlite3.Error:
-            return []
-        return [{"user": r[0], "count": int(r[1]), "last_ts": r[2]} for r in rows]
-
     def by_reply(self, group: str, reply_id: str) -> int | None:
         if not group or not reply_id:
             return None
@@ -307,6 +317,156 @@ class InteractionStore:
             {"user": row[0], "count": int(row[1]), "last_ts": float(row[2])}
             for row in rows
         ]
+
+    def groups(self, since: float = 0.0, limit: int = 100) -> list[dict]:
+        """出现过的群 + 条数（面板群下拉用，替代手填 openid）。"""
+        sql = (
+            "SELECT group_openid, COUNT(*), MAX(ts), SUM(images>0) FROM interactions"
+            " WHERE group_openid<>''"
+        )
+        args: list = []
+        if since:
+            sql += " AND ts>=?"
+            args.append(float(since))
+        sql += " GROUP BY group_openid ORDER BY MAX(ts) DESC LIMIT ?"
+        args.append(max(1, min(300, limit)))
+        try:
+            with self._lock:
+                rows = self._db.execute(sql, args).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {"group": r[0], "count": int(r[1]), "last_ts": float(r[2]), "images": int(r[3] or 0)}
+            for r in rows
+        ]
+
+    def trend(self, hours: int = 24) -> list[dict]:
+        """最近 N 小时逐小时条数，缺的补 0（前端直接画柱）。"""
+        hours = max(1, min(72, hours))
+        now = time.time()
+        start = now - hours * 3600
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT CAST(ts / 3600 AS INTEGER) h, COUNT(*),"
+                    " SUM(status IN ('llm','agent')), SUM(status='no_hit'), SUM(status='fallback')"
+                    " FROM interactions WHERE ts>=? GROUP BY h",
+                    (start,),
+                ).fetchall()
+        except sqlite3.Error:
+            rows = []
+        bucket = {int(r[0]): r for r in rows}
+        current = int(now // 3600)
+        out = []
+        for offset in range(hours - 1, -1, -1):
+            h = current - offset
+            row = bucket.get(h)
+            out.append(
+                {
+                    "hour": h,
+                    "label": time.strftime("%H:00", time.localtime(h * 3600)),
+                    "total": int(row[1]) if row else 0,
+                    "llm": int(row[2] or 0) if row else 0,
+                    "no_hit": int(row[3] or 0) if row else 0,
+                    "fallback": int(row[4] or 0) if row else 0,
+                }
+            )
+        return out
+
+    def trend_days(self, days: int = 7) -> list[dict]:
+        days = max(1, min(30, days))
+        start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1)) - (days - 1) * 86400
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT strftime('%Y-%m-%d', ts, 'unixepoch', 'localtime') d, COUNT(*),"
+                    " SUM(status='no_hit'), SUM(status IN ('llm','agent'))"
+                    " FROM interactions WHERE ts>=? GROUP BY d",
+                    (start,),
+                ).fetchall()
+        except sqlite3.Error:
+            rows = []
+        bucket = {r[0]: r for r in rows}
+        out = []
+        for offset in range(days - 1, -1, -1):
+            day = time.strftime("%Y-%m-%d", time.localtime(start + offset * 86400 + 43200))
+            row = bucket.get(day)
+            out.append(
+                {
+                    "day": day,
+                    "label": day[5:],
+                    "total": int(row[1]) if row else 0,
+                    "no_hit": int(row[2] or 0) if row else 0,
+                    "llm": int(row[3] or 0) if row else 0,
+                }
+            )
+        return out
+
+    def percentile(self, since: float = 0.0, pct: float = 95) -> int:
+        """耗时分位数（毫秒），概览用 p95 比平均值更能暴露长尾。"""
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT total_ms FROM interactions WHERE total_ms>0 AND ts>=?"
+                    " ORDER BY total_ms",
+                    (float(since),),
+                ).fetchall()
+        except sqlite3.Error:
+            return 0
+        values = [r[0] for r in rows]
+        if not values:
+            return 0
+        index = min(len(values) - 1, int(round((pct / 100) * (len(values) - 1))))
+        return int(values[index])
+
+    def neighbors(self, interaction_id: int) -> dict:
+        """抽屉「上一条/下一条」：按 id 相邻，跨筛选也能连着翻。"""
+        try:
+            with self._lock:
+                prev = self._db.execute(
+                    "SELECT id FROM interactions WHERE id<? ORDER BY id DESC LIMIT 1",
+                    (int(interaction_id),),
+                ).fetchone()
+                nxt = self._db.execute(
+                    "SELECT id FROM interactions WHERE id>? ORDER BY id ASC LIMIT 1",
+                    (int(interaction_id),),
+                ).fetchone()
+        except (sqlite3.Error, TypeError, ValueError):
+            return {"prev": None, "next": None}
+        return {
+            "prev": int(prev[0]) if prev else None,
+            "next": int(nxt[0]) if nxt else None,
+        }
+
+    def export_rows(self, limit: int = 5000, **filters) -> list[dict]:
+        """CSV 导出：同一套筛选，最多 5000 行。"""
+        sql_where, args = self._filters(**filters)
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    SELECT_SQL + sql_where + " ORDER BY ts DESC LIMIT ?",
+                    (*args, max(1, min(5000, limit))),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [_row(row) for row in rows]
+
+    def stats_range(self, start: float, end: float) -> dict:
+        """任意时间窗统计（日报用）。"""
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT status, COUNT(*) FROM interactions WHERE ts>=? AND ts<?"
+                    " GROUP BY status",
+                    (float(start), float(end)),
+                ).fetchall()
+                total = self._db.execute(
+                    "SELECT COUNT(*) FROM interactions WHERE ts>=? AND ts<?",
+                    (float(start), float(end)),
+                ).fetchone()[0]
+        except sqlite3.Error:
+            return {"total": 0, "statuses": {}}
+        return {"total": int(total or 0), "statuses": dict(rows)}
 
     def today_stats(self) -> dict:
         start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))

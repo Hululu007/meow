@@ -33,12 +33,14 @@ def _excerpt(body: str, limit: int = 220) -> str:
 
 
 class Engine:
-    def __init__(self, config, store: DocStore, facts: Facts, settings=None):
+    settings = None  # 测试里用 __new__ 构造时不经过 __init__，留类级默认
+
+    def __init__(self, config, store: DocStore, facts: Facts, settings=None, sessions=None):
         self.config = config
         self.store = store
         self.facts = facts
         self.settings = settings
-        self.sessions = Sessions(max_turns=config.max_turns, ttl=config.session_ttl)
+        self.sessions = sessions or Sessions(max_turns=config.max_turns, ttl=config.session_ttl)
         self._rewrite_cache: dict[str, str] = {}
         self._llm_slots = threading.BoundedSemaphore(4)
         self.quota = Quota(config.daily_group_limit, config.daily_user_limit)
@@ -123,6 +125,7 @@ class Engine:
                 messages,
                 tools=tools,
                 tool_choice="required" if step == 0 else "auto",
+                settings=self.settings,
             )
             if not msg:
                 break
@@ -154,7 +157,9 @@ class Engine:
             messages.append(
                 {"role": "user", "content": "不要再调用工具，直接根据已检索到的内容回答；没有就直说文档没写。"}
             )
-            msg = llm.chat(self.config, messages, tools=None, tool_choice=None)
+            msg = llm.chat(
+                self.config, messages, tools=None, tool_choice=None, settings=self.settings
+            )
             reply = (msg or {}).get("content") or ""
 
         meta["llm_ms"] = int((time.monotonic() - started) * 1000)
@@ -191,7 +196,7 @@ class Engine:
         if rewrite_on and len(question) <= 30:
             rewritten = self._rewrite_cache.get(question)
             if rewritten is None:
-                rewritten = llm.rewrite_query(self.config, question, history)
+                rewritten = llm.rewrite_query(self.config, question, history, settings=self.settings)
                 if rewritten:
                     if len(self._rewrite_cache) > 500:
                         self._rewrite_cache.pop(next(iter(self._rewrite_cache)))
@@ -301,7 +306,10 @@ class Engine:
                 return answer
 
         with self._llm_slots:
-            reply = llm.ask(self.config, question, contexts, history, images=images)
+            reply = llm.ask(
+                self.config, question, contexts, history, images=images,
+                settings=self.settings,
+            )
         meta["llm_ms"] = int((time.monotonic() - llm_started) * 1000)
 
         if not reply:
@@ -318,3 +326,4 @@ class Engine:
         meta["status"] = "llm"
         meta["total_ms"] = int((time.monotonic() - started) * 1000)
         return Answer(text, meta)
+

@@ -367,6 +367,7 @@ class AutoDecisionStore:
         counts = dict(rows)
         return {
             "candidates": counts.get("candidate", 0),
+            "total": sum(int(v or 0) for v in counts.values()),
             "sent": counts.get("sent", 0),
             "shadow": counts.get("shadow", 0),
             "cancelled": counts.get("cancelled", 0),
@@ -375,6 +376,41 @@ class AutoDecisionStore:
             "filtered": counts.get("filtered", 0),
             "welcome_sent": counts.get("welcome_sent", 0),
             "welcome_shadow": counts.get("welcome_shadow", 0),
+        }
+
+    def funnel(self, group: str = "", since: float = 0.0, until: float = 0.0) -> dict:
+        """面板漏斗：候选 → 实答/影子/取消/拦截/跳过，以及跳过原因分布。"""
+        sql = "SELECT action, COUNT(*) FROM auto_decisions WHERE ts>=?"
+        args: list = [since]
+        if until:
+            sql += " AND ts<?"
+            args.append(until)
+        if group:
+            sql += " AND group_openid=?"
+            args.append(group)
+        sql += " GROUP BY action"
+        try:
+            with self._lock:
+                actions = dict(self._db.execute(sql, args).fetchall())
+                rsql = (
+                    "SELECT reason, COUNT(*) FROM auto_decisions"
+                    " WHERE ts>=? AND action IN ('skipped','cancelled','blocked','filtered')"
+                )
+                rargs: list = [since]
+                if until:
+                    rsql += " AND ts<?"
+                    rargs.append(until)
+                if group:
+                    rsql += " AND group_openid=?"
+                    rargs.append(group)
+                rsql += " GROUP BY reason ORDER BY COUNT(*) DESC"
+                reasons = self._db.execute(rsql, rargs).fetchall()
+        except sqlite3.Error:
+            actions, reasons = {}, []
+        return {
+            "actions": {k: int(v) for k, v in actions.items()},
+            "reasons": [{"reason": r[0], "count": int(r[1])} for r in reasons],
+            "total": int(sum(actions.values())),
         }
 
     def recent(self, limit: int = 50, group: str = "", action: str = "", q: str = "") -> list[dict]:
@@ -984,3 +1020,4 @@ class AutoAnswerer:
                 }
             )
         return out
+

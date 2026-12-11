@@ -165,6 +165,20 @@ class AnnouncementStore:
         except sqlite3.Error:
             return False
 
+    def retry(self, announce_id: int) -> bool:
+        """失败/取消的公告重新排到 30 秒后发送（可反复重试）。"""
+        try:
+            with self._lock:
+                cur = self._db.execute(
+                    "UPDATE announcements SET status='scheduled', send_at=?,"
+                    " error='', sent_ts=NULL WHERE id=? AND status IN ('failed','cancelled')",
+                    (time.time() + 30, int(announce_id)),
+                )
+                self._db.commit()
+            return cur.rowcount > 0
+        except sqlite3.Error:
+            return False
+
     def at_all_used(self, group: str, since: float) -> bool:
         try:
             with self._lock:
