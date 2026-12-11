@@ -245,4 +245,5 @@ JVM，站点级 `jar` 在多 jar 场景按站点写。
 - 字段逐个说明：[源包与配置格式](/ecosystem/source-format)
 - 导入操作：[导入源包](/guide/source-pack)
 - 插件与 jar 的关系：[插件系统](./plugin-system.md)
+- 各运行时覆盖与缺口、新增协议怎么接：[源运行时矩阵](./source-runtimes.md)
 - TV 端消费路径：[TV 接入](./tv-integration.md)
