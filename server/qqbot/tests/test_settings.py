@@ -152,6 +152,19 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("***", text)
         self.assertIn("主站", text)
 
+    def test_llm_config_encrypted_at_rest(self):
+        raw = json.dumps(
+            {"providers": [{"name": "主站", "api_key": "sk-plain-xyz", "models": []}]},
+            ensure_ascii=False,
+        )
+        self.store.set("llm_config", raw)
+        row = self.store._db.execute(
+            "SELECT value FROM settings WHERE key='llm_config'"
+        ).fetchone()
+        self.assertTrue(row[0].startswith("enc:v1:"))
+        self.assertNotIn("sk-plain-xyz", row[0])
+        self.assertIn("sk-plain-xyz", self.store.value("llm_config"))
+
 
 if __name__ == "__main__":
     unittest.main()

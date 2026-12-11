@@ -294,11 +294,18 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                 except ValueError:
                     limit, offset, days = 100, 0, 0
                 since = time.time() - days * 86400 if days else 0.0
+                try:
+                    if query.get("since", [""])[0]:
+                        since = float(query["since"][0])
+                    until = float(query.get("until", ["0"])[0] or 0)
+                except ValueError:
+                    until = 0.0
                 common = dict(
                     q=(query.get("q", [""])[0] or "").strip(),
                     group=(query.get("group", [""])[0] or "").strip(),
                     status=(query.get("status", [""])[0] or "").strip(),
                     since=since,
+                    until=until,
                     has_image=query.get("has_image", [""])[0] == "1",
                 )
                 reply_ids = None
@@ -330,6 +337,35 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                         }
                     )
                 self._json(200, data)
+            elif parsed.path == "/api/search":
+                q = (query.get("q", [""])[0] or "").strip()
+                out = {"q": q, "interactions": [], "misses": [], "faq": [], "logs": []}
+                if len(q) >= 1:
+                    if status.interactions is not None:
+                        out["interactions"] = [
+                            {
+                                "id": row["id"],
+                                "ts": row["ts"],
+                                "group": row["group_openid"],
+                                "question": row["question"],
+                                "status": row["status"],
+                            }
+                            for row in status.interactions.query(q=q, limit=5)
+                        ]
+                    if status.miss_store is not None:
+                        out["misses"] = status.miss_store.search(q, limit=5)
+                    faq_obj = getattr(status, "faq", None)
+                    if faq_obj is not None:
+                        out["faq"] = faq_obj.search(q, limit=5)
+                    try:
+                        rows = _tail(status.log_path.with_suffix(".log"), 800)
+                        needle = q.lower()
+                        out["logs"] = [
+                            {"line": row[:300]} for row in rows if needle in row.lower()
+                        ][-5:]
+                    except OSError:
+                        pass
+                self._json(200, out)
             elif parsed.path == "/api/misses":
                 if status.miss_store is None:
                     self._json(200, [])
@@ -498,6 +534,39 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                 fid = unquote(parsed.path[len("/api/faq/") :])
                 text = faq.get(fid) if faq else ""
                 self._json(200 if text else 404, {"id": fid, "content": text})
+            elif parsed.path == "/metrics":
+                snap = status.snapshot()
+                today = snap.get("today") or {}
+                lines = [
+                    "# HELP meowbot_gateway_ready QQ 网关是否就绪",
+                    "# TYPE meowbot_gateway_ready gauge",
+                    f"meowbot_gateway_ready {1 if snap.get('gateway_ready') else 0}",
+                    "# HELP meowbot_docs 索引文档数",
+                    "# TYPE meowbot_docs gauge",
+                    f"meowbot_docs {int(snap.get('docs') or 0)}",
+                    "# HELP meowbot_chunks 索引分块数",
+                    "# TYPE meowbot_chunks gauge",
+                    f"meowbot_chunks {int(snap.get('chunks') or 0)}",
+                    "# HELP meowbot_uptime_seconds 进程运行秒数",
+                    "# TYPE meowbot_uptime_seconds gauge",
+                    f"meowbot_uptime_seconds {int(snap.get('uptime_sec') or 0)}",
+                ]
+                for key in ("total", "candidates", "sent", "shadow", "cancelled", "filtered"):
+                    if key in today:
+                        lines += [
+                            f"# HELP meowbot_today_{key} 今日{key}计数",
+                            f"# TYPE meowbot_today_{key} gauge",
+                            f"meowbot_today_{key} {int(today.get(key) or 0)}",
+                        ]
+                miss = snap.get("unanswered") or {}
+                for key in ("queued", "total"):
+                    if key in miss:
+                        lines += [
+                            f"# HELP meowbot_miss_{key} 未命中{key}",
+                            f"# TYPE meowbot_miss_{key} gauge",
+                            f"meowbot_miss_{key} {int(miss.get(key) or 0)}",
+                        ]
+                self._send(200, "\n".join(lines) + "\n", "text/plain; version=0.0.4; charset=utf-8")
             elif parsed.path == "/api/system":
                 data = {
                     "uptime_sec": int(time.time() - status.started),
@@ -524,6 +593,18 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                     except OSError:
                         pass
                 data["db_sizes"] = sizes
+                from . import maintenance
+
+                days = 90
+                if status.settings is not None:
+                    try:
+                        days = int(status.settings.value("retention_days") or 90)
+                    except Exception:
+                        days = 90
+                data["retention"] = {
+                    "days": days,
+                    "tables": maintenance.stats(status.config.state_dir, days),
+                }
                 self._json(200, data)
             elif parsed.path.startswith("/api/interaction/"):
                 try:
@@ -634,6 +715,8 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                     "status": (query.get("status", [""])[0] or "").strip(),
                     "action": (query.get("action", [""])[0] or "").strip(),
                     "days": (query.get("days", [""])[0] or "").strip(),
+                    "since": (query.get("since", [""])[0] or "").strip(),
+                    "until": (query.get("until", [""])[0] or "").strip(),
                     "offset": (query.get("offset", [""])[0] or "").strip(),
                     "sort": (query.get("sort", [""])[0] or "").strip(),
                     "has_image": (query.get("has_image", [""])[0] or "").strip(),
@@ -818,7 +901,44 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                         data = body.get("data")
                         if isinstance(data, str):
                             data = json.loads(data)
-                        result.update(status.settings.import_config(data, by="panel"))
+                        result.update(
+                            status.settings.import_config(
+                                data, by="panel", dry_run=bool(body.get("dry_run"))
+                            )
+                        )
+                    elif action == "settings.restore":
+                        if status.settings is None:
+                            raise ValueError("设置存储未启用")
+                        result["ok"] = status.settings.restore(int(body.get("id") or 0), by="panel")
+                    elif action == "feedback.review":
+                        if status.feedback_store is None:
+                            raise ValueError("反馈库未启用")
+                        result["ok"] = status.feedback_store.mark_review(
+                            str(body.get("group") or ""),
+                            str(body.get("bot_msg_id") or ""),
+                            str(body.get("voter") or ""),
+                            str(body.get("state") or "done"),
+                        )
+                    elif action == "maintenance.prune":
+                        from . import maintenance
+
+                        if status.settings is None:
+                            raise ValueError("设置存储未启用")
+                        days = int(
+                            body.get("days")
+                            or status.settings.value("retention_days")
+                            or 90
+                        )
+                        result.update(
+                            maintenance.prune(
+                                status.config.state_dir,
+                                days,
+                                dry_run=bool(body.get("dry_run")),
+                            )
+                        )
+                        result["stats"] = maintenance.stats(
+                            status.config.state_dir, days
+                        )
                     elif action == "settings.reset":
                         if status.settings is None:
                             raise ValueError("设置存储未启用")

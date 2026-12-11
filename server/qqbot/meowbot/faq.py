@@ -129,6 +129,19 @@ class FaqStore:
             return ""
         return path.read_text(encoding="utf-8", errors="ignore")
 
+    def search(self, text: str, limit: int = 5) -> list[dict]:
+        needle = (text or "").strip().lower()
+        if not needle:
+            return []
+        out = []
+        for item in self.list(500):
+            body = self.get(item["id"]).lower()
+            if needle in item["title"].lower() or needle in body:
+                out.append({k: item[k] for k in ("id", "title", "group", "ts", "preview")})
+                if len(out) >= max(1, min(50, limit)):
+                    break
+        return out
+
     def delete(self, fid: str) -> bool:
         path = self.root / Path(fid).name
         if path.exists():

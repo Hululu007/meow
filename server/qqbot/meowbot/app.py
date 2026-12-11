@@ -20,6 +20,7 @@ from . import log as event_log
 from . import attachments as attach
 from . import render, richmedia, view, watchdog
 from . import brief as brief_mod
+from .alerts import AlertService
 from .announce import AnnouncementService, AnnouncementStore
 from .autoanswer import AutoAnswerer, AutoDecisionStore
 from .cache import CachedMessage, RecentMessages
@@ -175,6 +176,7 @@ class MeowClient(botpy.Client):
             self.auto.sender = self._send_auto
         self._notify_task = None
         self._brief_task = None
+        self._alert_task = None
         self.seen = SeenSet()
         self.recent = RecentMessages(
             config.state_dir / "recent.sqlite3",
@@ -193,6 +195,10 @@ class MeowClient(botpy.Client):
             self._notify_task = asyncio.create_task(self.notifier.run(self._send_active))
         if self.settings is not None and not self._brief_task:
             self._brief_task = asyncio.create_task(self._brief_loop())
+        if self.settings is not None and not self._alert_task:
+            self._alert_task = asyncio.create_task(
+                AlertService(self.config, self.settings, self.status).run(self._send_active)
+            )
 
     async def _brief_loop(self) -> None:
         """每天到点把前一日摘要排进群发队列；时间/开关/群都在设置页改。"""

@@ -375,6 +375,17 @@ pre{background:#080d12;border:1px solid var(--line);border-radius:10px;padding:1
 
 /* 抽屉 */
 .mask{position:fixed;inset:0;background:rgba(3,7,11,.62);backdrop-filter:blur(2px);display:none;z-index:60}
+.cmdk{position:fixed;inset:0;background:rgba(3,7,11,.6);backdrop-filter:blur(3px);display:none;z-index:95;padding:10vh 16px}
+.cmdk.open{display:block}
+.cmdk-box{width:min(760px,100%);margin:0 auto;background:var(--panel);border:1px solid var(--line2);
+  border-radius:14px;box-shadow:0 24px 80px rgba(0,0,0,.55);overflow:hidden}
+.cmdk-box input{width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:14px 16px;font-size:14px;background:#0b1219}
+.cmdk-body{max-height:60vh;overflow:auto;padding:8px 10px 12px}
+.cmdk-group{margin:8px 0 2px;color:var(--muted);font-size:11px;letter-spacing:.4px}
+.cmdk-item{display:block;padding:7px 8px;border-radius:8px;color:var(--ink2);font-size:12.5px;cursor:pointer;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmdk-item:hover{background:#16212c;color:var(--ink)}
+.cmdk-item b{color:var(--accent);font-weight:500}
 .mask.open{display:block}
 .drawer{position:absolute;right:0;top:0;bottom:0;width:min(680px,100%);background:var(--bg2);
   border-left:1px solid var(--line2);display:flex;flex-direction:column;box-shadow:-24px 0 60px rgba(0,0,0,.45)}
@@ -414,7 +425,7 @@ details.raw summary{cursor:pointer}
 /* 趋势 / 漏斗 / 待办 */
 .trend{display:flex;align-items:flex-end;gap:3px;height:90px;padding:8px 2px 0}
 .trend .bar{flex:1;min-width:3px;background:linear-gradient(180deg,#2dd4bf,#1b7f76);border-radius:3px 3px 0 0;
-  position:relative;opacity:.9}
+  position:relative;opacity:.9;display:block;text-decoration:none}
 .trend .bar span{position:absolute;bottom:-18px;left:50%;transform:translateX(-50%);font-size:10px;color:var(--muted);white-space:nowrap}
 .trend .bar:hover{filter:brightness(1.25)}
 .trend-wrap{padding-bottom:20px;overflow-x:auto}
@@ -446,8 +457,7 @@ table.compact td,table.compact th{padding:5px 8px;font-size:12px}
   .gitem{min-width:170px}
 }
 @media (max-width:820px){
-  .app{grid-template-columns:1fr}
-  .side{position:static;height:auto;flex-direction:column;gap:10px;padding:12px 14px;border-right:0;border-bottom:1px solid var(--line)}
+  .app{grid-template-columns:1fr}  .side{position:static;height:auto;flex-direction:column;gap:10px;padding:12px 14px;border-right:0;border-bottom:1px solid var(--line)}
   .brand{padding-bottom:10px}
   .sidenav{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px}
   .sidenav a{white-space:nowrap;padding:7px 10px}
@@ -456,7 +466,12 @@ table.compact td,table.compact th{padding:5px 8px;font-size:12px}
   .page-head{flex-wrap:wrap}
   .page-head .actions{margin-left:0}
   .toolbar{flex-wrap:wrap}
-  table{display:block;overflow-x:auto;white-space:nowrap}
+  table{display:block;white-space:normal}
+  table thead{display:none}
+  table tbody tr{display:block;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:8px;background:#111820}
+  table tbody td{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;border:0;padding:3px 0;white-space:normal}
+  table tbody td::before{content:attr(data-label);color:var(--muted);font-size:11px;flex:0 0 auto;padding-top:1px}
+  table tbody td:empty{display:none}
   .llm-model{grid-template-columns:1fr 90px 56px 30px}
 }
 """
@@ -561,6 +576,19 @@ async function postAction(action, body){
   return data;
 }
 
+async function reviewVote(btn, state){
+  btn.disabled = true;
+  try {
+    await postAction('feedback.review', {
+      group: btn.dataset.group, bot_msg_id: btn.dataset.mid,
+      voter: btn.dataset.voter, state
+    });
+    toast(state === 'done' ? '已标记处置' : '已忽略');
+    btn.closest('tr').querySelectorAll('button').forEach(b => b.disabled = true);
+  } catch(e){ toast('操作失败：' + e.message, true); btn.disabled = false; }
+}
+window.reviewVote = reviewVote;
+
 async function openAuto(id){
   drawerOpen('<p class="muted">加载中…</p>', '自动答详情');
   try {
@@ -607,6 +635,58 @@ function copyNode(id){
   copyText(el.dataset.value || el.textContent.trim());
 }
 
+let cmdkTimer = null;
+function cmdkOpen(){
+  const box = document.getElementById('cmdk');
+  if (!box) return;
+  box.classList.add('open');
+  const input = document.getElementById('cmdk-input');
+  input.value = '';
+  document.getElementById('cmdk-body').innerHTML = '<p class="muted">输入至少 1 个字开始搜索。</p>';
+  input.focus();
+}
+function cmdkClose(){
+  const box = document.getElementById('cmdk');
+  if (box) box.classList.remove('open');
+}
+function cmdkRun(value){
+  clearTimeout(cmdkTimer);
+  const q = String(value || '').trim();
+  const body = document.getElementById('cmdk-body');
+  if (!q) { body.innerHTML = '<p class="muted">输入至少 1 个字开始搜索。</p>'; return; }
+  cmdkTimer = setTimeout(async () => {
+    try {
+      const r = await fetch('/api/search?q=' + encodeURIComponent(q));
+      const d = await r.json();
+      const blocks = [];
+      if ((d.interactions || []).length) {
+        blocks.push('<div class="cmdk-group">问答</div>' + d.interactions.map(x =>
+          `<div class="cmdk-item" onclick="cmdkClose();openDetail(${Number(x.id)})">${esc(x.question)} <span class="muted">· ${esc(String(x.group || '').slice(-6))}</span></div>`).join(''));
+      }
+      if ((d.misses || []).length) {
+        blocks.push('<div class="cmdk-group">未命中</div>' + d.misses.map(x =>
+          `<a class="cmdk-item" href="/?tab=miss">${esc(x.question)} <span class="muted">· ${x.count} 次</span></a>`).join(''));
+      }
+      if ((d.faq || []).length) {
+        blocks.push('<div class="cmdk-group">FAQ</div>' + d.faq.map(x =>
+          `<a class="cmdk-item" href="/?tab=faq">${esc(x.title)}</a>`).join(''));
+      }
+      if ((d.logs || []).length) {
+        blocks.push('<div class="cmdk-group">日志</div>' + d.logs.map(x =>
+          `<a class="cmdk-item" href="/?tab=log&q=${encodeURIComponent(q)}">${esc(x.line)}</a>`).join(''));
+      }
+      body.innerHTML = blocks.length ? blocks.join('') : '<p class="muted">没有匹配结果。</p>';
+    } catch(e) { body.innerHTML = '<p class="err">搜索失败：' + esc(e.message) + '</p>'; }
+  }, 180);
+}
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault(); cmdkOpen();
+  } else if (e.key === 'Escape') {
+    cmdkClose();
+  }
+});
+
 async function rebuildIndex(btn){
   if (!confirm('重建检索索引？文档多时可能几秒到几十秒。')) return;
   btn.disabled = true; btn.textContent = '重建中…';
@@ -631,9 +711,42 @@ async function sysInfo(){
       <div><span>会话</span><b>${d.sessions[0]} 轮 / ${Math.round(d.sessions[1]/60)} 分钟 TTL（SQLite 持久化）</b></div>
       <div><span>数据目录</span><b class="mono-wrap">${esc(d.state_dir || '-')}</b></div>
       ${(d.db_sizes || []).map(x => `<div><span>${esc(x.name)}</span><b>${x.mb} MB</b></div>`).join('')}
-    </div>`;
+    </div>
+    ${(d.retention ? `<div class="panel" style="margin:12px 0 0;box-shadow:none">
+      <div class="panel-head"><div><h3>数据保留</h3>
+      <p>超过 ${d.retention.days} 天的历史行可清理；清理只删旧记录，不动当前配置与文档。</p></div>
+      <div class="panel-actions">
+        <button class="btn ghost sm" onclick="pruneData(true, this)">预览</button>
+        <button class="btn danger sm" onclick="pruneData(false, this)">清理旧数据</button>
+      </div></div>
+      <table><thead><tr><th>数据</th><th>总行数</th><th>可清理</th></tr></thead><tbody>
+      ${d.retention.tables.map(t => `<tr><td>${esc(t.label)}</td><td>${t.total}</td><td>${t.expired}</td></tr>`).join('')}
+      </tbody></table></div>` : '')}`;
   } catch(e){ box.innerHTML = '<span class="err">读取失败：' + esc(e.message) + '</span>'; }
 }
+async function pruneData(dry, btn){
+  if (!dry && !confirm('确定删除超过保留期的历史数据？此操作不可撤销。')) return;
+  const old = btn.textContent; btn.disabled = true; btn.textContent = dry ? '统计中…' : '清理中…';
+  try {
+    const d = await postAction('maintenance.prune', {dry_run: dry});
+    toast(dry ? `可清理 ${d.removed} 行` : `已清理 ${d.removed} 行`);
+    sysInfo();
+  } catch(e){ toast('清理失败：' + e.message, true); }
+  btn.disabled = false; btn.textContent = old;
+}
+window.pruneData = pruneData;
+
+/* 窄屏表格变卡片：用表头给每个 td 标注字段名。 */
+function labelTables(){
+  document.querySelectorAll('table').forEach(t => {
+    const heads = [...t.querySelectorAll('thead th')].map(th => th.textContent.trim());
+    if (!heads.length) return;
+    t.querySelectorAll('tbody tr').forEach(tr => {
+      [...tr.children].forEach((td, i) => { if (heads[i]) td.dataset.label = heads[i]; });
+    });
+  });
+}
+labelTables();
 
 /* 系统页的附加信息：PAGE_JS 加载完再拉，避免内联脚本先于函数定义执行。 */
 if (document.getElementById('sys-extra')) sysInfo();
@@ -719,10 +832,10 @@ function botPicker(value, disabled, withMembers){
 }
 
 function control(spec, value, disabled, scope){
-  const wide = ['auto_groups','notify_groups','welcome_text','llm_config'].includes(spec.key);
+  const wide = ['auto_groups','notify_groups','brief_groups','alert_groups','welcome_text','llm_config'].includes(spec.key);
   let inner;
   if (spec.key === 'llm_config') inner = llmEditor(value, disabled);
-  else if (spec.key === 'auto_groups' || spec.key === 'notify_groups' || spec.key === 'brief_groups') inner = groupPicker(value, disabled);
+  else if (spec.key === 'auto_groups' || spec.key === 'notify_groups' || spec.key === 'brief_groups' || spec.key === 'alert_groups') inner = groupPicker(value, disabled);
   else if (spec.key === 'welcome_bot') inner = botPicker(value, disabled, scope === 'group');
   else if (spec.key === 'auto_quiet' || spec.key === 'notify_quiet') inner = quietPicker(value, disabled);
   else if (spec.kind === 'enum') inner = segmented(spec, value, disabled);
@@ -939,15 +1052,42 @@ async function resetKey(key){
     if (CURRENT) await pickGroup(CURRENT, true); else await loadAll(true);
   } catch(e){ toast('复位失败：' + e.message, true); }
 }
+let PENDING_IMPORT = null;
 async function importConfig(file){
   if (!file) return;
   try {
     const text = await file.text();
-    const data = JSON.parse(text);
-    const d = await postAction('settings.import', {data});
+    PENDING_IMPORT = JSON.parse(text);
+    const d = await postAction('settings.import', {data: PENDING_IMPORT, dry_run: true});
+    const rows = (d.changes || []).map(x => `<tr><td>${esc(x.group ? '群 ' + String(x.group).slice(-6) : '全局')}</td><td><b>${esc(x.key)}</b></td><td class="mono-wrap">${esc(String(x.old ?? '').slice(0,80) || '空')}</td><td class="mono-wrap">${esc(String(x.new ?? '').slice(0,80) || '空')}</td></tr>`).join('');
+    const skipped = (d.skipped || []).length;
+    drawerOpen(`
+      <p class="muted">将应用 ${d.applied} 项，实际变化 ${(d.changes || []).length} 项${skipped ? `，跳过 ${skipped} 项` : ''}。确认后立即写入。</p>
+      ${rows ? `<table><tr><th>范围</th><th>字段</th><th>当前</th><th>导入后</th></tr>${rows}</table>` : '<p class="muted">没有实际变化。</p>'}
+      <div class="row" style="margin-top:12px;display:flex;gap:8px">
+        <button class="btn primary" onclick="applyImport()">确认导入</button>
+        <button class="btn ghost" onclick="drawerClose()">取消</button>
+      </div>`, '导入预览');
+  } catch(e){ toast('导入失败：' + e.message, true); }
+}
+async function applyImport(){
+  if (!PENDING_IMPORT) return;
+  try {
+    const d = await postAction('settings.import', {data: PENDING_IMPORT});
+    PENDING_IMPORT = null;
+    drawerClose();
     toast(`已导入 ${d.applied} 项` + (d.skipped && d.skipped.length ? `，跳过 ${d.skipped.length}` : ''));
     await loadAll(true);
   } catch(e){ toast('导入失败：' + e.message, true); }
+}
+async function restoreAudit(id){
+  if (!confirm('把这一项恢复成变更前的值？')) return;
+  try {
+    const d = await postAction('settings.restore', {id});
+    toast(d.ok ? '已恢复' : '没有可恢复的旧值', !d.ok);
+    await loadAll(true);
+    loadAudit();
+  } catch(e){ toast('恢复失败：' + e.message, true); }
 }
 async function loadAudit(){
   const box = document.getElementById('audit-list');
@@ -955,12 +1095,14 @@ async function loadAudit(){
   try {
     const r = await fetch('/api/settings/history?limit=30');
     const rows = await r.json();
-    box.innerHTML = rows.length ? rows.map(x => `<div class="row" style="display:flex;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px dashed var(--line)">
+    box.innerHTML = rows.length ? rows.map(x => `<div class="row" style="display:flex;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px dashed var(--line);align-items:center">
       <span class="muted">${esc(x.ts_text)}</span>
       <span>${esc(x.group ? '群 ' + String(x.group).slice(-6) : '全局')}</span>
       <b>${esc(x.key)}</b>
-      <span class="muted">${esc(x.old || '空')} → ${esc(x.new || '空')}</span>
-      <span class="muted" style="margin-left:auto">${esc(x.by || '-')}</span></div>`).join('') : '<span class="muted">暂无变更记录</span>';
+      <span class="muted" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(String(x.old || '空').slice(0,60))} → ${esc(String(x.new || '空').slice(0,60))}</span>
+      <span class="muted">${esc(x.by || '-')}</span>
+      ${x.old ? `<button class="btn ghost sm" onclick="restoreAudit(${Number(x.id)})">恢复</button>` : ''}
+    </div>`).join('') : '<span class="muted">暂无变更记录</span>';
   } catch(e){ box.innerHTML = '<span class="err">读取失败</span>'; }
 }
 function whitelistList(){
@@ -1238,6 +1380,8 @@ window.removeWhitelist = removeWhitelist;
 /* 生成 HTML 里的 onclick/onchange 只能看到全局函数；IIFE 内的必须显式导出。 */
 window.resetKey = resetKey;
 window.importConfig = importConfig;
+window.applyImport = applyImport;
+window.restoreAudit = restoreAudit;
 window.loadAudit = loadAudit;
 window.llmStrategy = llmStrategy;
 window.llmAddProvider = llmAddProvider;
@@ -1415,6 +1559,12 @@ def _shell(status, snap: dict, tab: str, body: str) -> str:
     </div>
     {body}
   </main>
+</div>
+<div id="cmdk" class="cmdk" onclick="if(event.target===this)cmdkClose()">
+  <div class="cmdk-box">
+    <input id="cmdk-input" class="txt" placeholder="搜索问答 / 未命中 / FAQ / 日志（Ctrl/⌘ + K）" oninput="cmdkRun(this.value)">
+    <div id="cmdk-body" class="cmdk-body"><p class="muted">输入至少 1 个字开始搜索。</p></div>
+  </div>
 </div>
 <div id="mask" class="mask" onclick="if(event.target===this)drawerClose()">
   <aside class="drawer">
@@ -1617,16 +1767,26 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
     p95 = status.interactions.percentile(today_start, 95) if status.interactions is not None else 0
     max_hour = max([row["total"] for row in trend] or [1]) or 1
     trend_html = "".join(
-        f'<div class="bar" style="height:{max(3, int(row["total"] / max_hour * 86))}%"'
+        f'<a class="bar" href="/?tab=qa&since={row["hour"] * 3600}&until={(row["hour"] + 1) * 3600}"'
+        f' style="height:{max(3, int(row["total"] / max_hour * 86))}%"'
         f' title="{row["label"]}：{row["total"]} 条（命中 {row["llm"]} / 未命中 {row["no_hit"]}）">'
         + (f'<span>{row["label"][:2]}</span>' if idx % 4 == 0 else "")
-        + "</div>"
+        + "</a>"
         for idx, row in enumerate(trend)
     )
     max_day = max([row["total"] for row in trend_days] or [1]) or 1
+
+    def _day_link(day: str) -> str:
+        try:
+            start = time.mktime(time.strptime(day, "%Y-%m-%d"))
+        except ValueError:
+            return "/?tab=qa"
+        return f"/?tab=qa&since={int(start)}&until={int(start + 86400)}"
+
     week_html = "".join(
-        f'<div class="bar" style="height:{max(4, int(row["total"] / max_day * 50))}px"'
-        f' title="{row["day"]}：{row["total"]} 条，未命中 {row["no_hit"]}"></div>'
+        f'<a class="bar{" b" if row["no_hit"] else ""}" href="{_day_link(row["day"])}"'
+        f' style="height:{max(4, int(row["total"] / max_day * 50))}px"'
+        f' title="{row["day"]}：{row["total"]} 条，未命中 {row["no_hit"]}"></a>'
         for row in trend_days
     )
     todo_items = []
@@ -1647,8 +1807,38 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
         todo_items.append(f'自动答待发 <b>{pending_auto}</b> <a class="btn ghost sm" href="/?tab=auto">查看</a>')
     if not today.get("total"):
         todo_items.append('今天还没有问答；用群里 @ 一次做冒烟')
+    setup_items = []
+    try:
+        llm_ready = bool(getattr(status.config, "llm_api_key", "")) or bool(
+            status.settings.value("llm_config") if status.settings is not None else ""
+        )
+    except Exception:
+        llm_ready = False
+    if not llm_ready:
+        setup_items.append(("配置模型", "填 LLM 提供商与模型，或先放 .env 的 key", "/?tab=settings"))
+    if not status.docs:
+        setup_items.append(("导入文档", "检查 QQBOT_DOCS_ROOT 是否指向 site/docs", "/?tab=system"))
+    if not known:
+        setup_items.append(("选择答疑群", "至少加入一个群白名单，否则不会回复", "/?tab=settings"))
+    if not snap.get("gateway_ready"):
+        setup_items.append(("等待网关", "机器人未连上 QQ 网关，先看日志", "/?tab=log"))
+    setup_html = ""
+    if setup_items:
+        setup_html = (
+            '<div class="panel"><div class="panel-head"><div><h2>开始使用</h2>'
+            "<p>这些项没配好时，群里的表现会像“机器人不在”。</p></div></div>"
+            '<div class="todo">'
+            + "".join(
+                f'<div class="row"><b>{idx}. {html.escape(name)}</b>'
+                f'<span class="muted">{html.escape(desc)}</span>'
+                f'<a class="btn ghost sm" href="{href}">去配置</a></div>'
+                for idx, (name, desc, href) in enumerate(setup_items, 1)
+            )
+            + "</div></div>"
+        )
     overview = (
-        kpis([
+        setup_html
+        + kpis([
             ("网关", '<span class="ok">在线</span>' if snap["gateway_ready"] else '<span class="err">离线</span>'),
             ("今日问答", f'{today.get("total", 0)} <small>条</small>'),
             ("平均耗时", f'{(today.get("avg_ms") or 0) / 1000:.1f}s' if today.get("avg_ms") else "-"),
@@ -1690,6 +1880,12 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
                 since = time.time() - (int(days) - 1) * 86400
                 if days == "1":
                     since = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+            try:
+                if params.get("since"):
+                    since = float(params.get("since"))
+                until = float(params.get("until") or 0)
+            except ValueError:
+                until = 0.0
             limit = 30
             try:
                 offset = max(0, int(params.get("offset") or 0))
@@ -1704,12 +1900,13 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
                     else []
                 )
             total = status.interactions.count(
-                q=q, group=group, status=status_f, since=since,
+                q=q, group=group, status=status_f, since=since, until=until,
                 has_image=has_image, reply_ids=reply_ids,
             )
             items = status.interactions.query(
                 limit=limit, offset=offset, q=q, group=group, status=status_f, since=since,
-                sort=params.get("sort") or "time", has_image=has_image, reply_ids=reply_ids,
+                until=until, sort=params.get("sort") or "time", has_image=has_image,
+                reply_ids=reply_ids,
             )
             qa = (
                 _qa_toolbar(params, total, len(items), known)
@@ -1847,6 +2044,24 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
                     actions,
                 )
             )
+    miss_clusters = status.miss_store.clusters(8) if status.miss_store is not None else []
+    cluster_html = (
+        '<div class="panel"><div class="panel-head"><div><h2>缺口聚类</h2>'
+        "<p>按高频词把未命中归成几类，优先补出现最多的那类文档。</p></div></div>"
+        + (
+            "".join(
+                '<div class="row" style="align-items:flex-start"><b style="min-width:80px">{}</b>'
+                "<div><span class=\"muted\">共 {} 次</span><br>{}</div></div>".format(
+                    html.escape(c["term"]),
+                    c["count"],
+                    "<br>".join(_q(q, 80) for q in c["questions"]),
+                )
+                for c in miss_clusters
+            )
+            or '<div class="muted">暂无可聚类的未命中</div>'
+        )
+        + "</div>"
+    )
     miss = (
         kpis([
             ("累计未命中", str(miss_stats.get("total", 0))),
@@ -1866,6 +2081,7 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
         "<table class=\"compact\"><tr><th>时间</th><th>问题</th><th>状态</th><th>次数</th><th>issue</th><th>操作</th></tr>"
         + ("".join(miss_rows) or '<tr><td colspan=6 class="muted">暂无</td></tr>')
         + "</table></div>"
+        + cluster_html
     )
 
     # 反馈
@@ -1895,8 +2111,37 @@ def render_page(status, tab: str = "overview", params: dict | None = None) -> st
         status.feedback_store.reasons(8) if status.feedback_store is not None else []
     )
     rate_text = "-" if feedback.get("rate") is None else f"{feedback['rate']:.0%}"
+    review_items = (
+        status.feedback_store.review_queue(20) if status.feedback_store is not None else []
+    )
+    review_rows = "".join(
+        "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+            time.strftime("%m-%d %H:%M", time.localtime(r["ts"])),
+            html.escape(str(r["group"])[-6:]),
+            _q(r["question"], 80) or "-",
+            html.escape(r["reason"] or "未归因"),
+            {"done": "已处置", "ignored": "已忽略"}.get(r["state"], "待处理"),
+            '<button class="btn ghost sm" data-group="{}" data-mid="{}" data-voter="{}"'
+            ' onclick="reviewVote(this,\'done\')">已处置</button> '
+            '<button class="btn ghost sm" data-group="{}" data-mid="{}" data-voter="{}"'
+            ' onclick="reviewVote(this,\'ignored\')">忽略</button>'.format(
+                html.escape(r["group"], quote=True),
+                html.escape(r["bot_msg_id"], quote=True),
+                html.escape(r["voter"], quote=True),
+                html.escape(r["group"], quote=True),
+                html.escape(r["bot_msg_id"], quote=True),
+                html.escape(r["voter"], quote=True),
+            ),
+        )
+        for r in review_items
+    )
     feedback_section = (
         kpis([("好评率", rate_text), ("赞", str(feedback.get("up", 0))), ("踩", str(feedback.get("down", 0))), ("已记录回答", str(feedback.get("answered", 0)))])
+        + '<div class="panel"><div class="panel-head"><div><h2>差评复核</h2>'
+        '<p>按原因和处理状态过一遍：确认是文档缺内容就补文档，是答偏了就改检索/提示。</p></div></div>'
+        "<table><tr><th>时间</th><th>群</th><th>问题</th><th>原因</th><th>状态</th><th>处理</th></tr>"
+        + (review_rows or '<tr><td colspan=6 class="muted">暂无差评</td></tr>')
+        + "</table></div>"
         + '<div class="panel"><div class="panel-head"><div><h2>差评原因</h2>'
         '<p>群友点 👎 后回 1-4 归因；用来决定先补哪块文档。</p></div></div><div class="tags">'
         + (

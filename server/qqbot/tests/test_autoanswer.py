@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -71,7 +72,9 @@ class FakeEngine:
         self.calls = []
 
     def answer(self, group, user, question, images=None, **kwargs):
-        self.calls.append({"group": group, "user": user, "question": question, **kwargs})
+        self.calls.append(
+            {"group": group, "user": user, "question": question, "images": images, **kwargs}
+        )
         return Answer(
             self.text,
             {
@@ -100,7 +103,13 @@ def msg(mid, text, user="u1", mentions=None, reference=None):
 
 class QuestionFilterTest(unittest.TestCase):
     def test_positive(self):
-        for text in ("怎么导入源包", "播不了怎么办", "片库怎么添加？", "转码失败怎么排查"):
+        for text in (
+            "怎么导入源包",
+            "播不了怎么办",
+            "片库怎么添加？",
+            "转码失败怎么排查",
+            "这是源的问题还是软件的问题？两个不同的源，下一集出现各一次",
+        ):
             ok, why = is_question(text)
             self.assertTrue(ok, f"{text} -> {why}")
 
@@ -111,6 +120,7 @@ class QuestionFilterTest(unittest.TestCase):
             "这个怎么弄": "too_short",
             "你现在点一下读取，然后看看有没有新的错误出现": "instruction",
             "哈哈": "too_short",
+            "我也遇到过这个问题，重启一下就好了": "no_question",
         }
         for text, expected in cases.items():
             ok, why = is_question(text)
@@ -173,6 +183,31 @@ class AutoAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("自动回答", self.sent[0]["text"])
         actions = [item["action"] for item in self.decisions.recent(10)]
         self.assertIn("sent", actions)
+
+    async def test_image_only_is_buffered(self):
+        auto = self.make()
+        image = msg("m1", "")
+        image["attachments"] = [{"content_type": "image/png", "url": "https://x/a.png"}]
+        auto.consider("g1", image)
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.sent, [])
+        items = self.decisions.recent(10)
+        self.assertTrue(any(item["reason"] == "image_buffered" for item in items))
+
+    async def test_image_before_text_is_sent_to_model(self):
+        engine = FakeEngine()
+        auto = self.make(engine=engine)
+        image = msg("m1", "")
+        image["attachments"] = [{"content_type": "image/png", "url": "https://x/a.png"}]
+        auto.consider("g1", image)
+        auto.consider("g1", msg("m2", "这图里的报错怎么修"))
+        with mock.patch(
+            "meowbot.autoanswer.media.fetch_image_data_urls",
+            return_value=["data:image/png;base64,AAA"],
+        ):
+            await asyncio.sleep(0.05)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(engine.calls[-1]["images"], ["data:image/png;base64,AAA"])
 
     async def test_cancel_when_someone_replies(self):
         auto = self.make()

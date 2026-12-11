@@ -170,6 +170,7 @@ class InteractionStore:
         group: str = "",
         status: str = "",
         since: float = 0.0,
+        until: float = 0.0,
         user: str = "",
         has_image: bool = False,
         reply_ids: list[str] | None = None,
@@ -180,6 +181,9 @@ class InteractionStore:
         if since:
             where.append("ts>=?")
             args.append(float(since))
+        if until:
+            where.append("ts<?")
+            args.append(float(until))
         if group:
             where.append("group_openid=?")
             args.append(group)
@@ -215,13 +219,14 @@ class InteractionStore:
         group: str = "",
         status: str = "",
         since: float = 0.0,
+        until: float = 0.0,
         user: str = "",
         sort: str = "time",
         has_image: bool = False,
         reply_ids: list[str] | None = None,
     ) -> list[dict]:
         sql_where, args = self._filters(
-            q=q, group=group, status=status, since=since, user=user,
+            q=q, group=group, status=status, since=since, until=until, user=user,
             has_image=has_image, reply_ids=reply_ids,
         )
         order = {
@@ -245,12 +250,13 @@ class InteractionStore:
         group: str = "",
         status: str = "",
         since: float = 0.0,
+        until: float = 0.0,
         user: str = "",
         has_image: bool = False,
         reply_ids: list[str] | None = None,
     ) -> int:
         sql_where, args = self._filters(
-            q=q, group=group, status=status, since=since, user=user,
+            q=q, group=group, status=status, since=since, until=until, user=user,
             has_image=has_image, reply_ids=reply_ids,
         )
         try:

@@ -72,6 +72,10 @@ class FeedbackStore:
         cols = {row[1] for row in self._db.execute("PRAGMA table_info(votes)")}
         if "reason" not in cols:
             self._db.execute("ALTER TABLE votes ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
+        if "review_state" not in cols:
+            self._db.execute(
+                "ALTER TABLE votes ADD COLUMN review_state TEXT NOT NULL DEFAULT ''"
+            )
 
     def record_answer(self, group: str, bot_mid: str, question: str, status: str) -> None:
         if not group or not bot_mid:
@@ -253,6 +257,55 @@ class FeedbackStore:
         except sqlite3.Error:
             return []
         return [{"question": r[0], "down": r[1]} for r in rows if r[0]]
+
+    def review_queue(self, limit: int = 30, state: str = "") -> list[dict]:
+        """差评复核队列：👎 + 原因 + 原问题；state 为空时返回待处理与已处理。"""
+        sql = (
+            "SELECT v.group_openid, v.bot_msg_id, v.voter, v.ts, v.reason,"
+            " v.review_state, COALESCE(a.question,''), COALESCE(a.status,'')"
+            " FROM votes v LEFT JOIN answers a"
+            " ON a.group_openid=v.group_openid AND a.bot_msg_id=v.bot_msg_id"
+            " WHERE v.vote='down'"
+        )
+        args: list = []
+        if state:
+            sql += " AND v.review_state=?"
+            args.append(state)
+        sql += " ORDER BY v.ts DESC LIMIT ?"
+        args.append(max(1, min(200, limit)))
+        try:
+            with self._lock:
+                rows = self._db.execute(sql, args).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {
+                "group": row[0],
+                "bot_msg_id": row[1],
+                "voter": row[2],
+                "ts": row[3],
+                "reason": row[4],
+                "state": row[5],
+                "question": row[6],
+                "answer_status": row[7],
+            }
+            for row in rows
+        ]
+
+    def mark_review(self, group: str, bot_mid: str, voter: str, state: str) -> bool:
+        if state not in ("done", "ignored", ""):
+            return False
+        try:
+            with self._lock:
+                cur = self._db.execute(
+                    "UPDATE votes SET review_state=? WHERE group_openid=? AND bot_msg_id=?"
+                    " AND voter=? AND vote='down'",
+                    (state, group, bot_mid, voter),
+                )
+                self._db.commit()
+                return cur.rowcount > 0
+        except sqlite3.Error:
+            return False
 
     def export(self) -> str:
         return json.dumps({"stats": self.stats(), "recent": self.recent(20)}, ensure_ascii=False)

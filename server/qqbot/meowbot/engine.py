@@ -180,15 +180,28 @@ class Engine:
     def _build_query(
         self, question: str, history: list[dict], key: str, rewrite_enabled: bool | None = None
     ) -> str:
+        hint = ""
+        q_low = question.lower()
+        if any(word in q_low for word in ("tv", "电视", "遥控", "大屏", "投影")):
+            hint = "TV 电视 大屏 遥控器"
+        elif any(word in q_low for word in ("ios", "iphone", "ipad", "苹果")):
+            hint = "iOS iPhone iPad"
+        elif any(word in q_low for word in ("安卓", "android", "手机")):
+            hint = "安卓 Android 手机"
+        elif any(word in q_low for word in ("windows", "pc", "电脑", "桌面")):
+            hint = "Windows PC 桌面端"
+        elif any(word in q_low for word in ("飞牛", "fnos", "nas", "docker")):
+            hint = "飞牛 fnOS NAS Docker"
+        base = f"{question} {hint}".strip()
         follow_markers = ("这个", "那个", "它", "上面", "刚才", "还有", "再", "那")
         follow_up = len(question) <= 16 or any(m in question for m in follow_markers)
         if follow_up:
             hits = self.sessions.get_hits(key)
             if hits:
-                return " ".join(hits[:2] + [question])
+                return " ".join(hits[:2] + [base])
             prev = next((m["content"] for m in reversed(history) if m.get("role") == "user"), "")
             if prev:
-                return f"{prev} {question}".strip()
+                return f"{prev} {base}".strip()
         # 没有上下文可借时，短问/口语先改写成检索词（结果缓存，避免重复调用模型）
         rewrite_on = (
             self.config.rewrite_enabled if rewrite_enabled is None else bool(rewrite_enabled)
@@ -202,8 +215,8 @@ class Engine:
                         self._rewrite_cache.pop(next(iter(self._rewrite_cache)))
                     self._rewrite_cache[question] = rewritten
             if rewritten:
-                return f"{rewritten} {question}"
-        return question
+                return f"{rewritten} {base}"
+        return base
 
     def answer(
         self,
@@ -223,7 +236,9 @@ class Engine:
         meta = {"status": "empty", "hits": 0, "top": "", "llm_ms": 0, "images": len(images)}
 
         if not question:
-            return Answer("我在，直接问问题就行（例如：怎么导入源包 / 播不了怎么办）。", meta)
+            if not images:
+                return Answer("我在，直接问问题就行（例如：怎么导入源包 / 播不了怎么办）。", meta)
+            question = "请看一下这张图，告诉我报错或需要处理的问题。"
 
         verdict = safety.check(question)
         if verdict:

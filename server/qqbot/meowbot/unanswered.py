@@ -270,6 +270,65 @@ class MissStore:
             for r in rows
         ]
 
+    def clusters(self, limit: int = 8) -> list[dict]:
+        """未命中按高频二字词粗聚类，用来判断“缺哪一类文档”。"""
+        items = self.recent(60, order="count")
+        import re as _re
+        from collections import Counter
+
+        stop = {"怎么", "如何", "什么", "为什么", "可以", "一个", "这个", "那个", "没有", "不能", "就是"}
+        counts: Counter = Counter()
+        for item in items:
+            grams = {
+                q[i : i + 2]
+                for q in [item["question"]]
+                for i in range(len(q) - 1)
+                if _re.match(r"[\u4e00-\u9fff]{2}", q[i : i + 2])
+            }
+            for gram in grams:
+                if gram not in stop:
+                    counts[gram] += 1
+        out = []
+        for term, _ in counts.most_common(limit):
+            matched = [i for i in items if term in i["question"]]
+            if not matched:
+                continue
+            out.append(
+                {
+                    "term": term,
+                    "count": sum(int(i.get("count") or 1) for i in matched),
+                    "questions": [i["question"] for i in matched[:3]],
+                }
+            )
+        return out
+
+    def search(self, text: str, limit: int = 5) -> list[dict]:
+        """控制台全局搜索：按原文模糊找未命中，按次数排序。"""
+        needle = (text or "").strip()
+        if not needle:
+            return []
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT question, status, count, last_ts, state, norm, ignored FROM misses"
+                    " WHERE question LIKE ? ORDER BY count DESC, last_ts DESC LIMIT ?",
+                    (f"%{needle}%", max(1, min(50, limit))),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        return [
+            {
+                "question": r[0],
+                "status": r[1],
+                "count": r[2],
+                "ts": r[3],
+                "state": r[4],
+                "norm": r[5],
+                "ignored": bool(r[6]),
+            }
+            for r in rows
+        ]
+
     def count_for(self, question: str) -> int:
         """同一规范化问题的累计次数（跨 7 天窗口），用于分级话术。"""
         norm = normalize(question)

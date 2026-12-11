@@ -23,6 +23,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import media
+
 log = logging.getLogger("meowbot.autoanswer")
 
 QUESTION_WORDS = (
@@ -39,6 +41,7 @@ PRODUCT_WORDS = (
     "配置", "设置", "更新", "升级", "备份", "webdav", "docker", "飞牛", "nas",
     "ios", "安卓", "mac", "windows", "播放器", "直播", "缓存", "字幕", "画质",
     "登录", "连接", "搜索", "接口", "插件", "python", "node",
+    "源", "软件", "版本", "线路", "片源", "资源", "报错", "app", "客户端",
 )
 CHAT_WORDS = (
     "哈哈", "hhh", "草", "666", "牛", "收到", "谢谢", "感谢", "辛苦了", "晚安",
@@ -151,6 +154,7 @@ class Candidate:
     raw: dict
     admin: bool = False
     delay: int = 90
+    attachments: list = field(default_factory=list)
     created: float = field(default_factory=time.time)
     task: asyncio.Task | None = None
 
@@ -519,6 +523,8 @@ class AutoAnswerer:
         # 由 MeowClient 注入：async (raw, text, question, status) -> delivery
         self.sender = None
         self._pending: dict[str, Candidate] = {}
+        # 图片消息常与文字分两条发：先到的图先存 180 秒，等下一条文字问题一起交给模型
+        self._images: dict[str, tuple[float, list]] = {}
         self._lock = threading.RLock()
 
     # -- 观察与取消 ---------------------------------------------------------
@@ -596,7 +602,27 @@ class AutoAnswerer:
         author = str(((data or {}).get("author") or {}).get("member_openid") or "")
         mid = str((data or {}).get("id") or "")
         text = _clean((data or {}).get("content"))
-        if not author or author == "bot" or not mid or not text:
+        attachments = list((data or {}).get("attachments") or [])
+        has_image = any(
+            str((item or {}).get("content_type") or "").startswith("image/")
+            or str((item or {}).get("filename") or "").lower().endswith(
+                (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+            )
+            for item in attachments
+            if isinstance(item, dict)
+        )
+        if not author or author == "bot" or not mid:
+            return
+        if not text and not has_image:
+            return
+        if not text and has_image:
+            # 图片单独到达：先记下，等用户补文字（同群 180 秒内有效）；不立刻插话
+            with self._lock:
+                self._images[group] = (time.time(), attachments)
+            self.decisions.record(
+                group=group, user=author, question="[图片]", action="filtered",
+                reason="image_buffered",
+            )
             return
         if self.settings.is_privileged(group, author) and bool(
             self.settings.value("auto_skip_admins", group)
@@ -636,6 +662,11 @@ class AutoAnswerer:
         delay = int(
             self.settings.value("auto_admin_delay" if admin_mentioned else "auto_delay", group)
         )
+        with self._lock:
+            saved = self._images.pop(group, None)
+        images_raw = attachments
+        if saved and time.time() - saved[0] <= 180:
+            images_raw = list(saved[1]) + list(attachments)
         candidate = Candidate(
             group=group,
             mid=mid,
@@ -644,6 +675,7 @@ class AutoAnswerer:
             raw=dict(data or {}),
             admin=admin_mentioned,
             delay=max(0, delay),
+            attachments=images_raw[:4],
         )
         try:
             loop = asyncio.get_running_loop()
@@ -699,13 +731,23 @@ class AutoAnswerer:
                 return
 
         min_score = float(self.settings.value("auto_min_score", group))
+        images: list[str] = []
+        if candidate.attachments:
+            try:
+                images = await asyncio.to_thread(
+                    media.fetch_image_data_urls,
+                    candidate.attachments,
+                    getattr(self.config, "max_images", 1),
+                )
+            except Exception:
+                log.warning("自动答图片下载失败 group=%s", group, exc_info=True)
         try:
             answer = await asyncio.to_thread(
                 self.engine.answer,
                 group,
                 candidate.user,
-                candidate.content,
-                None,
+                candidate.content or ("请看一下这张图，告诉我报错或需要处理的问题。" if images else ""),
+                images or None,
                 count_quota=False,
                 allow_agent=False,
                 session_key=f"auto:{group}:{candidate.user}",
@@ -724,7 +766,7 @@ class AutoAnswerer:
         top = str(meta.get("top") or "")
         min_docs = int(self.settings.value("auto_min_docs", group))
         if status == "no_hit" or (
-            status != "fixed" and (score < min_score or docs < min_docs)
+            not images and status != "fixed" and (score < min_score or docs < min_docs)
         ):
             self.decisions.record(
                 group=group, user=candidate.user, question=candidate.content,
@@ -904,8 +946,17 @@ class AutoAnswerer:
         if not raw:
             return None
         head = raw.split()[0]
-        if head not in ("自动答", "设置"):
+        if head not in ("自动答", "设置", "帮助", "help", "命令"):
             return None
+        if head in ("帮助", "help", "命令"):
+            return (
+                "可用命令（管理员/群主）：\n"
+                "自动答 状态 / 开 / 关 / 影子\n"
+                "自动答 延迟 90 / 上限 10 / 分数 12 / 冷却 600 / 间隔 30 / 字数 900\n"
+                "自动答 接管 开|关 / 重置\n"
+                "设置 图片 开|关 / 阈值 12 / 分段 700 / 检索 4 / 字数 1200\n"
+                "例：@MeowBot 自动答 延迟 60"
+            )
         if not self.settings.is_privileged(group, member):
             return "只有管理员/群主能改自动答疑配置。"
 
