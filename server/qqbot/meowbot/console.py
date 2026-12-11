@@ -247,7 +247,7 @@ code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font
   border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;margin-bottom:12px}
 .toolbar .grow{flex:1 1 220px;min-width:160px}
 .toolbar .count{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}
-input:not([type]),input[type=text],input[type=number],input[type=search],input[type=time],input[type=datetime-local],
+input:not([type]),input[type=text],input[type=password],input[type=number],input[type=search],input[type=time],input[type=datetime-local],
 select,textarea{background:#0a1017;border:1px solid var(--line2);border-radius:8px;color:var(--ink);
   padding:7px 9px;font:13px/1.4 inherit;min-width:0}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(45,212,191,.12)}
@@ -1235,6 +1235,18 @@ window.clearGroup = clearGroup;
 window.saveOwner = saveOwner;
 window.addWhitelist = addWhitelist;
 window.removeWhitelist = removeWhitelist;
+/* 生成 HTML 里的 onclick/onchange 只能看到全局函数；IIFE 内的必须显式导出。 */
+window.resetKey = resetKey;
+window.importConfig = importConfig;
+window.loadAudit = loadAudit;
+window.llmStrategy = llmStrategy;
+window.llmAddProvider = llmAddProvider;
+window.llmDelProvider = llmDelProvider;
+window.llmMove = llmMove;
+window.llmAddModel = llmAddModel;
+window.llmDelModel = llmDelModel;
+window.llmClear = llmClear;
+window.llmTest = llmTest;
 })();
 """
 
