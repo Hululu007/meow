@@ -59,7 +59,7 @@ docker compose logs -f
   /srv/meow-repo            ->  /code/meow:ro
   ```
 
-  `QQBOT_DOCS_ROOT=/docs`、`QQBOT_CODE_ROOTS=/code/meow`。再用 cron 每 10 分钟 `git fetch --depth=1 origin main && git reset --hard origin/main`；提交变化后调控制台的 `index.rebuild`（`X-Meow-Token` + `X-Requested-With: meow`），文档下一条消息就生效。
+  `QQBOT_DOCS_ROOT=/docs`、`QQBOT_CODE_ROOTS=/code/meow`。再用 cron 每 10 分钟 `git fetch --depth=1 origin main && git reset --hard origin/main`；提交变化后调控制台的 `index.rebuild`（`X-Meow-Token` + `X-Requested-With: meow`），文档下一条消息就生效。可直接用 `server/qqbot/scripts/update-docs.sh`（用 `MEOW_REPO` / `MEOW_COMPOSE_DIR` 指路径）。
   这个 clone 是**部署镜像**，不要在里面改文件；它只读挂给容器，写操作只发生在宿主机的定时任务里。
   注意：定时任务只更新文档和代码检索内容，**不会更新正在运行的 bot 代码**；`server/qqbot` 变了仍要重建镜像并重启容器。
 - Docker 隔离的是依赖和文件系统，**不能阻止提示词注入**；这个 bot 的防线仍是无工具能力 + 输入过滤。
