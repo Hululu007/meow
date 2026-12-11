@@ -69,6 +69,39 @@ TV 不受影响。肥猫那版 jar 的 `AppDrama`（干饭/一碗/再来/行动�
 
 ## 三、OECT / Docker 上的源服务
 
+> 两种形态：**镜像内置源**（OECT 当前用法，无挂载）与 **挂载自定义源**
+> （`/vol2/1000/meow-sources` → `/mounted-sources`，整目录覆盖内置）。下面先给当前形态。
+
+### OECT 现状（2026-12-11）
+
+OECT（`192.168.1.20`，aarch64）上的 `meow-sources` 是 **`docker run` 起的单容器**：
+没有 compose 标签、没有挂载，用的是镜像内置源（`/opt/meow-sources/default`）。
+所以**升级源包 = 换镜像**，不是换目录：
+
+```bash
+# 本机构建并推送（版本真源 = default-sources/source-pack.json 的 version）
+./deploy/scripts/build-push-sources.ps1 -User chrplus
+
+# OECT
+docker pull chrplus/meow-sources:<版本>
+docker rm -f meow-sources
+docker run -d --name meow-sources --restart unless-stopped -p 18080:8080 \
+  -e MEOW_SOURCES_BASE=http://192.168.1.20:18080 chrplus/meow-sources:<版本>
+```
+
+★ `MEOW_SOURCES_BASE` 必须保留（原容器就带这个值）：丢了以后 jar 地址按请求 Host
+生成，反代/多网卡场景下可能拼错。
+
+验证（三条都应是新版本）：
+
+```bash
+curl -s http://192.168.1.20:18080/source-pack.json | grep '"version"'
+curl -s -o /dev/null -w '%{http_code}\n' http://192.168.1.20:18080/packs/18no/hgx-sources/index.json
+curl -s http://192.168.1.20:18080/packs/18no/config.all.json | grep -o '"hgxSources": *"[^"]*"'
+```
+
+### 挂载自定义源（可选形态）
+
 源文件放在 `/vol2/1000/meow-sources`，端口 `18080`。主 compose 不含 sources：
 
 ```bash

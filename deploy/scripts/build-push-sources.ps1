@@ -105,8 +105,14 @@ Write-Host "[2/4] 检查远端 tag..." -ForegroundColor Yellow
 $tag = "$image`:$SourcesVersion"
 $exists = $false
 if (-not $Rebuild) {
-    & docker buildx imagetools inspect $tag *> $null
+    # ★ PS5 会把 native stderr 转成 NativeCommandError，配合上面 Stop 时，
+    #   "tag 不存在"（正常业务分支）会直接中断脚本（2026-12-11 实测）。
+    #   临时降级到 Continue，与下面读取 inspect 结果那段同一做法。
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & docker buildx imagetools inspect $tag 2>&1 | Out-Null
     $exists = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevEap
 }
 if ($exists) {
     throw "$tag 已存在。源包内容有更新就升 source-pack.json 的 version；确需重打同版本加 -Rebuild。"
