@@ -161,18 +161,25 @@ TV 端有 DexClassLoader 钩子，重复安装会把钩子顶掉，导致 jar �
 `NativeSources.get(site)` / `CmsSource.invoke` / `isScriptApi(jsApi)`）。
 
 ::: tip JS 脚本的方言边界
-`.js` 源在加载边界会做一次 P0 归一（`server/drpy/host.js` 的 `normalizeSpider` 与
-`QuickJsSpider.NORMALIZE_JS` 同一套判据）：vbox/Fongmi 短名
-（`home/category/detail/search/play/proxy`）→ CatVod `*Content`，并适配
-`detailContent(ids[])`、JSON 字符串返回；同时补 `getProxy` / `joinUrl`，TV 的
-`req` 还额外给 Fongmi 脚本常判的 `code` 字段。TV QuickJS 还会把
-`export default {...}` 转成 `module.exports`、剥掉纯副作用
-`import 'assets://...'`。脚本里引用了 `CryptoJS` / `crypto-js` 时，TV 还会从
-assets 按需加载仓库内的 crypto-js（MIT，约 198KB）成全局 `CryptoJS`，
-所以加密封面代理也能走。
+`.js` 源的兼容层只有一份：`server/drpy/lib/compat.js`（构建期复制到 TV 的
+`assets/js/lib/compat.js`，`deploy/scripts/verify.ps1` 比对 sha256）。它负责
+方言归一（vbox/Fongmi 短名 `home/category/detail/search/play/proxy` →
+CatVod `*Content`）、12 个常用 Fongmi 全局的名字/别名/参数处理
+（`pdfh/pdfa/pd`、`md5X/aesX/desX/rsaX`、`base64`、`joinUrl/getProxy`），
+以及 `req` 的 String 包装与 `buffer` 语义。宿主只提供原语：
 
-这只覆盖「短名 + 基础全局」的脚本；Fongmi 的 `pdfh/pdfa/aesX/md5X` 等宿主工具
-仍未实现，脚本用到时会在对应动作上报错，而不是静默空。
+- Node：cheerio（DOM）、node:crypto、`sync-http`
+- TV：`Parser.java`（jsoup，CatVod Parser 移植）、`Crypto.java`（JDK crypto，
+  Fongmi Crypto 移植）、OkHttp
+
+TV 的 QuickJS 还会把 `export default {...}` 转成 `module.exports`、剥掉纯副作用
+`import 'assets://...'`；引用 `CryptoJS` / `crypto-js` 时从 assets 按需加载
+crypto-js（MIT，约 198KB）成全局。**Java 里不再写任何 JS 逻辑**，避免同一套
+判据在 Node / TV 各写一遍后漂移。
+
+需要模块系统（带绑定的 ESM import、`require()`、`node:`、cheerio/drpy2/npm）
+的源在 TV 上会在 `init` 阶段被识别并明确拒绝，提示「请连接后端（PC/Docker）」，
+不再静默返空；站点 `ext` 可用 `{"runtime":"quickjs"|"node"}` 覆盖探测结果。
 :::
 
 ::: tip 为什么原生源排最前
