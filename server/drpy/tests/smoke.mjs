@@ -104,6 +104,38 @@ async function main() {
   const vx = await vbox.localProxy({ url: 'u' })
   check('vbox localProxy 别名', Array.isArray(vx) && vx[0] === 200, JSON.stringify(vx))
 
+  // iOS 端内（nodejs-mobile）没有全局 fetch：V8 没编 WASM，undici 起不来。
+  // 走 URL 的脚本必须能靠 sync-fetch 兜底，否则整站报 fetch is not defined。
+  //
+  // 服务端必须另起进程：sync-fetch 用 Atomics.wait 阻塞主线程，
+  // 同进程的 http server 永远没机会回包（第一版就踩了这个，报 aborted）。
+  const net = await import('node:net')
+  const { spawn } = await import('node:child_process')
+  const port = await new Promise((res) => {
+    const s = net.createServer()
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port
+      s.close(() => res(p))
+    })
+  })
+  const fixturePath = localPath('../tests/vbox-short-spider.js')
+  const srvCode =
+    'const http=require("http"),fs=require("fs");' +
+    'const t=fs.readFileSync(' + JSON.stringify(fixturePath) + ',"utf8");' +
+    'http.createServer((q,s)=>{s.writeHead(200,{"Content-Type":"text/javascript"});s.end(t)})' +
+    '.listen(' + port + ',"127.0.0.1")'
+  const child = spawn(process.execPath, ['-e', srvCode], { stdio: 'ignore' })
+  const savedFetch = globalThis.fetch
+  try {
+    await new Promise((r) => setTimeout(r, 500))
+    globalThis.fetch = undefined
+    const viaHttp = await loadSpider('http://127.0.0.1:' + port + '/spider.js', '', { req: fakeReq })
+    check('无全局 fetch 时仍能下载 http 脚本', typeof viaHttp.homeContent === 'function')
+  } finally {
+    globalThis.fetch = savedFetch
+    child.kill()
+  }
+
   console.log('')
   console.log('===== ' + pass + '/' + (pass + fail) + ' 通过 =====')
   if (fail > 0) process.exit(1)

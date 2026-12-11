@@ -747,6 +747,29 @@ ${code}
   return exported
 }
 
+/**
+ * 取远端文本（脚本与规则文件共用）。
+ *
+ * ★ iOS 端内没有全局 `fetch`：nodejs-mobile 的 V8 未编 WASM，undici 一加载就抛，
+ *   载荷里干脆换成了桩（见 client/apps/ios/scripts/prepare-drpy-payload.sh）。
+ *   所以这里不能只用 fetch —— 实测 1.5.8 的 iPhone 上整站报
+ *   `{"code":-1,"msg":"fetch is not defined"}`，所有走 URL 的 .js 源全空。
+ *   sync-fetch 与 sandbox.req 是同一套实现，桌面/端内都能跑。
+ */
+async function httpGetText(url, timeoutMs) {
+  if (typeof fetch === 'function') {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!res.ok) throw new Error('HTTP ' + res.status)
+    return await res.text()
+  }
+  const res = fetchSync(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: timeoutMs })
+  if (!res.ok) throw new Error('HTTP ' + res.status)
+  return res.text()
+}
+
 /** 取远端文本（规则文件用）。失败返回 ''，由调用方决定降级。 */
 async function fetchText(url) {
   // 三次尝试：实测 Node 的 TLS 偶发 "socket disconnected before secure
@@ -754,12 +777,7 @@ async function fetchText(url) {
   let lastErr
   for (let i = 0; i < 3; i++) {
     try {
-      const res = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: AbortSignal.timeout(15000),
-      })
-      if (!res.ok) throw new Error('HTTP ' + res.status)
-      const text = await res.text()
+      const text = await httpGetText(url, 15000)
       if (text && text.trim()) return text
       throw new Error('empty body')
     } catch (e) {
@@ -773,9 +791,7 @@ async function fetchText(url) {
 async function fetchScript(api) {
   if (api.startsWith('js:')) return api.substring(3)
   if (/^https?:\/\//i.test(api)) {
-    const res = await fetch(api, { headers: { 'User-Agent': 'Mozilla/5.0' } })
-    if (!res.ok) throw new Error('fetch script HTTP ' + res.status)
-    return await res.text()
+    return await httpGetText(api, 20000)
   }
   // 本地路径：支持绝对路径与相对本目录
   const p = path.isAbsolute(api) ? api : path.join(__dirname, api)
