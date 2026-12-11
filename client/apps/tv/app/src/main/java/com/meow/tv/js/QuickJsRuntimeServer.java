@@ -275,7 +275,13 @@ public final class QuickJsRuntimeServer {
                 if (out == null) out = "{}";
             } catch (Throwable t) {
                 Log.w(TAG, site + "/" + action + " failed", t);
-                out = "{\"code\":-1,\"msg\":" + JSONObject.quote(String.valueOf(t.getMessage())) + "}";
+                /*
+                 * needsNode 是给后端看的结构化标记：QuickJS 判定该源需要模块系统
+                 * 时，后端改发 drpy（node 载荷），而不是把"引擎不够"当"源没数据"。
+                 */
+                boolean needsNode = t instanceof QuickJsSpider.NeedsNodeException;
+                out = "{\"code\":-1" + (needsNode ? ",\"needsNode\":true" : "")
+                        + ",\"msg\":" + JSONObject.quote(String.valueOf(t.getMessage())) + "}";
             }
             Log.i(TAG, site + "/" + action + " " + (System.currentTimeMillis() - t0) + "ms -> " + out.length() + "B");
             write(s, 200, out);

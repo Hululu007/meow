@@ -34,6 +34,14 @@ public class NodeService extends Service {
     /** 端口探测区间：19341 起，最多试 20 个。 */
     private static final int PORT_MIN = RuntimeModuleState.DEFAULT_PORT;
     private static final int PORT_TRIES = 20;
+    /**
+     * drpy 载荷的端口起点。
+     *
+     * <p>19332 是 park/hgx（park-server），19341 起是弹幕；drpy 从 19342 起，
+     * 避免和弹幕探测区间重叠。实际端口写进 node-drpy/port.txt + 状态文件，
+     * 因为 nodejs-mobile 的 node_start 没有 env 参数，不能从 Java 传。
+     */
+    private static final int DRPY_PORT_MIN = 19342;
 
     private Thread worker;
 
@@ -92,6 +100,8 @@ public class NodeService extends Service {
                 state(false, 0, moduleVersion, "没有可用端口（" + PORT_MIN + " 起 20 个都被占）");
                 return;
             }
+            // drpy 的端口单独探测；失败不影响弹幕/park，只是 .js 没有 Node 通道
+            int drpyPort = pickPortFrom(DRPY_PORT_MIN, port);
 
             // 载荷来源优先级（2026-11-13）：
             //   ① 下载目录 files/danmu-payload/<ver>（更新中心/运行时分区装的，可独立升级）
@@ -144,6 +154,43 @@ public class NodeService extends Service {
                     android.util.Log.w("MeowNode", "park payload cleanup failed", t);
                 }
                 unpackZipTo("node-payload-park.zip", parkDir);
+                /*
+                 * drpy 载荷（2026-12-11）：普通 `.js` 源的 Node 执行通道。
+                 *
+                 * 和 park 一样每次启动重解（引擎随 APK 升级，旧判据会让设备停在
+                 * 上一版）；端口由 Java 探测后写 node-drpy/port.txt ——
+                 * nodejs-mobile 的 node_start 没有 env 参数，不能从 Java 传环境变量。
+                 * 失败只影响 .js 的 Node 通道，QuickJS/弹幕/park 不受影响。
+                 */
+                if (drpyPort > 0) {
+                    File drpyDir = new File(payload, "node-drpy");
+                    try {
+                        if (drpyDir.isDirectory()) {
+                            File[] olds = drpyDir.listFiles();
+                            if (olds != null) {
+                                for (File old : olds) deleteTree(old);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        android.util.Log.w("MeowNode", "drpy payload cleanup failed", t);
+                    }
+                    File drpyOk = unpackZipTo("node-payload-drpy.zip", drpyDir);
+                    if (drpyOk != null) {
+                        try (FileOutputStream fos = new FileOutputStream(new File(drpyDir, "port.txt"))) {
+                            fos.write(String.valueOf(drpyPort).getBytes("UTF-8"));
+                        } catch (Throwable t) {
+                            android.util.Log.w("MeowNode", "write drpy port failed", t);
+                        }
+                        RuntimeModuleState.put(this, "drpyPort", drpyPort);
+                        android.util.Log.i("MeowNode", "drpy payload -> " + drpyDir + " (port " + drpyPort + ")");
+                    } else {
+                        RuntimeModuleState.put(this, "drpyPort", 0);
+                        android.util.Log.w("MeowNode", "drpy payload missing/broken; .js stays on QuickJS");
+                    }
+                } else {
+                    RuntimeModuleState.put(this, "drpyPort", 0);
+                    android.util.Log.w("MeowNode", "no free drpy port; .js stays on QuickJS");
+                }
                 copyAsset("meow-entry.cjs", new File(payload, "meow-entry.cjs"));
                 script = new File(payload, "meow-entry.cjs");
             } else {
@@ -210,8 +257,14 @@ public class NodeService extends Service {
      * 仍有微小竞态，但比起"写死端口必炸"，这个窗口可以接受。
      */
     private int pickPort() {
+        return pickPortFrom(PORT_MIN, 0);
+    }
+
+    /** 从 min 起找一个能绑 127.0.0.1 的端口；skip 用来避开已分配给别的服务的端口 */
+    private int pickPortFrom(int min, int skip) {
         for (int i = 0; i < PORT_TRIES; i++) {
-            int p = PORT_MIN + i;
+            int p = min + i;
+            if (p == skip) continue;
             try (ServerSocket s = new ServerSocket()) {
                 s.setReuseAddress(true);
                 s.bind(new InetSocketAddress("127.0.0.1", p));

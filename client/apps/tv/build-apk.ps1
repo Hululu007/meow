@@ -184,6 +184,7 @@ $apkZip = [IO.Compression.ZipFile]::OpenRead($apk)
 try {
     $inApk = @($apkZip.Entries | Where-Object { $_.FullName -eq 'assets/spider.jar' }).Count -gt 0
     $parkInApk = @($apkZip.Entries | Where-Object { $_.FullName -eq 'assets/node-payload-park.zip' }).Count -gt 0
+    $drpyInApk = @($apkZip.Entries | Where-Object { $_.FullName -eq 'assets/node-payload-drpy.zip' }).Count -gt 0
 } finally { $apkZip.Dispose() }
 if ($hasBundledJar -and -not $inApk) {
     throw "APK 自检失败：源目录有 assets/spider.jar，但包内没有（gradle 合并丢了）"
@@ -203,6 +204,16 @@ if ($parkInApk) {
     Write-Host 'APK 自检：assets/node-payload-park.zip 在包内'
 } else {
     Write-Host 'APK 自检：缺 node-payload-park.zip —— TV 端 park: 源不可用（先跑 build-park-payload.ps1）' -ForegroundColor Yellow
+}
+# drpy 载荷：缺了不阻断构建（.js 回落 QuickJS），但需要模块系统的源会失败。
+$drpySrc = Join-Path $tvDir 'app\src\main\assets\node-payload-drpy.zip'
+if ((Test-Path $drpySrc) -and -not $drpyInApk) {
+    throw "APK 自检失败：源目录有 node-payload-drpy.zip，但包内没有（gradle 合并丢了）"
+}
+if ($drpyInApk) {
+    Write-Host 'APK 自检：assets/node-payload-drpy.zip 在包内'
+} else {
+    Write-Host 'APK 自检：缺 node-payload-drpy.zip —— TV 无 Node .js 通道（先跑 build-drpy-payload.ps1）' -ForegroundColor Yellow
 }
 $sw.Stop()
 $sizeMb = [math]::Round((Get-Item $apk).Length / 1MB, 1)

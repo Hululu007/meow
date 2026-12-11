@@ -838,7 +838,14 @@ ${code}
        * 所以必须把取值逻辑拼进同一个函数体（在外面读不到）。
        * 实测上游 vbox-Ai/api 的 sources/js/*.js 全是这种形态。
        */
-      const wrapped = vm.runInContext(`(function(__req){${source}
+      /*
+       * ★ 这里必须用 `code`（已 convertEsm/compatPatch），不能用原始 `source`。
+       * 踩过（2026-12-11 TV Node 通道实测）：vbox 形态 + 顶层 `import` 的源，
+       * 第一段（code）能跑通但只声明了函数作用域的 `var spider`，导出为空 →
+       * 走到这里；用原始 source 会再撞 `Cannot use import statement outside
+       * a module`，整站失败。Node 端本来支持 ESM，没理由在兜底路径丢掉转换。
+       */
+      const wrapped = vm.runInContext(`(function(__req){${code}
 ; if (typeof __JS_SPIDER__!=='undefined' && __JS_SPIDER__) return __JS_SPIDER__;
 ; if (typeof spider!=='undefined' && spider) {
 ;   return typeof spider.__jsEvalReturn==='function' ? spider.__jsEvalReturn() : spider;
