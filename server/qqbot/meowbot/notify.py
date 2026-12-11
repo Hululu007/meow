@@ -62,7 +62,8 @@ def _notes(packages: dict) -> list[str]:
             continue
         lines = [line.strip() for line in desc.splitlines() if line.strip()]
         lines = [re.sub(r"^\d+[.、]\s*", "", line) for line in lines]
-        return lines[:6]
+        # 上限跟 CHANGELOG 的 10 条对齐：截断太短会让群里看到的条目比应用内少。
+        return lines[:10]
     return []
 
 
