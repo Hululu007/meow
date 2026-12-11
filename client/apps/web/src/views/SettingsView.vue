@@ -5987,9 +5987,20 @@ const availablePlugins = computed(() => {
 /** 已装插件是否有新版 */
 function updateFor(id: string): RemotePlugin | null {
   const remote = remoteList.value.find((e) => e.id === id)
-  const local = installedMap.value[id]
-  if (!remote || !local) return null
-  return compareVer(remote.version, local.version) > 0 ? remote : null
+  /*
+   * 本地版本优先取磁盘 manifest，安装记录只作兜底。
+   *
+   * 记录（plugins.d/installed.json）只在走安装器时写入；手工换包、卸载后
+   * 拷回目录、dev 实例与正式版同时跑（整份覆盖写）都会让记录缺失或过期。
+   * 原来只认记录，结果「目录在、记录不在」的插件永远不提示更新（实测：
+   * 手工维护过的 apiserver 一直卡在旧版本且没有任何升级入口）。
+   * manifest 每次 discover 都从磁盘读，能反映实际装的是什么。
+   */
+  const localVer =
+    plugins.value.find((p) => p.id === id && p.installed)?.version ||
+    installedMap.value[id]?.version
+  if (!remote || !localVer) return null
+  return compareVer(remote.version, localVer) > 0 ? remote : null
 }
 
 function compareVer(a: string, b: string): number {
