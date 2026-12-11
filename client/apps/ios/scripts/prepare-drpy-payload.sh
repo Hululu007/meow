@@ -77,18 +77,17 @@ if [ "$SIZE_KB" -gt 26624 ]; then
   exit 3
 fi
 
-# 版本标记：载荷源码、package-lock 与脚本任一变化都要重拷。
+# 版本标记：**按载荷产物内容**算，不按源码清单算。
 #
-# ★ 必须把 host.js 等**被拷进载荷的源码**算进来：只哈希 package-lock + 脚本时，
-#   改了 host.js 版本号不变 → installDrpyIfNeeded 判定"已是最新"→ 用户装新包
-#   仍跑 Documents 里的旧 host.js。实测 1.5.8 修 fetch 兜底后 iPhone 仍报
-#   `fetch is not defined`，就是这个原因（NodeBridge.swift installDrpyIfNeeded）。
-H=$( { cat "$SRC/package-lock.json" "$0" \
-        "$SRC/server.js" "$SRC/host.js" "$SRC/worker.js" \
-        "$SRC/sync-http.js" "$SRC/sync-http-worker.js" \
-        "$SRC/park-engine.js" "$SRC/park-host.js"
-      find "$SRC/lib" -type f 2>/dev/null | sort | xargs cat 2>/dev/null
-    } | { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi } | cut -d' ' -f1 )
+# ★ 只哈希 package-lock + 脚本时，改了 host.js 版本号不变 → App 判定"已是最新"
+#   → 用户装新包仍跑 Documents 里的旧 host.js。实测 1.5.8 修 fetch 兜底后
+#   iPhone 仍报 `fetch is not defined`（NodeBridge.swift installDrpyIfNeeded）。
+# ★ 也不用"手工列源文件"：新增文件忘了加进清单同样会漏。这里直接对整个产物树
+#   取哈希（排除标记本身），清单增删自动覆盖。
+H=$( cd "$OUT" && find . -type f ! -name '.payload-version' -print0 \
+      | xargs -0 shasum -a 256 2>/dev/null \
+      | LC_ALL=C sort \
+      | shasum -a 256 | cut -d' ' -f1 )
 echo "drpy-${H:0:16}" > "$OUT/.payload-version"
 
 echo "[drpy] OK $(du -sh "$OUT" | cut -f1)（未裁基线 19MB）-> $OUT"

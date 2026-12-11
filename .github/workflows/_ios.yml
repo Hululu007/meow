@@ -186,23 +186,27 @@ jobs:
           done
           [ "$(stat -f%z "$M")" -lt 110000000 ] || { echo "::error title=trim::modules 仍然过大"; exit 1; }
 
-      # 端内 Node 运行时（nodejs-mobile，52MB 动态库）+ 弹幕载荷（danmu_api，~40MB）
-      # + JS 源载荷（drpy，裁后 ~7.4MB）
-      - name: Cache node runtime + payloads
+      # 端内 Node 运行时（nodejs-mobile，52MB 动态库）。
+      #
+      # ★ 只缓存运行时本体，**载荷（danmu-api / drpy）不缓存**：
+      #   载荷的 .payload-version 是内容哈希，若命中旧缓存，旧载荷连同旧标记会
+      #   原样打进 IPA，设备端判定"已是最新"就不重拷 —— 等于修复永远送不到。
+      #   实测 1.5.8：key 里没有 server/drpy/*.js，改了 host.js 也命中旧缓存。
+      #   载荷备料成本可接受（drpy npm ci 约 20s + danmu 12MB 下载）。
+      - name: Cache node runtime
         id: nodepayload
         uses: actions/cache@v4
         with:
-          path: |
-            client/apps/ios/build/node
-            client/apps/ios/build/danmu-api
-            client/apps/ios/build/drpy
-          key: ios-node-danmu-${{ hashFiles('client/apps/ios/scripts/prepare-node-runtime.sh', 'client/apps/ios/scripts/prepare-danmu-payload.sh', 'client/apps/ios/scripts/prepare-drpy-payload.sh', 'server/drpy/package-lock.json') }}
+          path: client/apps/ios/build/node
+          key: ios-node-runtime-${{ hashFiles('client/apps/ios/scripts/prepare-node-runtime.sh') }}
 
-      - name: Prepare Node runtime + payloads
+      - name: Prepare Node runtime
         if: steps.nodepayload.outputs.cache-hit != 'true'
+        run: bash client/apps/ios/scripts/prepare-node-runtime.sh
+
+      - name: Prepare payloads (danmu + drpy)
         run: |
           set -euo pipefail
-          bash client/apps/ios/scripts/prepare-node-runtime.sh
           bash client/apps/ios/scripts/prepare-danmu-payload.sh
           bash client/apps/ios/scripts/prepare-drpy-payload.sh
 
