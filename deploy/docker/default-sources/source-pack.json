@@ -1,9 +1,9 @@
 {
   "schema": "meow-source-pack/1",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "entry": "config.all.json",
   "primaryRuntime": "dex",
-  "generatedAt": "2026-12-10T10:31:10Z",
+  "generatedAt": "2026-12-11T06:31:47Z",
   "rulesVersion": 1,
   "profiles": {
     "all": {
@@ -84,6 +84,13 @@
       "bytes": 1070203,
       "md5": "c46facad4c413b8e959aeedb1413e1ba",
       "sha256": "6764f7b3ff24c51e12f2235bc2b53e4ea777b1fbb09ac5aa33564b04e0b4c08b"
+    },
+    {
+      "name": "packs/18no/hgx-sources/com.zaka.hsck.json",
+      "role": "hgx-source-pack",
+      "bytes": 22306,
+      "md5": "10d6cb5876a91a33ab88f12298cefd32",
+      "sha256": "5127313f2314a50695a58a254ffc98536c5fbfe0644ce943756fd3c9481883e3"
     }
   ],
   "depot": {
