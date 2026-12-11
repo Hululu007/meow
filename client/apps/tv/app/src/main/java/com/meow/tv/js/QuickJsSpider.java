@@ -57,6 +57,10 @@ public final class QuickJsSpider {
     private static final long EVAL_TIMEOUT_MS = 30_000;
     /** compat.js 与 assets 的路径（构建期由 deploy/scripts/sync-compat.ps1 同步） */
     private static final String COMPAT_ASSET = "js/lib/compat.js";
+    /** QuickJS 内存上限（字节）：96MiB，正常源远低于它，洪泛脚本会先报 OOM */
+    private static final long MEMORY_LIMIT_BYTES = 96L << 20;
+    /** QuickJS 栈上限（字节）：1MiB，足够深递归的解析器，又能挡住无限递归 */
+    private static final long STACK_LIMIT_BYTES = 1L << 20;
     /**
      * 已判定「必须 Node」的源，key = api + ext。
      *
@@ -101,6 +105,21 @@ public final class QuickJsSpider {
         boolean needCrypto = source.contains("CryptoJS") || source.contains("crypto-js");
         ctx = new QuickJS(() -> System.loadLibrary("quickjs-wrapper"));
         try {
+            /*
+             * 内存/栈限额：参数是 JS_SetMemoryLimit / JS_SetMaxStackSize 的字节数。
+             * 不设限额时一个死循环式的 JSON 拼接就能把 :spider 吃到 dalvik 上限
+             * （实测设备 dalvikHeapLimitMB=192），网关进程被 LMK 杀掉后表现为
+             * "源没数据"，用户看不出根因。
+             *
+             * 96MiB 是给正常源的余量：单页 HTML/JSON 通常 <2MiB，压缩后的
+             * 播放列表更小；真撞上限说明源自己在做内存洪泛，该失败就该报错。
+             * 失败只记日志不阻断 init——限额是保护，不是功能前提。
+             */
+            try {
+                ctx.setLimits(MEMORY_LIMIT_BYTES, STACK_LIMIT_BYTES).get(5, TimeUnit.SECONDS);
+            } catch (Throwable t) {
+                Log.w(TAG, "setLimits ignored: " + t);
+            }
             // bind 要在 owner 线程跑，但 bind() 内部会 submit；逐个 join 保证顺序
             ctx.bind("print", args -> {
                 Log.i(TAG, joinArgs(args));

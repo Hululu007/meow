@@ -114,6 +114,7 @@ Check '全库脚本已被清单覆盖' {
         'server\host\dev-clean.ps1',       # 回收开发实例/孤儿兜底（见 AGENTS §5.4）
         'server\serve-release.ps1',
         'server\serve-update-test.ps1',   # 本地测「应用在线更新」：造一份假版本清单，不发版
+        'server\qqbot\run.ps1',            # QQ 机器人本地守护（自带 .venv/Dockerfile，不属于发版链路）
         'deploy\scripts\verify.ps1',       # 本脚本
         'deploy\scripts\fetch-dex2jar.ps1', # 拉取本机 dex2jar 工具链（产物 gitignore，不发版）
         'deploy\scripts\build-plugins.ps1', # 插件单链路入口

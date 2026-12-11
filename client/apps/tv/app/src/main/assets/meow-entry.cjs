@@ -36,7 +36,16 @@ const { pathToFileURL } = require('url')
     if (!process.env.PARKRT_SOURCES) {
       process.env.PARKRT_SOURCES = path.join(__dirname, '..', 'gateway', 'park-sources')
     }
+    // HGhubX 包与状态：包由 Java 的 syncHgxSources 落盘，storage 落在 gateway/hgx-state
+    // （持久、和配置同目录，清数据/备份都跟 config 走）。
+    if (!process.env.HGXRT_SOURCES) {
+      process.env.HGXRT_SOURCES = path.join(__dirname, '..', 'gateway', 'hgx-sources')
+    }
+    if (!process.env.HGXRT_STATE) {
+      process.env.HGXRT_STATE = path.join(__dirname, '..', 'gateway', 'hgx-state')
+    }
     console.log('[entry] park sources -> ' + process.env.PARKRT_SOURCES)
+    console.log('[entry] hgx sources -> ' + process.env.HGXRT_SOURCES)
     const park = path.join(__dirname, 'node-park', 'park-server.js')
     if (fs.existsSync(park)) {
       await import(pathToFileURL(park).href)

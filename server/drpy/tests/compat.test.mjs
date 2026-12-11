@@ -96,6 +96,14 @@ async function main() {
     compat.detectRuntime("import 'assets://js/lib/cheerio.min.js'").runtime === 'node')
   check('crypto-js 副作用 import → quickjs',
     compat.detectRuntime("import 'assets://js/lib/crypto-js.js'").runtime === 'quickjs')
+  // 误判面（实测 .77 之前会把这些源拒成 node）：注释、字符串文案、对象属性、动态 import
+  check('注释里的 require 不算', compat.detectRuntime("// require('cheerio')\nvar s={h:function(){}}").runtime === 'quickjs')
+  check('块注释里的 import 不算', compat.detectRuntime("/* import x from 'cheerio' */var s={}").runtime === 'quickjs')
+  check('字符串文案里的 require 不算',
+    compat.detectRuntime('var t="please require(\'x\')";var s={}').runtime === 'quickjs')
+  check('对象属性 .require 不算', compat.detectRuntime("var o={require:function(){}};o.require('x')").runtime === 'quickjs')
+  check('动态 import → node', compat.detectRuntime("import('cheerio').then(function(){})").runtime === 'node')
+  check('URL 里的 // 不当注释', compat.detectRuntime('var u="http://a/b";var s={}').runtime === 'quickjs')
 
   // ---------------------------------------------------------------- pdfh/pdfa 规则
   // 与 TV 的 Java Parser（CatVod 移植）对齐；同一组规则在两端应得到同样结果。

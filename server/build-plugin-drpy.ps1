@@ -24,7 +24,10 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 # ★ park-engine.js / park-host.js 必须在清单里（Park 引擎并入 drpy）。
 # 漏了它们包能打出来、.js 源照常跑，但 `park:` 前缀的源全部报
 # `Cannot find module './park-engine'`。linkedom 依赖随 package.json 进包。
-foreach ($f in @('server.js', 'worker.js', 'host.js', 'park-engine.js', 'park-host.js', 'package.json', 'package-lock.json', 'README.md')) {
+# ★ hgx-engine.js / hgx-host.js 同理（HGhubX v1 引擎），漏了 `hgx:` 源全报
+# `Cannot find module './hgx-engine'`。
+foreach ($f in @('server.js', 'worker.js', 'host.js', 'park-engine.js', 'park-host.js',
+                 'hgx-engine.js', 'hgx-host.js', 'package.json', 'package-lock.json', 'README.md')) {
     if (-not (Test-Path (Join-Path $src $f))) {
         throw "缺少必需文件：$f（drpy 插件打不全会静默丢源）"
     }

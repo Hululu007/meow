@@ -121,9 +121,29 @@ public class NodeService extends Service {
                  * 失败只影响 park（.js 源仍走 QuickJS），不带走弹幕。
                  */
                 File parkDir = new File(payload, "node-park");
-                if (!new File(parkDir, "park-server.js").isFile()) {
-                    unpackZipTo("node-payload-park.zip", parkDir);
+                /*
+                 * ★ 每次启动都重解，不能只判 "park-server.js 在不在"。
+                 *
+                 * 踩过（2026-12-11，HGhubX 真机验证）：引擎文件是随 APK 升级的，
+                 * 但旧判据让设备上一直留着**上一版**的 park-server.js ——
+                 * 新加的 `hgx:` 分支在节点侧不存在，`hgx:` 请求被当成 park key，
+                 * 报"源不存在: <站点>"，而 Java 侧路由完全正常，极难看出是载荷旧了。
+                 * 整包 0.81MB，解压 <100ms，每次覆盖最省心。
+                 */
+                try {
+                    if (parkDir.isDirectory()) {
+                        File[] olds = parkDir.listFiles();
+                        if (olds != null) {
+                            for (File old : olds) {
+                                // node_modules 也一起清：引擎升级可能带依赖版本变化
+                                deleteTree(old);
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w("MeowNode", "park payload cleanup failed", t);
                 }
+                unpackZipTo("node-payload-park.zip", parkDir);
                 copyAsset("meow-entry.cjs", new File(payload, "meow-entry.cjs"));
                 script = new File(payload, "meow-entry.cjs");
             } else {
@@ -241,6 +261,21 @@ public class NodeService extends Service {
      * wrapper 在 payload 根，用相对路径 require 即可，不需要跨进程传环境变量
      * （nodejs-mobile 的 node_start 没有 env 参数）。
      */
+    /** 递归删除（只用于 node-park 载荷目录；失败只记日志）。 */
+    private static void deleteTree(File f) {
+        if (f == null) return;
+        try {
+            File[] kids = f.listFiles();
+            if (kids != null) {
+                for (File k : kids) deleteTree(k);
+            }
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        } catch (Throwable ignored) {
+            /* 删不掉就留着，unpack 会覆盖同名文件 */
+        }
+    }
+
     private File unpackZipTo(String assetName, File dir) {
         try {
             if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) return null;

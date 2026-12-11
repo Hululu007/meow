@@ -256,7 +256,10 @@ public final class HealthRoutes {
         // 环境不支持：配置缺失、运行时没接
         if (e.contains("jsRuntime 未配置") || e.contains("jsRuntime not configured")
                 || e.contains("cannot load spider") || e.contains("ClassNotFoundException")
-                || e.contains("ext 为空") || e.contains("ext missing")) {
+                || e.contains("ext 为空") || e.contains("ext missing")
+                // HGhubX 里需要浏览器取页（browserFetch）的包：v1 明确不支持，
+                // 这类失败是"环境不支持"，不该累计源站故障
+                || e.contains("需要浏览器取页")) {
             return Kind.UNSUPPORTED;
         }
         if (e.contains("timeout") || e.contains("Timeout") || e.contains("Timed out")) return Kind.TIMEOUT;

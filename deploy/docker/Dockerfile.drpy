@@ -17,6 +17,9 @@ COPY server/drpy/server.js server/drpy/host.js server/drpy/worker.js ./
 # Park 引擎（Hentai-Park 插件宿主）：`park:` 前缀的源在本进程内执行，
 # 源脚本运行时按 PARKRT_SOURCE_BASE 从源镜像拉取，镜像里不带源。
 COPY server/drpy/park-engine.js server/drpy/park-host.js ./
+# HGhubX 引擎：`hgx:` 前缀的源包在本进程内跑（vm + host 原语）。
+# 包按 HGXRT_SOURCE_BASE 从源镜像拉取；状态目录用 HGXRT_STATE（compose 挂卷）。
+COPY server/drpy/hgx-engine.js server/drpy/hgx-host.js ./
 # 可选的自托管资产（assets://js/lib/*）；没有就退到 npm 同名包
 COPY server/drpy/lib ./lib
 
@@ -28,6 +31,9 @@ ENV DRPY_BIND=0.0.0.0
 ENV DRPY_STRIP_REMOTE=1
 # Park 源脚本 base：默认指向 compose 里的源镜像服务名
 ENV PARKRT_SOURCE_BASE=http://meow-sources:8080/packs/18no/park-sources
+# HGhubX 源包 base / 状态目录（storage 落这里，重启不丢）
+ENV HGXRT_SOURCE_BASE=http://meow-sources:8080/packs/18no/hgx-sources
+ENV HGXRT_STATE=/data/hgx-state
 
 EXPOSE 9330
 

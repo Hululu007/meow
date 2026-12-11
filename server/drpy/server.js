@@ -307,6 +307,8 @@ function authorized(req) {
 
 // Park 引擎：源脚本跟源链走（PARKRT_SOURCE_BASE），引擎随本进程启动即具备
 const parkEngine = require('./park-engine')
+// HGhubX 引擎：包跟源链走（HGXRT_SOURCE_BASE / HGXRT_SOURCES），与 Park 共用进程
+const hgxEngine = require('./hgx-engine')
 
 const server = http.createServer(async (req, res) => {
   const started = Date.now()
@@ -402,6 +404,21 @@ const server = http.createServer(async (req, res) => {
       stat.ok++
       if (process.env.DRPY_DEBUG === '1') {
         console.log(`[drpy] park ${site}/${action} -> ${String(text).length}B`)
+      }
+      send(res, 200, text || '{}')
+      return
+    }
+    /*
+     * hgx: 前缀 = HGhubX v1 源包（manifest + 内联 code），B 方案的第三个引擎。
+     * 与 park 一样不进 worker：包代码要在自己的 vm 上下文里跑（引擎内部限时），
+     * 塞进规则 worker 会互相污染全局与超时语义。
+     */
+    if (api.startsWith('hgx:')) {
+      const out = hgxEngine.handle(api.slice(4), action, body)
+      text = typeof out === 'string' ? out : JSON.stringify(out)
+      stat.ok++
+      if (process.env.DRPY_DEBUG === '1') {
+        console.log(`[drpy] hgx ${site}/${action} -> ${String(text).length}B`)
       }
       send(res, 200, text || '{}')
       return

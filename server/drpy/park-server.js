@@ -13,6 +13,7 @@
 
 const http = require('http')
 const parkEngine = require('./park-engine')
+const hgxEngine = require('./hgx-engine')
 
 const PORT = Number(process.env.PARK_PORT || 19332)
 const BIND = process.env.PARK_BIND || '127.0.0.1'
@@ -67,7 +68,15 @@ const server = http.createServer(async (req, res) => {
   if (parts.length !== 2) return sendJson(res, 404, { code: -1, msg: 'use POST /{site}/{action}' })
   const [site, action] = parts
   const api = decodeURIComponent(req.headers['x-drpy-api'] || '')
-  const key = api.startsWith('park:') ? api.slice(5) : site
+  /*
+   * 同一个端口服务两个引擎：
+   *   park:<key>  → Park 源脚本（park-sources/<key>.js）
+   *   hgx:<id>    → HGhubX v1 源包（hgx-sources/<id>.json）
+   * 两者都由本进程承载，TV/iOS 的网关把 parkRuntimeAddr / hgxRuntimeAddr
+   * 都写到这个端口（见 GatewayServer.ensureParkRuntime）。
+   */
+  const isHgx = api.startsWith('hgx:')
+  const key = api.startsWith('park:') ? api.slice(5) : (isHgx ? api.slice(4) : site)
 
   let raw = ''
   for await (const chunk of req) raw += chunk
@@ -79,6 +88,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    if (isHgx) {
+      // 引擎内部有 7s 动作超时（见 hgx-engine），这里不再包一层，避免双重超时文案
+      const out = hgxEngine.handle(key, action, body)
+      return sendJson(res, 200, out)
+    }
     const out = await withTimeout(parkEngine.handle(key, action, body), REQ_TIMEOUT_MS, action)
     return sendJson(res, 200, out)
   } catch (e) {

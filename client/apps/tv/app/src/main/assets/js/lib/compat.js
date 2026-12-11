@@ -248,7 +248,17 @@
     g.pdf = g.pdfa
     g.pd = typeof h.pd === 'function' ? h.pd : g.pdfh
 
-    g.__meowCompat = { version: VERSION, normalizeSpider: normalizeSpider, detectRuntime: detectRuntime }
+    // ★ 必须保留 install / wrapReq 自身：TV 的 QuickJsSpider 是
+    //   `install(...)` 之后紧跟 `req = __meowCompat.wrapReq(req)`，
+    //   install 里若把它换成精简对象，第二步就 TypeError: not a function，
+    //   于是 req 没被包装（实测 .77）。
+    g.__meowCompat = {
+      version: VERSION,
+      install: install,
+      wrapReq: wrapReq,
+      normalizeSpider: normalizeSpider,
+      detectRuntime: detectRuntime
+    }
     return g
   }
 
@@ -315,11 +325,86 @@
     'node-html-parser',
   ]
 
+  /**
+   * 去掉行/块注释，字符串原样保留（import 的模块名就在字符串里）。
+   *
+   * 逐字符扫而不是用正则：`http://…` 里的 `//` 会被朴素正则当成行注释切掉，
+   * 而源里 URL 遍地都是。
+   */
+  function stripComments(src) {
+    var out = ''
+    var q = ''
+    for (var i = 0; i < src.length; i++) {
+      var c = src.charAt(i)
+      var n = src.charAt(i + 1)
+      if (q) {
+        out += c
+        if (c === '\\') {
+          if (i + 1 < src.length) out += src.charAt(++i)
+          continue
+        }
+        if (c === q) q = ''
+        continue
+      }
+      if (c === '"' || c === "'" || c === '`') {
+        q = c
+        out += c
+        continue
+      }
+      if (c === '/' && n === '/') {
+        while (i < src.length && src.charAt(i) !== '\n') i++
+        out += '\n'
+        continue
+      }
+      if (c === '/' && n === '*') {
+        i += 2
+        while (i < src.length && !(src.charAt(i) === '*' && src.charAt(i + 1) === '/')) i++
+        i++
+        out += ' '
+        continue
+      }
+      out += c
+    }
+    return out
+  }
+
+  /** 把字符串/模板字面量的内容抹掉（保留引号），只留可执行的代码骨架。 */
+  function stripStrings(src) {
+    var out = ''
+    var q = ''
+    for (var i = 0; i < src.length; i++) {
+      var c = src.charAt(i)
+      if (q) {
+        if (c === '\\') {
+          i++
+          continue
+        }
+        if (c === q) {
+          q = ''
+          out += c
+        }
+        continue
+      }
+      if (c === '"' || c === "'" || c === '`') {
+        q = c
+        out += c
+        continue
+      }
+      out += c
+    }
+    return out
+  }
+
   function detectRuntime(source) {
-    var s = String(source == null ? '' : source)
+    var s = stripComments(String(source == null ? '' : source))
+    // 「真的调了 require」要在去掉字符串之后判断：源里的提示文案
+    // （"请先 require('x')"）会把本可跑的 vbox 源误判成 node。
+    var flat = stripStrings(s)
     if (/(^|[;}\s])import\s+[^'"]*from\s*['"]/.test(s)) return { runtime: 'node', reason: 'esm-import' }
-    if (/\brequire\s*\(\s*['"]/.test(s)) return { runtime: 'node', reason: 'require' }
+    if (/(^|[^.\w$])require\s*\(/.test(flat)) return { runtime: 'node', reason: 'require' }
     if (/\bnode:/.test(s)) return { runtime: 'node', reason: 'node-builtin' }
+    // QuickJS 的 wrapper 没有动态 import：写成 import('npm包') 的源只能走 Node
+    if (/(^|[;{}\s])import\s*\(\s*['"]/.test(s)) return { runtime: 'node', reason: 'dynamic-import' }
     var re = /import\s*['"]([^'"]+)['"]/g
     var m
     while ((m = re.exec(s))) {

@@ -6322,7 +6322,9 @@ public class ApiServer {
                 || a.startsWith("js:") || a.startsWith("node:")
                 || a.endsWith(".py") || a.startsWith("py:")
                 // Hentai-Park 源（drpy 内置 Park 引擎）：`park:<key>` 指源镜像上的 <key>.js
-                || a.startsWith("park:");
+                || a.startsWith("park:")
+                // HGhubX v1 源包（drpy 内置 HGhubX 引擎）：`hgx:<manifest.id>`
+                || a.startsWith("hgx:");
     }
 
     /**
@@ -6821,6 +6823,24 @@ public class ApiServer {
     }
 
     /**
+     * 独立 HGhubX 引擎地址（可选）。
+     *
+     * <p>默认不配：drpy 已内置 HGhubX 引擎（hgx-engine.js），`hgx:` 源直接走
+     * jsRuntime。移动端例外——TV/iOS 的网关把 hgxRuntimeAddr 写成 node 载荷端口
+     * （19332），因为那里的 jsRuntime 是 QuickJS，跑不了带同步 HTTP 的包。
+     */
+    private static String hgxRuntimeAddr() {
+        String a = "";
+        try {
+            a = loadPolicy().optString("hgxRuntimeAddr", "").trim();
+        } catch (Throwable ignored) {
+            /* policy 读失败按"没配"处理 */
+        }
+        if (a.isEmpty()) a = System.getenv().getOrDefault("MEOW_HGX_RUNTIME", "").trim();
+        return a.replaceAll("/$", "");
+    }
+
+    /**
      * 脚本运行时调用（两层引擎分开路由，2026-11-28 中期方案）。
      *
      * <p>路由规则：
@@ -6847,9 +6867,16 @@ public class ApiServer {
          */
         boolean isPark = api != null && api.trim().toLowerCase().startsWith("park:");
         String parkBase = isPark && !parkRuntimeAddr().isEmpty() ? parkRuntimeAddr() : jsBase;
+        /*
+         * HGhubX 同样随 drpy 走；移动端把 hgxRuntimeAddr 指到 node 载荷（19332）。
+         * 不配时回落 jsRuntime —— 但 QuickJS 跑不了带同步 HTTP 的包，所以
+         * TV/iOS 的网关必须写这个键（见 GatewayServer.ensureParkRuntime）。
+         */
+        boolean isHgx = api != null && api.trim().toLowerCase().startsWith("hgx:");
+        String hgxBase = isHgx && !hgxRuntimeAddr().isEmpty() ? hgxRuntimeAddr() : jsBase;
         String pyBase = isPyApi(api) ? pyRuntimeAddr() : "";
         boolean usePy = !pyBase.isEmpty();
-        String base = isPark ? parkBase : (usePy ? pyBase : jsBase);
+        String base = isPark ? parkBase : (isHgx ? hgxBase : (usePy ? pyBase : jsBase));
         if (base.isEmpty()) {
             return "{\"code\":-1,\"msg\":\"jsRuntime 未配置：该源是 drpy 脚本，需要先启动 JS 运行时插件\"}";
         }
@@ -6857,7 +6884,7 @@ public class ApiServer {
         if (!usePy && isPyApi(api) && !runtimeSupportsPy()) {
             return "{\"code\":-1,\"msg\":\"jsRuntime 只支持 .js：.py 源需要 pyrt 或内嵌 CPython（当前运行时 /health 报告 py=false）\"}";
         }
-        String kind = isPark ? "park runtime" : (usePy ? "py runtime" : "js runtime");
+        String kind = isPark ? "park runtime" : (isHgx ? "hgx runtime" : (usePy ? "py runtime" : "js runtime"));
         try {
             return postToScriptRuntime(base, site, api, action, body);
         } catch (java.net.SocketTimeoutException te) {
@@ -18971,9 +18998,77 @@ public class ApiServer {
         return ok;
     }
 
-    /** 原子写缓存：先写 .tmp 再改名，避免半份 JSON 把列表读坏。 */
-    private static void depotCacheWrite(JSONObject o) {
+    /**
+     * 同步 HGhubX v1 源包：{base}/index.json 列包文件名，逐个拉到 {appData}/hgx-sources。
+     *
+     * <p>与 Park 同一套语义（源服务提供、客户端落盘、重导即更新）。差别是这里
+     * 会先校验包结构：schemaVersion=1、manifest.id 与文件名一致、apiVersion="1"、
+     * runtime 为 quickjs/inline、code 非空且 ≤2 MiB。校验失败只跳过该包并记日志
+     * —— 一个坏包不应该让整次导入失败。
+     *
+     * <p>同 id 覆盖：源镜像上文件名就是 id，落盘直接覆盖（版本比较交给源镜像
+     * 维护者；客户端按"最后一次导入的镜像"为准，避免两套版本判定规则）。
+     */
+    private static int syncHgxSources(String base) {
+        int ok = 0;
         try {
+            String b = base.trim().replaceAll("/$", "");
+            String idx = fetchTextAccel(b + "/index.json", 15000, null);
+            if (idx == null || idx.trim().isEmpty()) return 0;
+            JSONArray files = new JSONArray(idx);
+            java.io.File dir = core.DataPaths.file("hgx-sources");
+            if (!dir.isDirectory() && !dir.mkdirs()) return 0;
+            for (int i = 0; i < files.length(); i++) {
+                String name = files.optString(i, "").trim();
+                // 文件名白名单：<id>.json，id 允许反向域名（点/下划线/连字符）
+                if (!name.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.json")) continue;
+                String txt = fetchTextAccel(b + "/" + name, 20000, null);
+                if (txt == null || txt.trim().isEmpty()) continue;
+                String id = name.substring(0, name.length() - 5);
+                String bad = hgxPackProblem(id, txt);
+                if (bad != null) {
+                    core.LogBuffer.warn("import", "hgx 包 " + name + " 跳过：" + bad);
+                    continue;
+                }
+                java.nio.file.Files.write(new java.io.File(dir, name).toPath(),
+                        txt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                ok++;
+            }
+        } catch (Throwable t) {
+            core.LogBuffer.warn("import", "hgx-sources 同步失败：" + t);
+        }
+        return ok;
+    }
+
+    /** 校验一个 HGhubX v1 包；返回 null 表示可用，否则是跳过原因。 */
+    private static String hgxPackProblem(String id, String text) {
+        try {
+            JSONObject doc = new JSONObject(text);
+            if (doc.optInt("schemaVersion", 0) != 1) return "schemaVersion 不是 1";
+            JSONObject m = doc.optJSONObject("manifest");
+            if (m == null) return "缺少 manifest";
+            if (!id.equals(m.optString("id", ""))) return "manifest.id 与文件名不一致";
+            if (!"1".equals(m.optString("apiVersion", ""))) return "apiVersion 不是 \"1\"";
+            JSONObject rt = m.optJSONObject("runtime");
+            if (rt == null || !"quickjs".equals(rt.optString("kind", ""))) return "runtime.kind 不是 quickjs";
+            String entry = rt.optString("entry", "inline");
+            if (!"inline".equals(entry)) return "runtime.entry 不是 inline";
+            String code = doc.optString("code", "");
+            if (code.trim().isEmpty()) return "缺少内联 code";
+            if (code.getBytes(StandardCharsets.UTF_8).length > 2 * 1024 * 1024) return "code 超过 2MiB";
+            JSONObject net = m.optJSONObject("network");
+            if (net != null && "browser".equals(net.optString("mode", ""))) {
+                return "需要浏览器取页（browserFetch），当前不可用";
+            }
+            if (code.contains("browserFetch")) return "需要浏览器取页（browserFetch），当前不可用";
+            return null;
+        } catch (Throwable t) {
+            return "解析失败：" + t;
+        }
+    }
+
+    /** 原子写缓存：先写 .tmp 再改名，避免半份 JSON 把列表读坏。 */
+    private static void depotCacheWrite(JSONObject o) {        try {
             java.io.File f = core.DataPaths.file(DEPOT_CACHE);
             java.io.File dir = f.getParentFile();
             if (dir != null && !dir.isDirectory()) dir.mkdirs();
@@ -19959,7 +20054,9 @@ public class ApiServer {
                 // ★ park: 是"运行时里的源 key"，不是相对路径 —— 补全会把它拼到
                 //   config 地址上（实测 18no 导入后变成
                 //   http://host/packs/18no/park:xhamster，CMS 分支 404）。
-                if (!api.startsWith("http") && !api.startsWith("js:") && !api.startsWith("park:")) {
+                //   hgx: 同理（它是包 id，源包由 syncHgxSources 落到 hgx-sources）。
+                if (!api.startsWith("http") && !api.startsWith("js:") && !api.startsWith("park:")
+                        && !api.startsWith("hgx:")) {
                     String rel = api.startsWith("./") ? api.substring(2) : api;
                     api = resolveUrl(configBase, rel);
                 }
@@ -20340,6 +20437,17 @@ public class ApiServer {
             if (!parkSrc.isEmpty()) {
                 int nPark = syncParkSources(parkSrc);
                 core.LogBuffer.info("import", "park-sources 同步 " + nPark + " 个脚本 ← " + parkSrc);
+            }
+
+            /*
+             * HGhubX 源包：与 parkSources 平级的 hgxSources。
+             * 包由导入期落到 {appData}/hgx-sources，站点的 api 是 `hgx:<manifest.id>`；
+             * 单个坏包只跳过，不阻断导入（理由同 park）。
+             */
+            String hgxSrc = doc.optString("hgxSources", "").trim();
+            if (!hgxSrc.isEmpty()) {
+                int nHgx = syncHgxSources(hgxSrc);
+                core.LogBuffer.info("import", "hgx-sources 同步 " + nHgx + " 个包 ← " + hgxSrc);
             }
 
             // 重建站点表。loadMultiInstances 只在 main() 里跑一次，导入后必须再跑，

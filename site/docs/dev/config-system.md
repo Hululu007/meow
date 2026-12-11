@@ -52,7 +52,20 @@ data/
   cache/                转码与 TTL 缓存（可丢）
   jars/                 spider jar 缓存
   posters/              刮削封面
+  park-sources/         Park 源脚本（导入期按 parkSources 下载）
+  hgx-sources/          HGhubX 源包（导入期按 hgxSources 下载）
 ```
+
+配置顶层的两个"源脚本跟源链走"字段（与 `sites` 同级）：
+
+```json
+{ "parkSources": "https://example.com/packs/18no/park-sources",
+  "hgxSources":  "https://example.com/packs/18no/hgx-sources" }
+```
+
+二者都是 `{base}/index.json` + 逐个文件下载，失败只跳过、不阻断导入；
+`hgxSources` 额外做包结构校验（`schemaVersion` / `manifest.id` / `apiVersion` /
+`runtime.kind` / `code` ≤2 MiB），不合格的包只记日志。
 
 数据根目录的解析优先级（`server/host/src/shared/core/DataPaths.java`）：
 
@@ -153,6 +166,8 @@ TV 端有 DexClassLoader 钩子，重复安装会把钩子顶掉，导致 jar �
 | 站点名在 `NativeSources` | 内置实现（如豆瓣） | `NativeSources` |
 | `http(s)://...` 开头 | 苹果 CMS 直连（**不看 `type`**） | `CmsSource` |
 | 以 `.js` 结尾、`js:`/`node:` 开头 | 脚本运行时（JS） | 转发到 `policy.json` 的 `jsRuntime` |
+| `park:<key>` | drpy 内置 Park 引擎 | `parkRuntimeAddr`（移动端 19332），未配回落 `jsRuntime` |
+| `hgx:<manifest.id>` | drpy 内置 HGhubX 引擎 | `hgxRuntimeAddr`（移动端 19332），未配回落 `jsRuntime` |
 | 以 `.py` 结尾、`py:` 开头 | 脚本运行时（PY） | 优先 `policy.json` 的 `pyRuntimeAddr`，未配才回落 `jsRuntime` |
 | 其余（`csp_XXX`） | spider jar（反射 `crawler.Spider`） | `call()` 的 jar 分支 |
 
