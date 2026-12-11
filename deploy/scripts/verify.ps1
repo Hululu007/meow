@@ -132,13 +132,16 @@ Check '全库脚本已被清单覆盖' {
     # ★ tools 也排除：server\tools\dex2jar 是 fetch-dex2jar.ps1 拉的**本机工具链**
     #   （.gitignore 整目录忽略），不是仓库内容 —— 不排除的话，凡是拉过工具链
     #   的开发机这门必挂，而 CI 干净检出永远过（2026-11-13 实测）。
+    # ★ venv 同理：server/qqbot/.venv 是本地 Python 环境（该目录自己的 .gitignore
+    #   忽略 .venv/），里面的 activate/deactivate 不是仓库脚本 —— 不排除的话，
+    #   建过 venv 的开发机这门必红（2026-12-11 实测）。
     $scanDirs = @('deploy', 'server', 'client') | ForEach-Object { Join-Path $root $_ }
     $found = foreach ($d in $scanDirs) {
         if (-not (Test-Path $d)) { continue }
         Get-ChildItem -Path $d -Recurse -File -ErrorAction SilentlyContinue |
             Where-Object {
                 ($_.Extension -in '.ps1', '.bat') -and
-                $_.FullName -notmatch '[\\/](node_modules|research|build|tmp|release|tv|\\.git|target|dist|tools)[\\/]'
+                $_.FullName -notmatch '[\\/](node_modules|\.venv|venv|research|build|tmp|release|tv|\\.git|target|dist|tools)[\\/]'
             } |
             ForEach-Object { $_.FullName.Substring($root.Length + 1) }
     }
