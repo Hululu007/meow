@@ -671,6 +671,10 @@ public final class GatewayServer {
         ensureLocalJsRuntime(appCtx);
         // Park 运行时地址（node 载荷里的 park-server，19332）；失败只影响 park 源
         ensureParkRuntime(appCtx);
+        // drpy 运行时地址（node 载荷里的 node-drpy，端口由 NodeService 协商）
+        ensureDrpyRuntime(appCtx);
+        // `.js` 引擎默认偏好（首次启动按内存档写一次，之后不覆盖用户选择）
+        ensureJsPreferDefault(appCtx);
         // Python 运行时（若装了模块）：它起来后会把 jsRuntime 覆盖成自己的端口，
         // 因为一个 pyrt 就能同时服务 .py（本地）与 .js（转发给上面那个 QuickJS）。
         startPythonRuntime(appCtx);
@@ -1098,10 +1102,22 @@ public final class GatewayServer {
             boolean oursLegacy = !old.isEmpty() && old.equals(obj.optString("pyRuntimeAddr", "").trim());
             if (!old.isEmpty() && !isOurEphemeral(old) && !oursLegacy) {
                 android.util.Log.i(TAG, "jsRuntime: 保留已配置的运行时 " + old);
+                // 自定义运行时不一定是我们这个 QuickJS：清掉可能残留的 kind，
+                // 否则 park:/hgx: 会被误判成「QuickJS 跑不了」。
+                if (obj.has("jsRuntimeKind")) {
+                    obj.remove("jsRuntimeKind");
+                    core.DataPaths.write("policy.json", obj.toString());
+                }
                 return;
             }
-            if (local.equals(old)) return;
+            if (local.equals(old) && "quickjs".equals(obj.optString("jsRuntimeKind", ""))) return;
             obj.put("jsRuntime", local);
+            /*
+             * 标记引擎类型：后端 callScriptRuntime 用它判断 park:/hgx: 有没有
+             * 可用的 Node 通道。TV 的 jsRuntime 是 QuickJS，跑不了这两类；
+             * 没装 Node 时给出可操作的提示，而不是落到「脚本下载失败」。
+             */
+            obj.put("jsRuntimeKind", "quickjs");
             boolean ok = core.DataPaths.write("policy.json", obj.toString());
             android.util.Log.i(TAG, "jsRuntime -> " + local + " written=" + ok);
         } catch (Throwable t) {
@@ -1146,6 +1162,117 @@ public final class GatewayServer {
             android.util.Log.i(TAG, "parkRuntimeAddr/hgxRuntimeAddr -> " + local + " written=" + ok);
         } catch (Throwable t) {
             android.util.Log.w(TAG, "ensureParkRuntime failed", t);
+        }
+    }
+
+    /**
+     * drpy 运行时地址（node 载荷里的 node-drpy）。
+     *
+     * <p>与 park 的固定 19332 不同：drpy 端口由 {@code NodeService} 从 19342 起
+     * 协商（可能被占而顺延），所以地址不能写死。这里读
+     * {@code RuntimeModuleState.drpyPort}，探测 {@code /health} 通过后写进
+     * policy；后端 {@code callScriptRuntime} 的 `.js` 分支据此走 Node。
+     *
+     * <p>★ 必须放后台线程、且允许失败：网关启动时 node 往往还在解压载荷
+     * （2.3MB zip 在低端盒子上要几秒），阻塞启动会把整个首页拖慢。20 秒内
+     * 没等到就放弃——之后 node 自己会写 {@code gateway/drpy-runtime.json}
+     * 状态文件，ApiServer 每次请求前会读它，不依赖这次探测。
+     *
+     * <p>不覆盖用户手配的非本机地址（与 park 同一口径），方便把 drpy 拆到
+     * 另一台机器。
+     */
+    static void ensureDrpyRuntime(Context ctx) {
+        Thread t = new Thread(() -> {
+            for (int i = 0; i < 20; i++) {
+                int p = com.meow.tv.runtime.RuntimeModuleState.read(ctx).optInt("drpyPort", 0);
+                if (p > 0) {
+                    String addr = "http://127.0.0.1:" + p;
+                    if (httpOk(addr + "/health")) {
+                        writeDrpyAddr(addr);
+                        android.util.Log.i(TAG, "drpyRuntimeAddr -> " + addr);
+                        return;
+                    }
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+            android.util.Log.i(TAG, "drpyRuntimeAddr: 20s 内未就绪（node 未装/未启动），.js 继续走 QuickJS");
+        }, "meow-drpy-probe");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 写 policy.drpyRuntimeAddr；非本机手配地址保留。 */
+    private static void writeDrpyAddr(String addr) {
+        try {
+            String cur = core.DataPaths.read("policy.json");
+            org.json.JSONObject obj = cur == null || cur.trim().isEmpty()
+                    ? new org.json.JSONObject() : new org.json.JSONObject(cur);
+            String old = obj.optString("drpyRuntimeAddr", "").trim();
+            if (!old.isEmpty() && !old.startsWith("http://127.0.0.1:")) {
+                android.util.Log.i(TAG, "drpyRuntimeAddr: 保留已配置的 " + old);
+                return;
+            }
+            if (addr.equals(old)) return;
+            obj.put("drpyRuntimeAddr", addr);
+            boolean ok = core.DataPaths.write("policy.json", obj.toString());
+            android.util.Log.i(TAG, "drpyRuntimeAddr -> " + addr + " written=" + ok);
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "writeDrpyAddr failed", t);
+        }
+    }
+
+    /** 短超时探活（只给后台线程用）。 */
+    private static boolean httpOk(String url) {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(800);
+            c.setReadTimeout(1200);
+            c.setRequestMethod("GET");
+            int code = c.getResponseCode();
+            return code >= 200 && code < 500;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /**
+     * 首次启动给 `.js` 引擎写默认偏好（policy 里没有时才写）。
+     *
+     * <p>默认值分设备，理由是可算的：Node 侧 drpy worker 池每个 40–80MB
+     * （pool=2 → 80–160MB 常驻），低内存盒子（1–1.5GB）上最容易和弹幕
+     * 抢内存把 :node 挤死；QuickJS 按站点建上下文，常驻更小。高配盒子反之 ——
+     * Node 能力全（cheerio/npm/多文件），默认用它。
+     *
+     * <p>只写一次：用户之后在设置页改过就不再覆盖。取不到内存档按非低内存。
+     */
+    static void ensureJsPreferDefault(Context ctx) {
+        try {
+            String cur = core.DataPaths.read("policy.json");
+            org.json.JSONObject obj = cur == null || cur.trim().isEmpty()
+                    ? new org.json.JSONObject() : new org.json.JSONObject(cur);
+            String pref = obj.optString("jsRuntimePrefer", "").trim();
+            if (!pref.isEmpty()) return;
+            boolean lowRam = false;
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager)
+                        ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+                lowRam = am != null && am.isLowRamDevice();
+            } catch (Throwable ignored) {
+                /* 取不到按非低内存 */
+            }
+            obj.put("jsRuntimePrefer", lowRam ? "quickjs" : "node");
+            boolean ok = core.DataPaths.write("policy.json", obj.toString());
+            android.util.Log.i(TAG, "jsRuntimePrefer default -> " + obj.optString("jsRuntimePrefer")
+                    + " lowRam=" + lowRam + " written=" + ok);
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "ensureJsPreferDefault failed", t);
         }
     }
 
@@ -1387,18 +1514,22 @@ public final class GatewayServer {
     /**
      * 判"这个地址是不是我们上次启动写进去的临时端口"。
      *
-     * <p>QuickJS 服务用 `ServerSocket(0)` 拿随机端口，落在内核的临时端口段
-     * （Linux/Android 默认 32768-60999）。用户手配的地址要么是不在这个段的固定端口
-     * （pyrt 默认 19331、drpy 9330），要么是局域网 IP——都不会命中这条。
-     * 用启发式而不是"留个标记文件"，是因为 policy 可能被用户/别的工具重写，
-     * 标记会失配；端口段是内核保证的，判错概率极低。
+     * <p>QuickJS 早期用 `ServerSocket(0)` 拿随机端口，落在内核临时端口段
+     * （Linux/Android 默认 32768-60999）；现在改成固定段 19381–19389
+     * （见 QuickJsRuntimeServer.PORT_MIN）。两段都要认 —— 只认临时段时，
+     * 第二次启动会把自己的 19381 当成"用户手配的运行时"，进而清掉
+     * `jsRuntimeKind`（实测 .77：policy 里 kind 丢失，手机页「JS 引擎」行
+     * 因此不显示，park/hgx 的缺 Node 提示也退化成泛化错误）。
+     *
+     * <p>用启发式而不是"留个标记文件"，是因为 policy 可能被用户/别的工具重写，
+     * 标记会失配；端口段是固定/内核保证的，判错概率极低。
      */
     private static boolean isOurEphemeral(String addr) {
         if (!addr.contains("127.0.0.1") && !addr.contains("localhost")) return false;
         try {
             java.net.URI u = java.net.URI.create(addr);
             int port = u.getPort();
-            return port >= 32768 && port <= 60999;
+            return (port >= 19381 && port <= 19389) || (port >= 32768 && port <= 60999);
         } catch (Throwable t) {
             return false;
         }

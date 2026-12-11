@@ -70,6 +70,19 @@ public final class QuickJsSpider {
      */
     private static final Map<String, String> RUNTIME_BLOCKED = new ConcurrentHashMap<>();
 
+    /**
+     * 「该源必须 Node」的结构化异常。
+     *
+     * <p>QuickJsRuntimeServer 收到它会在错误 JSON 里带 {@code needsNode:true}；
+     * 后端 {@code ApiServer.callScriptRuntime} 据此把请求改发 drpy（node 载荷）。
+     * 以前只有一句文案，后端分不清「源没数据」和「引擎不够」，无法自动兜底。
+     */
+    public static final class NeedsNodeException extends IllegalStateException {
+        public NeedsNodeException(String message) {
+            super(message);
+        }
+    }
+
     /** 每个实例一个 client：cookie 与连接池按站点隔离，避免串味 */
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -97,7 +110,7 @@ public final class QuickJsSpider {
         this.ext = extend == null ? "" : extend;
         // 上次已判定必须 Node：直接失败，不再下载/建上下文
         String blocked = RUNTIME_BLOCKED.get(cacheKey());
-        if (blocked != null) throw new IllegalStateException(blocked);
+        if (blocked != null) throw new NeedsNodeException(blocked);
         String source = download(api);
         if (source == null || source.isEmpty()) {
             throw new IOException("脚本下载失败或为空: " + api);
@@ -239,7 +252,7 @@ public final class QuickJsSpider {
      *
      * <p>ext 里的 `runtime` 可以强制覆盖（排查用）：
      *   - `quickjs`：无视探测，硬跑（缺能力会在脚本里显式报错）
-     *   - `node`：明确告知本机通道未启用（不再假装能跑）
+     *   - `node`：交给 Node 通道（后端收到 needsNode 后改发 drpy）
      */
     private void checkRuntime(String source) throws Exception {
         Object raw = ctx.evaluate(
@@ -256,19 +269,19 @@ public final class QuickJsSpider {
         }
         String forced = runtimeOverride();
         if ("node".equals(forced)) {
-            throw block("该源在 ext 里指定了 runtime=node；TV 本机执行暂未启用 Node 通道，请连接后端（PC/Docker）");
+            throw block("该源在 ext 里指定了 runtime=node；需要 Node 运行时（设置→本机插件 安装并启动）");
         }
         if ("node".equals(runtime) && !"quickjs".equals(forced)) {
             throw block(
                     "该源依赖模块系统（" + (reason.isEmpty() ? "esm/npm" : reason) + "），QuickJS 无法执行；"
-                            + "请连接后端（PC/Docker）运行，或等 TV 的 Node 执行通道");
+                            + "请到 设置→本机插件 安装并启动 Node 运行时");
         }
     }
 
     /** 记录「必须 Node」并返回异常，供 init 缓存后直接失败 */
-    private IllegalStateException block(String message) {
+    private NeedsNodeException block(String message) {
         RUNTIME_BLOCKED.put(cacheKey(), message);
-        return new IllegalStateException(message);
+        return new NeedsNodeException(message);
     }
 
     private String cacheKey() {

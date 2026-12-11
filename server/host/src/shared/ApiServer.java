@@ -6470,37 +6470,24 @@ public class ApiServer {
         if (!rtProbeAt.compareAndSet(last, now)) return rtHealthy;
         String base = loadPolicy().optString("jsRuntime", "");
         if (base.isEmpty()) base = System.getenv().getOrDefault("MEOW_JS_RUNTIME", "");
-        if (base.isEmpty()) {
+        /*
+         * 两条 `.js` 通道（TV 本机网关）：jsRuntime=QuickJS，drpyRuntimeAddr=Node。
+         * "运行时可用"的判据必须是**至少一条通道活着** —— 只看 jsRuntime 时，
+         * x86 TV（QuickJS 无 .so）即使 Node 正常也会把全部脚本源整类刨除，
+         * 新增的 Node 通道等于白接。
+         */
+        String drpy = drpyRuntimeAddr();
+        if (base.isEmpty() && drpy.isEmpty()) {
             // 没配运行时：不是"挂了"，而是这类源本来就不该提交
             rtHealthy = false;
             return false;
         }
-        boolean ok = false;
-        try {
-            java.net.HttpURLConnection c = (java.net.HttpURLConnection)
-                    new java.net.URL(base.replaceAll("/$", "") + "/health").openConnection();
-            /*
-             * 1500ms（2026-11-27 从 800ms 放宽）：探活是和"一轮 136 个源同时在跑"
-             * 抢 CPU 的。弱 NAS（4 核 / 4GB）上 800ms 会随机超时 → 判运行时不可用
-             * → 整批脚本源被跳过（实测 OECT：py:"unknown"、ok:false，而同一时刻
-             * 手动 curl /health 是毫秒级）。探活只每 15 秒一次，多等 700ms 不值一提。
-             */
-            c.setConnectTimeout(1500);
-            c.setReadTimeout(1500);
-            c.setRequestMethod("GET");
-            int code = c.getResponseCode();
-            ok = code == 200;
-            try {
-                c.getInputStream().close();
-            } catch (Throwable ignored) {
-            }
-        } catch (Throwable ignored) {
-            ok = false;
-        }
+        boolean ok = !base.isEmpty() && runtimeHealth(base);
+        if (!ok && !drpy.isEmpty() && !sameRuntime(drpy, base)) ok = runtimeHealth(drpy);
         if (ok != rtHealthy) {
-            core.LogBuffer.info("search", "jsRuntime 健康探测 " + (ok ? "恢复" : "失败")
+            core.LogBuffer.info("search", "运行时健康探测 " + (ok ? "恢复" : "失败")
                     + " → " + (ok ? "脚本源恢复参与" : "本轮起跳过全部脚本源"));
-            System.err.println("[search] jsRuntime probe " + (ok ? "UP" : "DOWN"));
+            System.err.println("[search] runtime probe " + (ok ? "UP" : "DOWN"));
         }
         if (ok && scriptRuntimeFails.get() > 0) {
             /*
@@ -6518,6 +6505,31 @@ public class ApiServer {
         }
         rtHealthy = ok;
         return ok;
+    }
+
+    /**
+     * 单次 `/health` 探活（1500ms，理由见 scriptRuntimeUsable 内的注释）。
+     * 只给后台/提交前判活用，绝不在请求线程里同步等太久。
+     */
+    private static boolean runtimeHealth(String base) {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection)
+                    new java.net.URL(base.replaceAll("/$", "") + "/health").openConnection();
+            c.setConnectTimeout(1500);
+            c.setReadTimeout(1500);
+            c.setRequestMethod("GET");
+            int code = c.getResponseCode();
+            try {
+                c.getInputStream().close();
+            } catch (Throwable ignored) {
+            }
+            return code == 200;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
     }
 
     /**
@@ -6841,6 +6853,103 @@ public class ApiServer {
     }
 
     /**
+     * 独立 drpy（Node）运行时地址：移动端 `.js` 的 Node 通道。
+     *
+     * <p>PC/Docker 的 jsRuntime 本来就是 drpy，这个键为空，路由与改造前一致。
+     * TV 的 jsRuntime 是 QuickJS；装了 Node 运行时后，node 载荷里的
+     * `node-drpy/server.js` 会在 19342 起一个标准 drpy 服务，能力与 PC 一致。
+     *
+     * <p>地址来源三档，优先级从高到低：
+     * <ol>
+     *   <li>policy 里<b>非本机</b>的 {@code drpyRuntimeAddr}（用户把 drpy 拆到
+     *       另一台机器，网关的自动探测不覆盖它）</li>
+     *   <li>{@code gateway/drpy-runtime.json} 状态文件 —— node 在 listen 成功后
+     *       自己写，端口每次启动可能不同，只有它是最新真值</li>
+     *   <li>policy 里的本机地址（网关启动时探测写下的，可能比状态文件旧）</li>
+     * </ol>
+     * 都没有时返回空串，`.js` 回落 QuickJS（与以前一致）。
+     */
+    private static String drpyRuntimeAddr() {
+        String policy = "";
+        try {
+            policy = loadPolicy().optString("drpyRuntimeAddr", "").trim();
+        } catch (Throwable ignored) {
+            /* policy 读失败按"没配"处理 */
+        }
+        if (!policy.isEmpty() && !policy.startsWith("http://127.0.0.1:") && !policy.startsWith("http://localhost:")) {
+            return policy.replaceAll("/$", "");
+        }
+        try {
+            String raw = core.DataPaths.read("drpy-runtime.json");
+            if (raw != null && !raw.trim().isEmpty()) {
+                String live = new JSONObject(raw).optString("addr", "").trim();
+                if (!live.isEmpty()) return live.replaceAll("/$", "");
+            }
+        } catch (Throwable ignored) {
+            /* 状态文件没写/损坏都按没配处理 */
+        }
+        if (!policy.isEmpty()) return policy.replaceAll("/$", "");
+        return System.getenv().getOrDefault("MEOW_DRPY_RUNTIME", "").trim().replaceAll("/$", "");
+    }
+
+    /**
+     * node 进程没了：删状态文件 + 清 policy 里的本机地址。
+     *
+     * <p>只删状态文件不够：网关启动时已把本机地址写进 policy，而
+     * {@link #drpyRuntimeAddr()} 在状态文件缺失时会回落到 policy —— 不清掉的话
+     * 之后每个 `.js` 源都要先连一次死端口。用户手配的非本机地址保留。
+     */
+    private static void clearDrpyRuntimeState() {
+        try {
+            java.io.File f = core.DataPaths.file("drpy-runtime.json");
+            if (f != null && f.isFile()) f.delete();
+        } catch (Throwable ignored) {
+            /* 删不掉不影响功能：下次连接拒绝还会走兜底 */
+        }
+        try {
+            String cur = core.DataPaths.read("policy.json");
+            if (cur == null || cur.trim().isEmpty()) return;
+            JSONObject o = new JSONObject(cur);
+            String a = o.optString("drpyRuntimeAddr", "").trim();
+            if (a.startsWith("http://127.0.0.1:") || a.startsWith("http://localhost:")) {
+                o.remove("drpyRuntimeAddr");
+                core.DataPaths.write("policy.json", o.toString());
+            }
+        } catch (Throwable ignored) {
+            /* policy 读/写失败按没配处理 */
+        }
+    }
+
+    private static boolean sameRuntime(String a, String b) {
+        return a != null && b != null
+                && a.replaceAll("/$", "").equalsIgnoreCase(b.replaceAll("/$", ""));
+    }
+
+    /** 是否指向端内 QuickJS（127.0.0.1:19381–19389，见 QuickJsRuntimeServer.PORT_MIN）。 */
+    private static boolean isLocalQuickJsBase(String base) {
+        if (base == null || base.isEmpty()) return false;
+        try {
+            java.net.URI u = java.net.URI.create(base);
+            String h = u.getHost();
+            int p = u.getPort();
+            return ("127.0.0.1".equals(h) || "localhost".equalsIgnoreCase(h))
+                    && p >= 19381 && p <= 19389;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** QuickJS 的「该源需要 Node」结构化标记（见 QuickJsRuntimeServer 的错误 JSON）。 */
+    private static boolean needsNode(String out) {
+        if (out == null || out.isEmpty()) return false;
+        try {
+            return new JSONObject(out).optBoolean("needsNode", false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * 脚本运行时调用（两层引擎分开路由，2026-11-28 中期方案）。
      *
      * <p>路由规则：
@@ -6849,7 +6958,9 @@ public class ApiServer {
      *       不再要求它支持 .js，也不再依赖 drpy 一定在线</li>
      *   <li>{@code .py} 源 + 没配 → 回落 jsRuntime（兼容老部署：pyrt 同时服务 .py、
      *       把 .js 转发给 drpy；iOS 端内也是这个形态）</li>
-     *   <li>{@code .js} 源 → jsRuntime（drpy / QuickJS），与以前一致</li>
+     *   <li>{@code .js} 源 → 有 drpy 地址时按 {@code jsRuntimePrefer} 选引擎：
+     *       {@code node}（默认）先 node、连不上回落 QuickJS；{@code quickjs}
+     *       先 QuickJS、它报 {@code needsNode} 再改发 node</li>
      * </ul>
      *
      * <p>独立 Python 引擎连接被拒（插件被卸 / 容器没起）时再回落一次 jsRuntime，
@@ -6876,7 +6987,43 @@ public class ApiServer {
         String hgxBase = isHgx && !hgxRuntimeAddr().isEmpty() ? hgxRuntimeAddr() : jsBase;
         String pyBase = isPyApi(api) ? pyRuntimeAddr() : "";
         boolean usePy = !pyBase.isEmpty();
-        String base = isPark ? parkBase : (isHgx ? hgxBase : (usePy ? pyBase : jsBase));
+        boolean isJs = !isPark && !isHgx && !isPyApi(api);
+        /*
+         * `.js` 引擎选择（policy.jsRuntimePrefer）：
+         * - node（默认）：有 drpy 地址就发 node，连不上回落 jsRuntime
+         * - quickjs：先 QuickJS 省内存；它返回 needsNode:true 再改发 node
+         * 没有 drpy 地址时两种取值都落到 jsRuntime —— 与改造前完全一致。
+         */
+        String drpyBase = isJs ? drpyRuntimeAddr() : "";
+        boolean preferQuickJs = "quickjs".equalsIgnoreCase(
+                loadPolicy().optString("jsRuntimePrefer", "node").trim());
+        /*
+         * jsRuntime 为空（x86 TV 没有 QuickJS 的 .so）而 drpy 可用时，不管偏好
+         * 都只能走 drpy —— 否则会落到下面的 base.isEmpty()，明明有 Node 却报
+         * 「jsRuntime 未配置」。
+         */
+        boolean drpyFirst = isJs && !drpyBase.isEmpty() && !sameRuntime(drpyBase, jsBase)
+                && (jsBase.isEmpty() || !preferQuickJs);
+        String jsTarget = drpyFirst ? drpyBase : jsBase;
+        String base = isPark ? parkBase : (isHgx ? hgxBase : (usePy ? pyBase : jsTarget));
+        /*
+         * TV 的 jsRuntime 是 QuickJS（policy.jsRuntimeKind=quickjs），它跑不了
+         * park:/hgx:（两者都依赖 Node 载荷里的引擎）。没装 Node 时原来会回落到
+         * jsRuntime，报「脚本下载失败/协议不支持」——用户看不出是缺运行时。
+         * 这里提前给可操作的提示；装了 Node 时 parkRuntimeAddr/hgxRuntimeAddr
+         * 已被网关写进 policy，不会走到这个分支。
+         *
+         * 判据除了 kind 还认本机 QuickJS 端口段：旧版网关会把自己的地址误判成
+         * "用户手配"并清掉 kind（2026-12-11 修），policy 里可能没有这个键。
+         */
+        boolean quickjsOnly = "quickjs".equals(loadPolicy().optString("jsRuntimeKind", ""))
+                || isLocalQuickJsBase(jsBase);
+        if (quickjsOnly && isPark && parkRuntimeAddr().isEmpty()) {
+            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（Park 引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+        }
+        if (quickjsOnly && isHgx && hgxRuntimeAddr().isEmpty()) {
+            return "{\"code\":-1,\"msg\":\"该源需要 Node 运行时（HGhubX 引擎）；请到 设置→本机插件 安装并启动 Node 运行时\"}";
+        }
         if (base.isEmpty()) {
             return "{\"code\":-1,\"msg\":\"jsRuntime 未配置：该源是 drpy 脚本，需要先启动 JS 运行时插件\"}";
         }
@@ -6886,7 +7033,24 @@ public class ApiServer {
         }
         String kind = isPark ? "park runtime" : (isHgx ? "hgx runtime" : (usePy ? "py runtime" : "js runtime"));
         try {
-            return postToScriptRuntime(base, site, api, action, body);
+            String out = postToScriptRuntime(base, site, api, action, body);
+            /*
+             * QuickJS 优先时：它只会在「源需要模块系统」这一种情况打 needsNode。
+             * 此时改发 node —— 用户选 quickjs 是省内存，不是放弃能力。
+             */
+            if (isJs && !drpyFirst && !drpyBase.isEmpty() && needsNode(out)) {
+                core.LogBuffer.warn("runtime", "QuickJS 判定需要 Node（" + site + "）→ 改发 drpy");
+                try {
+                    return postToScriptRuntime(drpyBase, site, api, action, body);
+                } catch (java.net.ConnectException ce) {
+                    clearDrpyRuntimeState();
+                    return "{\"code\":-1,\"msg\":"
+                            + JSONObject.quote("该源需要 Node 运行时，但 drpy 不可达（" + drpyBase
+                            + "）；请到 设置→本机插件 检查 Node 运行时")
+                            + "}";
+                }
+            }
+            return out;
         } catch (java.net.SocketTimeoutException te) {
             /*
              * 超时必须在这里转成 JSON，不能让 IOException 冒泡出去。
@@ -6905,6 +7069,39 @@ public class ApiServer {
                     + JSONObject.quote(kind + " SocketTimeoutException: " + String.valueOf(te.getMessage()))
                     + "}";
         } catch (java.net.ConnectException ce) {
+            /*
+             * `.js` 的 node/QuickJS 互兜（两种偏好都要兜）：
+             * - node 优先但 node 没了 → 回落 QuickJS，并删状态文件，
+             *   否则之后每个 .js 源都要先吃一次连接拒绝
+             * - QuickJS 优先但 QuickJS 没了 → 改发 node（有的话）
+             * 两者都不可达才报错；.py 的兜底逻辑在下面，互不影响。
+             */
+            if (isJs) {
+                if (drpyFirst) {
+                    String q = jsBase.replaceAll("/$", "");
+                    if (!q.isEmpty() && !sameRuntime(q, drpyBase)) {
+                        core.LogBuffer.warn("runtime", "drpyRuntimeAddr 不可达（" + drpyBase + "）→ 回落 jsRuntime");
+                        clearDrpyRuntimeState();
+                        try {
+                            return postToScriptRuntime(jsBase, site, api, action, body);
+                        } catch (java.net.ConnectException ce2) {
+                            return "{\"code\":-1,\"msg\":"
+                                    + JSONObject.quote("script runtime Connection refused: " + String.valueOf(ce2.getMessage()))
+                                    + "}";
+                        }
+                    }
+                } else if (!drpyBase.isEmpty() && !sameRuntime(drpyBase, jsBase)) {
+                    core.LogBuffer.warn("runtime", "jsRuntime 不可达（" + jsBase + "）→ 改发 drpy");
+                    try {
+                        return postToScriptRuntime(drpyBase, site, api, action, body);
+                    } catch (java.net.ConnectException ce2) {
+                        clearDrpyRuntimeState();
+                        return "{\"code\":-1,\"msg\":"
+                                + JSONObject.quote("script runtime Connection refused: " + String.valueOf(ce2.getMessage()))
+                                + "}";
+                    }
+                }
+            }
             // 独立 Python 引擎不可达 → 回落 jsRuntime 再试一次（老部署 pyrt 在 jsRuntime 上）
             String jsNorm = jsBase.replaceAll("/$", "");
             if (usePy && !jsNorm.isEmpty() && !jsNorm.equals(base)) {

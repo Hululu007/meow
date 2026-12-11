@@ -1211,6 +1211,20 @@ public class TvBridge {
                     ? com.meow.tv.runtime.RuntimeModuleHost.nodeVersion(ctx)
                     : o.optString("version", ""));
             out.put("abi", com.meow.tv.runtime.RuntimeModuleCatalog.abi());
+            /*
+             * 低内存标记：UI 用它给「.js 引擎」一个建议（QuickJS 比 Node 省
+             * 80–160MB —— Node 侧 drpy worker 池每个 40–80MB）。只做提示，
+             * 不替用户改选择；首次默认值由网关写（见 GatewayServer）。
+             */
+            try {
+                android.app.ActivityManager am = (android.app.ActivityManager)
+                        ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+                out.put("lowRam", am != null && am.isLowRamDevice());
+                out.put("memoryClass", am == null ? 0 : am.getMemoryClass());
+            } catch (Throwable ignored) {
+                out.put("lowRam", false);
+            }
+            out.put("drpyPort", o.optInt("drpyPort", 0));
             out.put("catalogCached", !moduleCatalogJson.isEmpty());
             return out.toString();
         } catch (Throwable t) {

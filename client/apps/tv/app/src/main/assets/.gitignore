@@ -22,6 +22,11 @@
 # 必须入库：CI 的 TV job 直接 gradle assembleRelease，不跑打包脚本 ——
 # 不入库时 APK 里没有它，TV 端 park: 源静默不可用（弹幕不受影响）。
 !node-payload-park.zip
+# drpy 载荷（server/host/worker/lib + cheerio/sync-fetch/crypto-js/linkedom，
+# build-drpy-payload.ps1 生成）。与 park 同理必须入库：CI 直接 gradle
+# assembleRelease，不跑打包脚本；不入库时 TV 没有 Node `.js` 通道，
+# 全部 .js 源回落 QuickJS（需要模块系统的源直接报「需要 Node」）。
+!node-payload-drpy.zip
 
 # ★ 公开壳：spider.jar / spider-ext.jar 仍不入库。
 #   node-payload-danmu.zip 按原仓库对齐，重新入库（tv_plugins 构建需要）。

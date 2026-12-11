@@ -639,6 +639,7 @@ const SCAN_PUSH_ITEMS: Array<{ group: string; items: string[] }> = [
       '噪音过滤词',
       '命中后',
       'JS 运行时',
+      'JS 引擎',
       '广告分片过滤',
       '搜索线程',
       '结果展示',
@@ -3651,6 +3652,18 @@ void loadLastImport()
 // 放设置页是为了不再要求用户去编辑 JSON —— 之前它们只有文件入口。
 const jsRuntime = ref('')
 const filterAds = ref(false)
+/*
+ * `.js` 引擎偏好（仅 TV 装了 Node 运行时后才有两条通道）：
+ *   node    —— 默认，drpy 能力与 PC 一致（cheerio / npm / 多文件）
+ *   quickjs —— 省内存，需要模块系统的源由后端自动改发 node
+ * PC/Docker 的 jsRuntime 本来就是 drpy，这个值对它们无影响。
+ */
+const jsPrefer = ref<'node' | 'quickjs'>('node')
+/** 给 TileSelect 用（设置页禁用原生 select：深色主题下会弹白底系统菜单） */
+const jsEngineOptions = [
+  { value: 'node', label: 'Node 优先', hint: '能力全：drpy / cheerio / npm' },
+  { value: 'quickjs', label: 'QuickJS 优先', hint: '省内存；复杂源自动用 Node' },
+]
 const advBusy = ref(false)
 const advMsg = ref('')
 let advTimer: number | undefined
@@ -3659,8 +3672,29 @@ async function loadAdvanced() {
   const p = await fetchPolicy()
   jsRuntime.value = String(p.jsRuntime || '')
   filterAds.value = p.filterAds === true
+  jsPrefer.value = p.jsRuntimePrefer === 'quickjs' ? 'quickjs' : 'node'
 }
 void loadAdvanced()
+
+/**
+ * 只写引擎偏好这一个键。
+ *
+ * 不走 saveAdvanced：那个会把表单里的 jsRuntime 一起写回，而用户可能只是
+ * 切了一下引擎、没碰过地址；如果 loadAdvanced 还没回填完，就会把地址清空。
+ */
+async function saveJsPrefer() {
+  try {
+    await savePolicy({ jsRuntimePrefer: jsPrefer.value })
+  } catch {
+    // 写失败就回读真实值，避免开关显示"已切"而后端没变
+    try {
+      const p = await fetchPolicy()
+      jsPrefer.value = p.jsRuntimePrefer === 'quickjs' ? 'quickjs' : 'node'
+    } catch {
+      /* 后端也读不到：保持现状，下次进页面会重读 */
+    }
+  }
+}
 
 async function saveAdvanced() {
   advBusy.value = true
@@ -8287,6 +8321,42 @@ onBeforeUnmount(() => {
           <span v-else>本机架构 {{ modState.abi }}</span>
         </div>
       </div>
+      <!--
+        `.js` 引擎偏好：只在「电视本机网关 + Node 模块已装且运行中」时有两条
+        通道。连外部后端时后端只有一套引擎（PC/Docker 的 jsRuntime 就是 drpy），
+        这里的控件对它没有真实行为，所以不显示。默认值由网关按内存档写：
+        低内存 → QuickJS，其他 → Node；用户改过就不再覆盖。
+      -->
+      <div
+        v-if="localGw && modState.installed && modState.enabled && modState.running"
+        class="mt-2"
+      >
+        <div class="set-grid">
+          <TileSelect
+            :model-value="jsPrefer"
+            label=".js 引擎"
+            :options="jsEngineOptions"
+            @update:model-value="
+              (v) => {
+                jsPrefer = v === 'quickjs' ? 'quickjs' : 'node'
+                saveJsPrefer()
+              }
+            "
+          />
+        </div>
+        <p v-if="modState.lowRam" class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
+          本机内存较低，建议 QuickJS；需要模块系统的源仍会自动用 Node。
+        </p>
+        <p v-else class="mt-1.5 text-[11px] leading-relaxed text-ink-3">
+          Node 能力与 PC 一致；QuickJS 更省内存，复杂源会自动改发 Node。
+        </p>
+      </div>
+      <p
+        v-else-if="localGw && modState.installed && !modState.running"
+        class="mt-2 text-[11px] leading-relaxed text-ink-3"
+      >
+        Node 未运行：<code>.js</code> 源当前走 QuickJS；启用 Node 后可在这里切换引擎。
+      </p>
       <p v-if="modState.error" class="mt-1.5 text-[11px] text-ink-3">
         最近错误：{{ modState.error }}
       </p>
