@@ -561,6 +561,12 @@ CI 一次全量约 **45 分钟额度**（Windows runner 2× 计费），且可�
 - tag 前缀**后必须紧跟数字**（`release-v*` 全量 / `tv-v*` / `pc-v*` / `plugins-v*` /
   `tv-plugins-v*` / `fpk-v*`；**没有 `docker-v*`**，重发镜像走 dispatch）；
   无前缀 `v*` 只是版本标记，零额度；**不要另造 `tv-verify-*` 这类名字**（不触发）
+- **改了插件源码必须同时升插件版本**：`server/drpy` → `server/plugin-manifests/drpy.manifest.json`；
+  `danmu-api` → 同名 manifest；ffmpeg → `server/build-plugin-ffmpeg.ps1`；
+  tv-node → `tv-plugins-v<node>.<N+1>`。客户端只按版本号判断更新，**改了内容不升版本 =
+  用户永远收不到**，而 CI 可能全绿（发版 publish 由 `deploy/scripts/check-plugin-versions.ps1` 拦，
+  1.5.8 实测漏升 drpy 导致整轮 publish 失败）。本地预检：
+  `./deploy/scripts/check-plugin-versions.ps1 -ChangedIds drpy -Version x.y.z -BaselinePath packages.json`
 
 完整契约见 [deploy/README.md](deploy/README.md)。
 
