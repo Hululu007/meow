@@ -16,12 +16,152 @@ const vm = require('vm')
 const crypto = require('crypto')
 const cheerio = require('cheerio')
 const { syncRequest } = require('./sync-http')
+const compat = require('./lib/compat')
 
 /** 同步等待：drpy 的 sleep() 是同步语义 */
 function sleepSync(ms) {
   const n = Number(ms)
   if (!Number.isFinite(n) || n <= 0) return
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(n, 10000))
+}
+
+// ---------------------------------------------------------------- crypto 原语
+//
+// 签名照 Fongmi `Global.java` / `Crypto.java`（2026-12 上游）：
+//   md5X(text)
+//   aesX(mode, encrypt, input, inputBase64, key, iv, outputBase64)
+//   desX(...) / rsaX(mode, publicKey, encrypt, input, inputBase64, key, outputBase64)
+//
+// 名字/参数处理在 compat.js，这里只做 cipher。TV 的 QuickJS 走 Java 同款实现，
+// 两端用同一组向量对拍（tests/compat.test.mjs）。
+
+function b64ToBuf(value) {
+  return Buffer.from(String(value == null ? '' : value).replace(/-/g, '+').replace(/_/g, '/'), 'base64')
+}
+
+function inputToBuf(input, base64) {
+  return base64 ? b64ToBuf(input) : Buffer.from(String(input == null ? '' : input), 'utf8')
+}
+
+function padZero(buf, len) {
+  if (buf.length >= len) return buf
+  const out = Buffer.alloc(len)
+  buf.copy(out)
+  return out
+}
+
+function outString(buf, base64) {
+  return base64 ? buf.toString('base64') : buf.toString('utf8')
+}
+
+function aesX(mode, encrypt, input, inputBase64, key, iv, outputBase64) {
+  try {
+    const m = String(mode == null ? '' : mode).toUpperCase()
+    if (m.indexOf('GCM') >= 0) {
+      // Fongmi 的 GCM 分支 key/iv 是 hex，不是 UTF-8
+      const k = Buffer.from(String(key == null ? '' : key), 'hex')
+      const ivb = Buffer.from(String(iv == null ? '' : iv), 'hex')
+      const data = !encrypt && !inputBase64 ? Buffer.from(String(input == null ? '' : input), 'hex') : inputToBuf(input, inputBase64)
+      const algo = 'aes-' + k.length * 8 + '-gcm'
+      if (encrypt) {
+        const c = crypto.createCipheriv(algo, k, ivb)
+        const all = Buffer.concat([c.update(data), c.final(), c.getAuthTag()])
+        return outputBase64 ? all.toString('base64') : all.toString('hex')
+      }
+      if (data.length < 16) return ''
+      const d = crypto.createDecipheriv(algo, k, ivb)
+      d.setAuthTag(data.slice(data.length - 16))
+      return outString(Buffer.concat([d.update(data.slice(0, data.length - 16)), d.final()]), outputBase64)
+    }
+    const parts = m.split('/')
+    const chain = (parts[1] || 'CBC').toLowerCase()
+    const padding = parts[2] || 'PKCS5Padding'
+    const keyBuf = padZero(Buffer.from(String(key == null ? '' : key), 'utf8'), 16)
+    const ivBuf = iv == null || iv === '' ? null : padZero(Buffer.from(String(iv), 'utf8'), 16)
+    if (chain === 'cbc' && !ivBuf) return ''
+    const algo = 'aes-' + keyBuf.length * 8 + '-' + chain
+    const c = encrypt ? crypto.createCipheriv(algo, keyBuf, ivBuf) : crypto.createDecipheriv(algo, keyBuf, ivBuf)
+    if (/NoPadding/i.test(padding)) c.setAutoPadding(false)
+    return outString(Buffer.concat([c.update(inputToBuf(input, inputBase64)), c.final()]), outputBase64)
+  } catch (e) {
+    return ''
+  }
+}
+
+function desX(mode, encrypt, input, inputBase64, key, iv, outputBase64) {
+  try {
+    const m = String(mode == null ? '' : mode).toUpperCase()
+    let keyBuf = padZero(Buffer.from(String(key == null ? '' : key), 'utf8'), 16)
+    if (keyBuf.length === 16) {
+      // 2-key 3DES：把前 8 字节再拼一遍（Fongmi getDesEdeKey 同款）
+      const expanded = Buffer.alloc(24)
+      keyBuf.copy(expanded)
+      keyBuf.copy(expanded, 16, 0, 8)
+      keyBuf = expanded
+    }
+    const chain = m.indexOf('/CBC') >= 0 ? 'cbc' : m.indexOf('/ECB') >= 0 ? 'ecb' : 'cbc'
+    const ivBuf = iv == null || iv === '' ? null : padZero(Buffer.from(String(iv), 'utf8'), 8)
+    if (chain === 'cbc' && !ivBuf) return ''
+    const algo = 'des-ede3-' + chain
+    const c = encrypt ? crypto.createCipheriv(algo, keyBuf, ivBuf) : crypto.createDecipheriv(algo, keyBuf, ivBuf)
+    if (/NoPadding/i.test(m)) c.setAutoPadding(false)
+    return outString(Buffer.concat([c.update(inputToBuf(input, inputBase64)), c.final()]), outputBase64)
+  } catch (e) {
+    return ''
+  }
+}
+
+function rsaX(mode, publicKey, encrypt, input, inputBase64, key, outputBase64) {
+  try {
+    const m = String(mode == null ? '' : mode)
+    let padding
+    let overhead
+    if (m === 'RSA/PKCS1') {
+      padding = crypto.constants.RSA_PKCS1_PADDING
+      overhead = 11
+    } else if (m === 'RSA/None/NoPadding') {
+      padding = crypto.constants.RSA_NO_PADDING
+      overhead = 0
+    } else if (m === 'RSA/None/OAEPPadding') {
+      padding = crypto.constants.RSA_PKCS1_OAEP_PADDING
+      overhead = 42
+    } else {
+      return ''
+    }
+    const pem = String(key == null ? '' : key)
+      .replace(/\r/g, '')
+      .replace(/\n/g, '')
+      .replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----/g, '')
+    const der = Buffer.from(pem, 'base64')
+    const k = publicKey
+      ? crypto.createPublicKey({ key: der, format: 'der', type: 'spki' })
+      : crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' })
+    const bits = k.asymmetricKeyDetails && k.asymmetricKeyDetails.modulusLength ? k.asymmetricKeyDetails.modulusLength : 2048
+    const blockSize = Math.ceil(bits / 8)
+    const data = inputToBuf(input, inputBase64)
+    if (!data.length) return ''
+    const inBlock = encrypt ? blockSize - overhead : blockSize
+    const out = []
+    for (let off = 0; off < data.length; off += inBlock) {
+      let block = data.slice(off, off + inBlock)
+      if (padding === crypto.constants.RSA_NO_PADDING && block.length !== blockSize) {
+        const padded = Buffer.alloc(blockSize)
+        block.copy(padded, blockSize - block.length)
+        block = padded
+      }
+      const fn = publicKey
+        ? encrypt
+          ? crypto.publicEncrypt
+          : crypto.publicDecrypt
+        : encrypt
+          ? crypto.privateEncrypt
+          : crypto.privateDecrypt
+      out.push(fn({ key: k, padding }, block))
+    }
+    return outString(Buffer.concat(out), outputBase64)
+  } catch (e) {
+    return ''
+  }
 }
 
 /**
@@ -54,33 +194,66 @@ function splitSelector(selector) {
 
 /** 解析单条选择器链；`list` 为 true 时返回数组 */
 function runQuery(html, selector, list) {
-  const { steps, extract } = splitSelector(selector)
   if (!html) return list ? [] : ''
   const $ = cheerio.load(String(html))
+  if (list) {
+    /*
+     * pdfa 语义对齐 CatVod `parseDomForArray`：**所有** `&&` 段都是选择步骤，
+     * 最后一段不是提取器。旧实现复用 pdfh 的 splitSelector，把最后一段当
+     * 属性名，`pdfa(html, '.list&&a.item')` 会返回空数组（实测）。
+     */
+    const steps = String(selector || '')
+      .split('&&')
+      .map((x) => x.trim())
+      .filter(Boolean)
+    let nodes = null
+    for (const step of steps) {
+      nodes = selectStep($, nodes, step)
+      if (!nodes || nodes.length === 0) return []
+    }
+    if (steps.length === 0) nodes = $.root().children()
+    return nodes.toArray().map((el) => $.html(el) || '')
+  }
+  const { steps, extract } = splitSelector(selector)
   let nodes = null // null 表示"还没选，从文档根开始"
   for (const step of steps) {
-    // 首段必须用 `$(step)`：cheerio 函数本身没有 .find()，
-    // 写成 `$.find(step)` 会直接 TypeError（实测踩过）。
-    nodes = nodes === null ? $(step) : nodes.find(step)
-    if (!nodes || nodes.length === 0) return list ? [] : ''
+    nodes = selectStep($, nodes, step)
+    if (!nodes || nodes.length === 0) return ''
   }
   if (steps.length === 0) nodes = $.root().children()
-  if (list) {
-    return nodes
-      .toArray()
-      .map((el) => extractFrom($, el, extract))
-      .filter((x) => x !== '')
-  }
   const first = nodes.first()
   return first.length ? extractFrom($, first.get(0), extract) : ''
+}
+
+/**
+ * 单步选择。支持 CatVod 的 `--` 排除：`div.item--span` = 选中 item 后
+ * 删掉其中的 span（在 clone 上删，不污染后续查询）。
+ */
+function selectStep($, nodes, step) {
+  const parts = String(step || '').split('--')
+  // 首段必须用 `$(step)`：cheerio 函数本身没有 .find()，
+  // 写成 `$.find(step)` 会直接 TypeError（实测踩过）。
+  let sel = nodes === null ? $(parts[0].trim()) : nodes.find(parts[0].trim())
+  if (parts.length > 1) {
+    sel = sel.clone()
+    for (let i = 1; i < parts.length; i++) {
+      const ex = parts[i].trim()
+      if (ex) sel.find(ex).remove()
+    }
+  }
+  return sel
 }
 
 function extractFrom($, el, extract) {
   if (extract.kind === 'text') return $(el).text().trim()
   if (extract.kind === 'html') return $(el).html() || ''
   if (extract.kind === 'outer') return $.html(el) || ''
-  const v = $(el).attr(extract.name)
-  return v === undefined ? '' : String(v)
+  // CatVod 支持 `href||src` 这种多属性回退；按顺序取第一个非空
+  for (const name of extract.name.split('||')) {
+    const v = $(el).attr(name)
+    if (v !== undefined && v !== '') return String(v)
+  }
+  return ''
 }
 
 /**
@@ -382,15 +555,8 @@ function pick(obj, expr) {
   }
 }
 
-function joinUrl(base, url) {
-  if (!url) return base || ''
-  if (/^https?:\/\//i.test(url)) return url
-  try {
-    return new URL(url, base || undefined).toString()
-  } catch (e) {
-    return url
-  }
-}
+/** URL 拼接：实现收在 compat（QuickJS 没有全局 URL，那里有字符串兜底） */
+const joinUrl = compat.joinUrl
 
 /**
  * 构造脚本运行环境。
@@ -466,7 +632,22 @@ function createSandbox(opts) {
     } catch (e) {
       // drpy 约定：网络错误返回空串，脚本自己判空；抛出去会让整站崩
       console.error('[drpy] req failed', url, e.message)
+      if (o.buffer) return new ArrayBuffer(0)
       return o.returnObj ? { code: 0, headers: {}, content: '' } : ''
+    }
+    /*
+     * Fongmi 的 `req(url, {buffer: N})`：N=1 返回 Uint8Array、N=3 返回
+     * ArrayBuffer（见上游 NetOptions 的 0..3 约定）；`true` 按 1 处理。
+     * sync-http 的响应本来就有 arrayBuffer()，以前只调 text() 把它浪费了。
+     */
+    if (o.buffer) {
+      try {
+        const u8 = new Uint8Array(res.arrayBuffer())
+        const mode = typeof o.buffer === 'number' ? o.buffer : 1
+        return mode === 3 ? u8.buffer : u8
+      } catch (e) {
+        return new ArrayBuffer(0)
+      }
     }
     const content = res.text()
     if (process.env.DRPY_DEBUG === '1') {
@@ -498,16 +679,23 @@ function createSandbox(opts) {
     if (/^(Text|Html)$/i.test(s)) return ''
     return sandbox.pdfh(html, selector)
   }
-  sandbox.pdf = (html, selector) => sandbox.pdfa(html, selector)
-  sandbox.joinUrl = joinUrl
-  sandbox.urljoin = joinUrl
   sandbox.md5 = (s) => crypto.createHash('md5').update(String(s), 'utf8').digest('hex')
-  sandbox.base64 = function base64(s, mode) {
-    const buf = Buffer.from(String(s), 'utf8')
-    return mode === 'decode' ? buf.toString('base64') : buf.toString('base64')
-  }
-  sandbox.base64Encode = (s) => Buffer.from(String(s), 'utf8').toString('base64')
-  sandbox.base64Decode = (s) => Buffer.from(String(s), 'base64').toString('utf8')
+  /*
+   * 全局名/别名/编码/加密签名统一由 compat 安装（与 TV QuickJS 共用一份）。
+   * 这里只传宿主原语：DOM 查询、md5、AES/DES/RSA。
+   *
+   * 注意：base64 以前是本文件里的一个实现，`mode='decode'` 分支实际也在
+   * encode（bug）；现在走 compat 的正确实现，decode 会真正解码。
+   */
+  compat.install(sandbox, {
+    pdfh: sandbox.pdfh,
+    pdfa: sandbox.pdfa,
+    pd: sandbox.pd,
+    md5: sandbox.md5,
+    aes: aesX,
+    des: desX,
+    rsa: rsaX,
+  })
   sandbox.local = {
     get: (k) => (k === undefined ? localStore : localStore[k]),
     set: (k, v) => {
@@ -548,14 +736,9 @@ function createSandbox(opts) {
     /* 没装就算了，只有用到加密的规则会受影响 */
   }
   sandbox.env = opts.env || {}
-  sandbox.getProxyUrl = () => ''
-  /*
-   * Fongmi/vbox 的 JS 蜘蛛用 `getProxy(true)` 拿图片代理前缀（黄果等源）。
-   * 喵窝的图片代理是 `/api/proxy/image?`，脚本会再拼 `&siteKey=...&url=...`；
-   * 用相对路径是为了 Web/PC/TV 都落在各自当前的 API 源上，不写死端口。
-   * 只补别名，不改 `getProxyUrl`（老 drpy 规则依赖它为空串的判据）。
-   */
-  sandbox.getProxy = () => '/api/proxy/image?'
+  // getProxy / getProxyUrl 由 compat.install 统一设置：
+  // getProxy 默认 '/api/proxy/image?'（脚本再拼 &siteKey=...&url=...），
+  // getProxyUrl 保持空串（老 drpy 规则依赖它为空串的判据）。
   sandbox.openWeb = () => {
     throw new Error('openWeb not implemented in node runtime')
   }
@@ -563,61 +746,12 @@ function createSandbox(opts) {
 }
 
 /**
- * P0 方言归一：把 vbox/Fongmi 的短名 Spider 包成 CatVod 的 `*Content`。
+ * P0 方言归一：vbox/Fongmi 短名 → CatVod `*Content`。
  *
- * <p>背景（2026-12-10）：Fongmi 的 jar/配置是 CatVod ABI，但它的 QuickJS
- * 脚本沿 TVBox 那套 `home/category/detail/search/play` 短名；喵窝的
- * worker/QuickJS 分派用 `homeContent/...`，只给 `home` 留了兜底，于是
- * 这类脚本「首页有分类、分类/搜索/详情/播放全空」。这里在**加载边界**做
- * 一次别名 + 签名适配，业务层仍只认 CatVod 名。
- *
- * <p>不判断 drpy 规则对象：它们通常有 `getRule`，包一层也不会改变行为
- * （原方法保留、this 仍指向原对象）；真 drpy 引擎的 home/category 签名
- * 与短名一致，包完等价。
+ * 实现已收进 `lib/compat.js`（与 TV 的 QuickJS 共用同一份），这里只保留
+ * 名字给本文件内部用。不要再在本文件里加第二份实现。
  */
-function normalizeSpider(exported) {
-  if (!exported || typeof exported !== 'object') return exported
-  const content = ['homeContent', 'categoryContent', 'detailContent', 'searchContent', 'playerContent', 'localProxy']
-  if (content.some((k) => typeof exported[k] === 'function')) return exported
-  const short = ['home', 'category', 'detail', 'search', 'play', 'proxy']
-  if (!short.some((k) => typeof exported[k] === 'function')) return exported
-
-  const call = (name, args) => {
-    const fn = exported[name]
-    return typeof fn === 'function' ? fn.apply(exported, args) : undefined
-  }
-  const out = Object.assign({}, exported)
-  out.homeContent = (filter) => {
-    const home = call('home', [filter])
-    let vod
-    try {
-      vod = call('homeVod', [])
-    } catch (e) {
-      // 部分 drpy 规则也有 homeVod，但签名不同；拿不到就当没有，不能拖垮 home
-      vod = undefined
-    }
-    if (home == null) return vod
-    if (vod == null) return home
-    // 两边都可能是 JSON 字符串；能合并就合并（home 的分类 + homeVod 的首屏）
-    try {
-      const h = typeof home === 'string' ? JSON.parse(home) : home
-      const v = typeof vod === 'string' ? JSON.parse(vod) : vod
-      if (h && v && typeof h === 'object' && typeof v === 'object') {
-        return Object.assign({}, h, v)
-      }
-    } catch (e) {
-      /* 不是 JSON 就按 home 原样返回 */
-    }
-    return home
-  }
-  out.categoryContent = (tid, pg, filter, extend) => call('category', [tid, pg, filter, extend])
-  out.detailContent = (ids) => call('detail', [Array.isArray(ids) ? ids[0] : ids])
-  out.searchContent = (wd, quick, pg) => call('search', [wd, quick, pg])
-  out.playerContent = (flag, id, vipFlags) => call('play', [flag, id, vipFlags])
-  out.localProxy = (params) => call('proxy', [params])
-  out.__meowDialect = 'vbox'
-  return out
-}
+const normalizeSpider = compat.normalizeSpider
 
 /**
  * 加载并编译一个 `.js` 源脚本。
