@@ -28,7 +28,7 @@
 | 端 | js 源 | py 源 | 机制 |
 |---|---|---|---|
 | Web / PC / Docker / fpk | ✅ | ✅ | 分层路由：`.js` → drpy 运行时（插件 / 容器），`.py` → pyrt（`pyRuntimeAddr`） |
-| TV(Android) | ✅ | ✅ | 端内 QuickJS（`QuickJsRuntimeServer`）+ Chaquopy 独立模块进程（`PythonService`） |
+| TV(Android) | ✅ | ✅ | 端内 QuickJS（默认/低内存）+ 可选 Node 模块里的 drpy（装 Node 后默认）+ Chaquopy 独立模块进程（`PythonService`） |
 | **iOS** | ✅ | ✅ | 端内 Node 跑 drpy 载荷 + 端内 CPython 跑 pyrt（均随包），同一路由地址 |
 
 ### 1.2 后端契约（源码位置）
@@ -77,7 +77,7 @@
 | `.js` / `.mjs` | 端内 Node 里的 drpy | `server/drpy/`（`server.js`/`host.js`/`worker.js`/`lib`）源码已在仓库 |
 | `.py` | 端内 CPython 里的 pyrt | 复用 `server/pyrt/pyrt.py` 的路由/分流/执行逻辑 |
 
-**为什么 iOS 用真 Node 而不是 TV 那套 QuickJS 重写层**：TV 的 `QuickJsSpider.java`（370 行）是兼容层，drpy 的 Node 语义（`require`、npm 依赖、Buffer、定时器）会有偏差；iOS 本来就有真 Node，直接跑仓库里的 drpy 更接近源站作者预期。
+**为什么 iOS 用端内真 Node**：iOS 随包带 Node，直接跑仓库里的 drpy，最接近源站作者预期（`require`、npm 依赖、Buffer、定时器都原生支持）。TV 从 2026-12-11 起也有同一份 drpy（打进 Node 运行时模块的 `node-drpy` 载荷，19342），装模块后默认走 Node；QuickJS 保留为低内存/未装 Node 时的通道，不再是 TV 的唯一实现。两端差别只剩分发形态：iOS 随包，TV 按 ABI 装模块。
 
 **drpy 的 npm 依赖**：`server/drpy/package.json` 已入库并随包（体积裁定见 §7.1）。
 

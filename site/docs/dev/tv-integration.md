@@ -56,7 +56,7 @@ TV 有两条并存路线：**兼容上游**（Fongmi / TVBox 系客户端直接�
 自研壳（一个 APK，最多三个进程）：
   主进程    WebView UI（meow.local）+ tv-nav.js + TvBridge
   :spider   GatewayServer = 同一份 ApiServer + LocalSpiderHost(dex)   ← 32 位默认隔离
-  :node     NodeService = node 运行时模块（danmu_api，端口探测）      ← 装了模块才有
+  :node     NodeService = node 运行时模块（danmu_api + park/hgx + drpy，端口探测） ← 装了模块才有
 ```
 
 **客户端是完整的宿主**：dex 加载、parse、proxy 都在端上，我们只要给它
@@ -454,7 +454,7 @@ TV 内嵌网关跑的就是共享的 `ApiServer`，搜索行为与 [架构](./ar
   TV 网关与 docker 持平甚至更全。跨形态比搜索前先对齐 `/api/health` 的 `version`
 - **降级/unsupported 状态不一致**：docker 与 TV 的站点表规模、出口、运行时都不同，
   `degraded`/`unsupported` 集合天然不同（实测 docker 270 源里 244 unsupported，
-  几乎全是 `jsRuntime 未配置`——TV 上没接 Node 运行时），降级源在后续搜索里被
+  几乎全是 `jsRuntime 未配置`——当时 TV 上还没接 Node 运行时），降级源在后续搜索里被
   跳过，于是"同一关键词两次结果不同"。对比前先对齐这个状态
 - **出口 IP 差异**：TV 与宿主同网关也会被运营商 CGNAT 分到不同出口，同一源站
   处置不同（实测 `pansearch.me` 对 TV 出口 TLS 握手被重置、docker 出口 200）。
@@ -512,6 +512,14 @@ TV 内嵌网关跑的就是共享的 `ApiServer`，搜索行为与 [架构](./ar
 danmu_api 内部还有个写死 5321 的代理服务，TV 上没人用，载荷里已配成 0 关掉——
 不关会撞端口把整个 node 带走。状态经文件在 `:node` 与主进程间传递
 （SharedPreferences 跨进程有内存缓存，不可靠）。
+
+同一 `:node` 进程里 `meow-entry.cjs` 串起 danmu_api、park/hgx（19332）和 drpy（19342）：
+nodejs-mobile 一进程只能 `node_start` 一次，不能各起一个进程。drpy 端口由
+`NodeService` 从 19342 起协商，写 `node-drpy/port.txt`（`node_start` 没有 env 参数），
+`server.js` listen 成功后再把地址写 `gateway/drpy-runtime.json`；网关探测 `/health`
+后写 `policy.drpyRuntimeAddr`。drpy worker 按需创建（`DRPY_PREWARM=0`，pool=2），
+同步 HTTP 强制走 worker（`MEOW_SYNC_HTTP=worker`，nodejs-mobile 的 `execPath`
+不可执行），避免和弹幕抢内存/卡事件循环。
 
 ---
 

@@ -1131,7 +1131,8 @@ public final class GatewayServer {
      *
      * <p>与 ensureLocalJsRuntime 的差别：park 用固定端口（19332，冲突概率低），
      * 不需要端口协商——park-server 在 :node 进程里由 wrapper 启动（见
-     * assets/meow-entry.cjs），失败只影响 park 源，.js 源仍走 QuickJS。
+     * assets/meow-entry.cjs），失败只影响 park/hgx 源；`.js` 由独立的 drpy
+     * 通道（19342）服务，drpy 不可用时后端再回落 QuickJS。
      */
     static void ensureParkRuntime(Context ctx) {
         try {

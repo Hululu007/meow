@@ -4705,7 +4705,7 @@ const runtimeHint = computed(() => {
    *   但分区里第一块是 **Node 运行时**（跑 danmu_api），用户看着标题以为装的是
    *   Python 模块。三块统一按「谁执行什么」写清楚。
    */
-  if (tvMode) return 'Node 运行时（弹幕）· QuickJS（.js）· Python 运行时（.py）'
+  if (tvMode) return 'Node 运行时（弹幕 + .js）· QuickJS（.js 兜底）· Python 运行时（.py）'
   return 'meowd 探测到的本机 java / node / python'
 })
 
@@ -8299,7 +8299,7 @@ onBeforeUnmount(() => {
       -->
       <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
         <span class="text-xs font-medium text-ink-2">Node 运行时</span>
-        <span class="text-[11px] text-ink-3">以模块形式安装 · 弹幕服务（danmu_api）跑在它上面</span>
+        <span class="text-[11px] text-ink-3">以模块形式安装 · 弹幕服务 + <code>.js</code> 源的 Node 引擎</span>
       </div>
       <p class="mt-1 text-[11px] leading-relaxed text-ink-3">
         模块约 60MB，按 CPU 架构单独安装；下载源与令牌沿用「更新」设置。
@@ -8387,7 +8387,7 @@ onBeforeUnmount(() => {
         <span v-if="modMsg" class="text-[11px] text-accent">{{ modMsg }}</span>
       </div>
       <p class="mt-2 text-[11px] leading-relaxed text-ink-3">
-        关闭后弹幕改用内置聚合站（境外源可能不可用），播放不受影响。
+        关闭后弹幕改用内置聚合站，<code>.js</code> 源回落到 QuickJS（复杂源会提示装 Node）；播放不受影响。
       </p>
 
       <!-- Python 运行时（.py 源用）：独立 APK，与 node 模块互不影响 -->

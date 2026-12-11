@@ -390,8 +390,14 @@ JVM 在**导入配置时**由 `core/Dex2Jvm` 把只有 `classes.dex` 的 jar 转
 
 | 源的类型 | 目标地址 | 缺省行为 |
 |---|---|---|
-| `.js` / `js:` / `node:` | `policy.jsRuntime`（或 `MEOW_JS_RUNTIME`）→ drpy / QuickJS | 无回落 |
+| `.js` / `js:` / `node:`（PC/Docker/fpk/iOS） | `policy.jsRuntime`（或 `MEOW_JS_RUNTIME`）→ drpy / QuickJS | 无回落 |
+| `.js` / `js:` / `node:`（TV 本机网关） | `policy.drpyRuntimeAddr`（node 载荷 drpy，19342）或 `policy.jsRuntime`（QuickJS，19381+），按 `policy.jsRuntimePrefer` 选 | 一个引擎不可达时回落另一个；两个都不可达才报错 |
 | `.py` / `py:` | `policy.pyRuntimeAddr`（或 `MEOW_PY_RUNTIME`）→ pyrt | 未配置时回落到 `jsRuntime`（老部署：pyrt 同时服务 .py 并把 .js 转发给 drpy；iOS 端内也是这个形态） |
+
+TV 的 `.js` 引擎偏好（2026-12-11）：默认 `node`；低内存设备首次启动由网关写
+`quickjs`。QuickJS 优先时，源被探测为需要模块系统（`needsNode:true`）会自动改发
+Node；超时/脚本错误不换引擎重试（避免双倍等待与抢 CPU，弹幕与 drpy 同进程）。
+用户可在 设置→运行时模块 切换（仅 Node 模块运行中显示）。
 
 独立 Python 引擎连接被拒时**再回落一次 `jsRuntime`**，两条都不可达才报错 ——
 所以"卸载/停掉 pyrt"只会让 `.py` 报错，绝不会把 `.js` 带死。

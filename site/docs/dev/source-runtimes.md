@@ -104,7 +104,7 @@ HGhubX 的源是**命令式 JS**（有分支、循环、二次请求、DOM、KV 
 | 1  | 站点名命中 `NativeSources` | 宿主内置源（豆瓣等）                                                              |
 | 2  | Guard 加密源             | `Jars.forwardGuard` → companion 进程                                      |
 | 3  | `api` 是 http 且不是脚本    | `CmsSource`（苹果 CMS 直连）                                                  |
-| 4  | `isScriptApi(api)`    | `callScriptRuntime` → `jsRuntime` / `pyRuntimeAddr` / `parkRuntimeAddr` |
+| 4  | `isScriptApi(api)`    | `callScriptRuntime` → `jsRuntime` / `pyRuntimeAddr` / `parkRuntimeAddr` / `drpyRuntimeAddr` |
 | 5  | 其余（`csp_XXX`）         | spider jar 反射 `crawler.Spider`                                          |
 
 `isScriptApi()` 已认 `.js/.mjs/js:/node:/py:/park:/hgx:`（后两个 2026-12-11 补齐），
@@ -120,10 +120,22 @@ HGhubX 的源是**命令式 JS**（有分支、循环、二次请求、DOM、KV 
 | 苹果 CMS 直连     | ✅                          | ✅                              | ✅                       |
 | jar /dex（普通）  | ✅ Dex2Jvm → URLClassLoader | ✅ DexClassLoader               | ✅ 端内 JVM                |
 | Guard 加密源     | ✅ unidbg companion         | ✅ ART 直接吃 dex                  | ❌ 无 iOS 原生库、禁 fork/exec |
-| drpy 规则 `.js` | ✅ Node worker              | ✅ QuickJS（方言已归一，宿主工具不全）        | ✅ Node payload          |
+| drpy 规则 `.js` | ✅ Node worker              | ✅ QuickJS / node 载荷 drpy（装 Node 后默认 Node） | ✅ Node payload          |
 | Park 源        | ✅ drpy 内置引擎                | ✅ node 载荷 `park-server`（19332） | ✅ 同载荷                   |
 | `.py` 源       | ✅ pyrt                     | ✅ tv-python 模块（19351+）         | ✅ 内嵌 CPython            |
 | HGhubX 源包     | ✅ drpy 第三引擎（`hgx-engine.js`） | ✅ node 载荷 19332（与 Park 同端口） | ✅ drpy 载荷               |
+
+> **TV 的 `.js` 有两条通道**（2026-12-11 起）：
+> `policy.jsRuntime` → 端内 QuickJS（19381+）；`policy.drpyRuntimeAddr` →
+> node 载荷里的 drpy（19342，端口由 `NodeService` 协商）。
+> `policy.jsRuntimePrefer` 决定优先顺序，默认 `node`；低内存设备首次启动由网关写
+> `quickjs`。只影响优先级，不是硬开关：
+> - Node 优先：连不上 Node → 回落 QuickJS
+> - QuickJS 优先：QuickJS 返回 `needsNode:true`（模块系统）→ 改发 Node
+> - 超时 / 脚本报错不换引擎重试（避免双倍等待和抢 CPU，保护同进程弹幕）
+>
+> 未装 Node 运行时：`drpyRuntimeAddr` 为空，`.js` 全走 QuickJS；x86 设备没有
+> QuickJS 的 `.so`，装 Node 后 `.js` 反而可用。
 
 ### 2.3 宿主全局覆盖（JS 源）
 
@@ -131,7 +143,7 @@ HGhubX 的源是**命令式 JS**（有分支、循环、二次请求、DOM、KV 
 
 
 
-| 全局                                          | Node | TV QuickJS        |
+| 全局                                          | Node（PC/Docker/TV Node） | TV QuickJS        |
 | ------------------------------------------- | ---- | ----------------- |
 | `req` / `joinUrl` / `getProxy` / `CryptoJS` | ✅    | ✅                 |
 | `pdfh` / `pdfa` / `pd`                      | ✅    | ✅（2026-12-11 补，`Parser.java`） |
@@ -148,7 +160,7 @@ HGhubX 的源是**命令式 JS**（有分支、循环、二次请求、DOM、KV 
 
 | 编号  | 缺口                                 | 证据                                      | 影响                                  | 建议                                |
 | --- | ---------------------------------- | --------------------------------------- | ----------------------------------- | --------------------------------- |
-| G1  | CatVod 多文件 ESM（`import './lib/…'`） | drpy 模块加载只认 `assets://`/ 白名单裸名；TV 无模块系统 | 高天流云 `js.json` 298 站里 227 个是这种形态；当前 5 仓 0 命中 | **暂缓**（高天流云源已过时；遇到真实源再说） |
+| G1  | CatVod 多文件 ESM（`import './lib/…'`） | 单文件 ESM / 裸 npm 已支持（Node）；相对路径多文件仍只认 `assets://`/白名单裸名；TV QuickJS 无模块系统 | 高天流云 `js.json` 298 站里 227 个是这种形态；当前 5 仓 0 命中 | **暂缓**（高天流云源已过时；遇到真实源再补相对路径加载） |
 | G2  | TV 缺 `pdfh/pdfa/pd`                | Fongmi 交接文档                             | TV 上 Fongmi 类 `.js` 源大面积空           | ✅ 已补（`Parser.java`，真机验证） |
 | G3  | `md5X/aesX/rsaX/desX` 两端都缺         | 同上                                      | 加密接口源不可用                            | ✅ 已补（Node `crypto` + `Crypto.java`，向量对拍） |
 | G4  | XPath / XPathMac / XYQHiker 家族     | jar 缺类                                  | 社区包可能有；当前源包 0 命中                     | **暂缓**（遇到真实配置再补类/原生实现） |
@@ -156,7 +168,7 @@ HGhubX 的源是**命令式 JS**（有分支、循环、二次请求、DOM、KV 
 | G6  | HGhubX v1 源包                       | 本文                                      | 新协议，生态私源为主                          | ✅ 已实现，见 §十（2026-12-11）            |
 | G7  | GM userscript（WebView + jQuery）    | 无驱动层                                    | 少数源不可用                              | P4：暂不做                            |
 | G8  | iOS Guard                          | 平台限制                                    | iOS 上加密源不可用                         | 不做，明确报不支持                         |
-| G9  | TV x86\_64 无 QuickJS wrapper       | 只编了 arm64/armv7                         | x86 模拟器 `.js` 源跑不了                  | P3：补 ABI                          |
+| G9  | TV x86\_64 无 QuickJS wrapper       | 只编了 arm64/armv7                         | 未装 Node 时 x86 模拟器 `.js` 不可用；装 Node 后走 drpy（同一份载荷，含 x86_64） | 已由 Node 通道兜住；QuickJS wrapper 不补 |
 | G10 | 按源媒体处理（封面 AES-CBC、HLS PNG chunk）   | 只有通用图片代理                                | 个别源封面 / 播放列表解不开                     | 随源补                               |
 | G11 | 账号 / 评论 / 榜单 / 图文类方法               | 前端无对应入口                                 | 即使宿主支持也用不上                          | 不做                                |
 

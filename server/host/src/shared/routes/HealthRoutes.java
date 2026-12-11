@@ -386,7 +386,7 @@ public final class HealthRoutes {
          * 失败要先分类：UNSUPPORTED 走独立通道，不能累加 fail。
          *
          * 踩过：`jsRuntime 未配置` 这类环境缺失也会被当成源站失败，连续 3 次就进降级。
-         * 实测 270 站里 244 个被标降级，其中 222 个是 drpy（TV 上没接 Node）——
+         * 实测 270 站里 244 个被标降级，其中 222 个是 drpy（当时 TV 上还没接 Node）——
          * 于是 `/api/health` 报"244 降级"，看起来像全线故障，其实一个都没坏。
          */
         Kind kind = classify(error);

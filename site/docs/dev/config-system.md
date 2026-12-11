@@ -165,7 +165,7 @@ TV 端有 DexClassLoader 钩子，重复安装会把钩子顶掉，导致 jar �
 |---|---|---|
 | 站点名在 `NativeSources` | 内置实现（如豆瓣） | `NativeSources` |
 | `http(s)://...` 开头 | 苹果 CMS 直连（**不看 `type`**） | `CmsSource` |
-| 以 `.js` 结尾、`js:`/`node:` 开头 | 脚本运行时（JS） | 转发到 `policy.json` 的 `jsRuntime` |
+| 以 `.js` 结尾、`js:`/`node:` 开头 | 脚本运行时（JS） | PC/Docker/iOS 走 `jsRuntime`；TV 本机网关按 `jsRuntimePrefer` 选 `drpyRuntimeAddr`（Node，19342）或 `jsRuntime`（QuickJS，19381+） |
 | `park:<key>` | drpy 内置 Park 引擎 | `parkRuntimeAddr`（移动端 19332），未配回落 `jsRuntime` |
 | `hgx:<manifest.id>` | drpy 内置 HGhubX 引擎 | `hgxRuntimeAddr`（移动端 19332），未配回落 `jsRuntime` |
 | 以 `.py` 结尾、`py:` 开头 | 脚本运行时（PY） | 优先 `policy.json` 的 `pyRuntimeAddr`，未配才回落 `jsRuntime` |
@@ -190,11 +190,15 @@ CatVod `*Content`）、12 个常用 Fongmi 全局的名字/别名/参数处理
 TV 的 QuickJS 还会把 `export default {...}` 转成 `module.exports`、剥掉纯副作用
 `import 'assets://...'`；引用 `CryptoJS` / `crypto-js` 时从 assets 按需加载
 crypto-js（MIT，约 198KB）成全局。**Java 里不再写任何 JS 逻辑**，避免同一套
-判据在 Node / TV 各写一遍后漂移。
+判据在 Node / TV 各写一遍后漂移。装了 Node 运行时后，TV 的 `.js` 默认走 node
+载荷里的 drpy（与 PC 同一套 `server/drpy`），QuickJS 只是低内存/未装 Node 时的
+通道 —— 两条通道共用同一个 `compat.js`，没有第二份方言实现。
 
 需要模块系统（带绑定的 ESM import、`require()`、`node:`、cheerio/drpy2/npm）
-的源在 TV 上会在 `init` 阶段被识别并明确拒绝，提示「请连接后端（PC/Docker）」，
-不再静默返空；站点 `ext` 可用 `{"runtime":"quickjs"|"node"}` 覆盖探测结果。
+的源在 TV 上会在 `init` 阶段被 QuickJS 识别为 `needsNode`：装了 Node 运行时则
+自动改发 node 载荷执行；没装时提示「请到 设置→本机插件 安装并启动 Node 运行时」，
+不再静默返空。站点 `ext` 可用 `{"runtime":"quickjs"|"node"}` 覆盖探测结果
+（`node` 同样走 Node 通道，不是拒绝）。
 :::
 
 ::: tip 为什么原生源排最前

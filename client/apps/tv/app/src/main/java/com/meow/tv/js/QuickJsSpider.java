@@ -47,7 +47,8 @@ import okhttp3.ResponseBody;
  * <p><b>能力边界</b>：常用 Fongmi 全局（pdfh/pdfa/pd、md5X/aesX/desX/rsaX、
  * base64、req buffer）由 Java 原语 + `assets/js/lib/compat.js` 提供；需要
  * 模块系统（`import x from ...` / cheerio / drpy2 / npm）的源在 `init` 阶段
- * 会被识别并明确拒绝，不再静默返回空数据。
+ * 会被识别为 `needsNode`，后端改发 node 载荷里的 drpy；没装 Node 时给出
+ * 可操作提示，不再静默返回空数据。
  */
 public final class QuickJsSpider {
 

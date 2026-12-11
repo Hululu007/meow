@@ -128,7 +128,8 @@ public class NodeService extends Service {
                  * nodejs-mobile 一进程只能 node_start 一次（iOS NodeBridge 同款限制），
                  * 所以弹幕与 Park 服务在同一个 node 进程里串起来 —— 见 assets/meow-entry.cjs。
                  * park 载荷解到 payload/node-park，wrapper 用相对路径 require。
-                 * 失败只影响 park（.js 源仍走 QuickJS），不带走弹幕。
+                 * 失败只影响 park（`.js` 由同进程的 drpy 通道处理，drpy 失败再回落
+                 * QuickJS），不带走弹幕。
                  */
                 File parkDir = new File(payload, "node-park");
                 /*
