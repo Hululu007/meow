@@ -190,6 +190,11 @@ class Toolbox:
                     cmd.extend(["-e", term])
                 for skip in (".git", "node_modules", ".venv", "dist", "build", "target", "logs", "state"):
                     cmd.extend(["--glob", f"!**/{skip}/**"])
+                # rg 默认只读 .gitignore 能覆盖的范围；挂载目录不是 git 仓库时 .env 仍可被搜到，
+                # 所以这里按 SECRET_NAMES 显式排除，和回退扫描/read_code 的口径保持一致。
+                cmd.extend(["--glob-case-insensitive"])
+                for secret in (".env*", "*.pem", "*.key", "*.jks", "*keystore*", "*secret*", "*password*"):
+                    cmd.extend(["--glob", f"!**/{secret}"])
                 if code_only:
                     cmd.extend(["--glob", "!**/*.md"])
                 cmd.extend(roots)

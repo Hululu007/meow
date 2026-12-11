@@ -7,12 +7,52 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 
 from .retrieve import Chunk
 
 log = logging.getLogger(__name__)
+
+# 429/5xx 与连接类错误是瞬时的，退避重试两次；4xx（key/参数错）重试没意义。
+RETRY_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
+RETRY_DELAYS = (1.0, 3.0)
+
+
+def _post_chat(config, payload: dict, headers: dict) -> dict | None:
+    """POST /chat/completions；失败返回 None，由上层走文档原文兜底。"""
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        req = urllib.request.Request(
+            config.llm_base_url + "/chat/completions",
+            data=body,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=config.llm_timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "ignore")[:300]
+            if exc.code in RETRY_CODES and attempt < len(RETRY_DELAYS):
+                delay = RETRY_DELAYS[attempt]
+                log.warning("LLM HTTP %s，%.0fs 后重试：%s", exc.code, delay, detail)
+                time.sleep(delay)
+                continue
+            log.warning("LLM HTTP %s：%s", exc.code, detail)
+            return None
+        except Exception as exc:
+            if attempt < len(RETRY_DELAYS):
+                delay = RETRY_DELAYS[attempt]
+                log.warning(
+                    "LLM 调用失败（%s），%.0fs 后重试：%s", type(exc).__name__, delay, exc
+                )
+                time.sleep(delay)
+                continue
+            log.warning("LLM 调用失败：%s", exc)
+            return None
+    return None
 
 SYSTEM_RULES = """你是 MeowBot，猫窝 Meow 官方 QQ 群的答疑助手。语气友好、直接，不卖萌、不闲聊。规则：
 1. 只依据下面给出的官方文档回答，不要用常识补文档没有的内容。
@@ -72,21 +112,8 @@ def chat(
             payload = dict(base)
             payload["model"] = name
             payload["max_tokens"] = (max_tokens or config.llm_max_tokens) * (2 if attempt else 1)
-            req = urllib.request.Request(
-                config.llm_base_url + "/chat/completions",
-                data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                headers=headers,
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=config.llm_timeout) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", "ignore")[:300]
-                log.warning("LLM HTTP %s (%s)：%s", exc.code, name, body)
-                break
-            except Exception as exc:
-                log.warning("LLM 调用失败 (%s)：%s", name, exc)
+            data = _post_chat(config, payload, headers)
+            if data is None:
                 break
             message = data["choices"][0]["message"]
             if message.get("tool_calls") or (message.get("content") or "").strip():
@@ -154,21 +181,8 @@ def ask(
     # 推理模型可能把 token 全花在 reasoning 上；content 为空时翻倍重试一次。
     for attempt in range(2):
         payload["max_tokens"] = config.llm_max_tokens * (2 if attempt else 1)
-        req = urllib.request.Request(
-            config.llm_base_url + "/chat/completions",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers=req_headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=config.llm_timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "ignore")[:300]
-            log.warning("LLM HTTP %s：%s", exc.code, body)
-            return None
-        except Exception as exc:  # 超时、连接失败、JSON 结构异常
-            log.warning("LLM 调用失败：%s", exc)
+        data = _post_chat(config, payload, req_headers)
+        if data is None:
             return None
 
         message = data["choices"][0]["message"]

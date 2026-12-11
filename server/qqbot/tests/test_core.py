@@ -250,9 +250,41 @@ class EngineTest(unittest.TestCase):
         engine = Engine(config, self.store, self.facts)
         with patch("meowbot.engine.llm.ask", return_value="第一回答"):
             first = engine.answer("g", "u", "转码很卡怎么办")
+            # 换一个问题，避免命中答案缓存（缓存命中不占模型配额）
+            second = engine.answer("g", "u", "转码卡顿怎么切换直连")
         self.assertEqual(first.meta["status"], "llm")
-        second = engine.answer("g", "u", "转码很卡怎么办")
         self.assertEqual(second.meta["status"], "quota")
+
+    def test_repeat_question_uses_cache(self):
+        with patch("meowbot.engine.llm.ask", return_value="打开片库，选择目录扫描。") as ask:
+            first = self.engine.answer("g", "u", "转码很卡怎么办")
+            second = self.engine.answer("g", "u", "转码很卡怎么办？")
+        self.assertEqual(first.meta["status"], "llm")
+        self.assertEqual(second.meta["status"], "cache")
+        self.assertEqual(ask.call_count, 1)
+        self.assertIn("打开片库", second.text)
+        self.assertIn("参考：", second.text)
+
+    def test_high_confidence_skips_agent(self):
+        root = Path(self.tmp.name)
+        # 同一问题再命中一个文档，并加一篇无关文档抬高 idf，满足高置信度直答条件
+        (root / "guide" / "library2.md").write_text(
+            "# 片库\n\n## 直连播放\n优先直连播放，网络差时再切换线路。\n",
+            encoding="utf-8",
+        )
+        (root / "guide" / "danmaku.md").write_text(
+            "# 弹幕\n\n## 弹幕源\n在设置里填写弹幕源地址。\n", encoding="utf-8"
+        )
+        config = dataclasses.replace(self.config, rewrite_enabled=False)
+        engine = Engine(config, DocStore(root), self.facts)
+        with patch("meowbot.engine.llm.chat") as chat, patch(
+            "meowbot.engine.llm.ask", return_value="优先直连播放。"
+        ) as ask:
+            answer = engine.answer("g", "u", "转码很卡怎么办")
+        self.assertEqual(answer.meta["status"], "llm")
+        self.assertEqual(answer.meta.get("fast_path"), 1)
+        self.assertFalse(chat.called)
+        self.assertTrue(ask.called)
 
     def test_no_hit(self):
         answer = self.engine.answer("g", "u", "量子纠缠")

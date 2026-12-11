@@ -70,6 +70,22 @@ class ToolboxTest(unittest.TestCase):
         result = self.tools.run("read_code", '{"path":"app.py","start":1,"lines":5}', "admin")
         self.assertIn("def hello", result.content)
 
+    def test_search_code_excludes_secret_files(self):
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            return SimpleNamespace(stdout="app.py:1: hello")
+
+        with patch("meowbot.tools.shutil.which", return_value="rg"), patch(
+            "meowbot.tools.subprocess.run", side_effect=fake_run
+        ):
+            result = self.tools.run("search_code", '{"query":"hello"}', "admin")
+        self.assertIn("app.py", result.content)
+        self.assertIn("--glob-case-insensitive", seen["cmd"])
+        self.assertIn("!**/.env*", seen["cmd"])
+        self.assertIn("!**/*.pem", seen["cmd"])
+
 
 class AgentTest(unittest.TestCase):
     def setUp(self):

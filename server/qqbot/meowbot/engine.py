@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -19,6 +20,17 @@ from .text import format_reply, plainify
 from .tools import Toolbox
 
 log = logging.getLogger(__name__)
+
+# 追问标记：命中任一就说明问题依赖上一轮上下文，不能走答案缓存，也不能当独立问题缓存。
+FOLLOW_MARKERS = ("这个", "那个", "它", "上面", "刚才", "还有", "再", "那")
+
+# 答案缓存：只缓存独立问题（无图、非引用、非追问）。文档索引一变（sig 变化）整批失效。
+ANSWER_CACHE_TTL = 600.0
+ANSWER_CACHE_MAX = 200
+
+# 高置信度直答：首轮强制 search_docs 的 agent 路径至少两次模型调用；
+# 检索分达到门槛 2 倍且有第二个片段佐证时，直接一次直答。
+FAST_PATH_RATIO = 2.0
 
 
 @dataclass
@@ -40,6 +52,9 @@ class Engine:
         self.settings = settings
         self.sessions = Sessions(max_turns=config.max_turns, ttl=config.session_ttl)
         self._rewrite_cache: dict[str, str] = {}
+        self._answer_cache: dict[str, tuple] = {}
+        self._cache_sig: tuple | None = None
+        self._cache_lock = threading.Lock()
         self._llm_slots = threading.BoundedSemaphore(4)
         self.quota = Quota(config.daily_group_limit, config.daily_user_limit)
         self.toolbox = Toolbox(config, store)
@@ -52,6 +67,66 @@ class Engine:
             return self.settings.value(key, group)
         except Exception:
             return default
+
+    @staticmethod
+    def _cache_key(question: str) -> str:
+        """归一化到“字”级别：空格、标点、全半角差异不影响命中。"""
+        return re.sub(r"[\W_]+", "", (question or "").lower())[:160]
+
+    @staticmethod
+    def _cacheable(question: str, key: str) -> bool:
+        if len(key) < 2:
+            return False
+        if "（引用" in question or "（系统提示" in question:
+            return False
+        return not any(marker in question for marker in FOLLOW_MARKERS)
+
+    def _cache_get(self, question: str, threshold: float):
+        """返回 (正文, 出处, 命中片段, 元信息)；索引变了、过期、分数不够都当未命中。"""
+        key = self._cache_key(question)
+        if not self._cacheable(question, key):
+            return None
+        with self._cache_lock:
+            if self._cache_sig != self.store.sig:
+                self._answer_cache.clear()
+                self._cache_sig = self.store.sig
+                return None
+            item = self._answer_cache.get(key)
+            if not item:
+                return None
+            ts, reply, citations, snippets, meta = item
+            if time.monotonic() - ts > ANSWER_CACHE_TTL:
+                self._answer_cache.pop(key, None)
+                return None
+            # 自动答疑用更高的 min_score，缓存命中也要按当前门槛复核。
+            if float(meta.get("top_score") or 0) < threshold:
+                return None
+            return reply, citations, list(snippets), dict(meta)
+
+    def _cache_put(
+        self, question: str, reply: str, citations: str, snippets: list[str], meta: dict
+    ) -> None:
+        key = self._cache_key(question)
+        if not self._cacheable(question, key) or not reply:
+            return
+        with self._cache_lock:
+            if self._cache_sig != self.store.sig:
+                self._answer_cache.clear()
+                self._cache_sig = self.store.sig
+            self._answer_cache[key] = (
+                time.monotonic(),
+                reply,
+                citations,
+                tuple(snippets),
+                {
+                    "hits": meta.get("hits"),
+                    "top": meta.get("top"),
+                    "top_score": meta.get("top_score"),
+                    "docs": meta.get("docs"),
+                },
+            )
+            while len(self._answer_cache) > ANSWER_CACHE_MAX:
+                self._answer_cache.pop(next(iter(self._answer_cache)))
 
     def _citations_pairs(self, sources) -> str:
         seen = set()
@@ -175,8 +250,7 @@ class Engine:
     def _build_query(
         self, question: str, history: list[dict], key: str, rewrite_enabled: bool | None = None
     ) -> str:
-        follow_markers = ("这个", "那个", "它", "上面", "刚才", "还有", "再", "那")
-        follow_up = len(question) <= 16 or any(m in question for m in follow_markers)
+        follow_up = len(question) <= 16 or any(m in question for m in FOLLOW_MARKERS)
         if follow_up:
             hits = self.sessions.get_hits(key)
             if hits:
@@ -236,6 +310,27 @@ class Engine:
         self.store.maybe_refresh()
         key = session_key or Sessions.key(group_openid, member_openid)
         history = self.sessions.get(key)
+        threshold = float(
+            min_score
+            if min_score is not None
+            else self._sv("min_score", group_openid, self.config.min_score)
+        )
+        # 缓存放在改写/检索之前：高频重复问题连改写模型调用都省掉。
+        # 配额只统计“会调模型”的问题，缓存命中不计数（与 quota.py 的约定一致）。
+        if not images:
+            cached = self._cache_get(question, threshold)
+            if cached:
+                reply, citations, snippets, cached_meta = cached
+                max_chars = int(self._sv("max_chars", group_openid, self.config.max_chars))
+                if len(reply) > max_chars:
+                    reply = reply[:max_chars].rstrip() + "…"
+                self.sessions.add(key, question, reply)
+                self.sessions.set_hits(key, snippets)
+                meta.update(cached_meta)
+                meta["status"] = "cache"
+                meta["cached"] = 1
+                meta["total_ms"] = int((time.monotonic() - started) * 1000)
+                return Answer(reply + citations, meta)
         rewrite = bool(
             self._sv("rewrite_enabled", group_openid, self.config.rewrite_enabled)
         )
@@ -243,18 +338,14 @@ class Engine:
         top_k = int(self._sv("top_k", group_openid, self.config.top_k))
         contexts = self.store.search(search_query, top_k=top_k)
         # 记住本轮命中的片段，下一轮追问时带进检索（而不是只拼上一句问题）
-        self.sessions.set_hits(key, [f"{c.title}：{c.body[:100]}" for c in contexts[:2]])
+        snippets = [f"{c.title}：{c.body[:100]}" for c in contexts[:2]]
+        self.sessions.set_hits(key, snippets)
         meta["hits"] = len(contexts)
         meta["top"] = contexts[0].source if contexts else ""
         meta["docs"] = len({c.source for c in contexts})
         top_score = max((c.score for c in contexts), default=0.0)
         meta["top_score"] = round(top_score, 2)
 
-        threshold = float(
-            min_score
-            if min_score is not None
-            else self._sv("min_score", group_openid, self.config.min_score)
-        )
         has_context = bool(contexts) and top_score >= threshold
         if not has_context and not images:
             meta["status"] = "no_hit"
@@ -290,7 +381,17 @@ class Engine:
         max_chars = int(self._sv("max_chars", group_openid, self.config.max_chars))
         llm_started = time.monotonic()
         is_admin = self.toolbox.is_admin(member_openid)
-        if allow_agent and self.config.agent_enabled and (
+        # 高置信度直答：检索分达到门槛 2 倍且至少两个片段佐证，就不再付 agent 的首次检索调用。
+        # 管理员挂了代码目录时不走直答，避免把代码问题当文档问题答。
+        fast_path = (
+            has_context
+            and top_score >= threshold * FAST_PATH_RATIO
+            and len(contexts) >= 2
+            and not (is_admin and self.config.code_roots)
+        )
+        if fast_path:
+            meta["fast_path"] = 1
+        if allow_agent and self.config.agent_enabled and not fast_path and (
             has_context or images or (is_admin and self.config.code_roots)
         ):
             answer = self._answer_agent(
@@ -312,9 +413,12 @@ class Engine:
         reply = format_reply(plainify(reply))
         if len(reply) > max_chars:
             reply = reply[:max_chars].rstrip() + "…"
-        text = reply + self._citations(contexts)
+        citations = self._citations(contexts)
+        text = reply + citations
 
         self.sessions.add(key, question, reply)
+        if not images:
+            self._cache_put(question, reply, citations, snippets, meta)
         meta["status"] = "llm"
         meta["total_ms"] = int((time.monotonic() - started) * 1000)
         return Answer(text, meta)
