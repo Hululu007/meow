@@ -172,7 +172,7 @@
 
   <div class="card">
     <h2>点播源</h2>
-    <p>多仓结构（肥猫 / 脚本源），猫窝导入后可在「源」里切换。</p>
+    <p>多仓结构（仓列表实时读取索引），猫窝导入后可在「源」里切换。</p>
     <a class="entry" id="entry-vod" href="/vod">
       <span class="tag">点播</span>
       <span class="url" id="url-vod">/vod</span>
@@ -207,7 +207,7 @@
   <div class="card">
     <h2>镜像里有什么</h2>
     <ul class="files">
-      <li><b>/vod</b> — 点播源清单（三仓索引：肥猫 / 脚本源 / 18no）</li>
+      <li><b>/vod</b> — 点播源清单（多仓索引：仓列表实时读取）</li>
       <li><b>/live</b> — 直播源（m3u，按站分组）</li>
       <li><b>/config.all.json</b> — 点播源原始清单（与 /vod 相同，保留兼容）</li>
       <li><b>/packs/</b> — 各仓配置与 jar（<code>18no</code> 是成人内容独立仓）</li>
@@ -237,28 +237,47 @@
     document.getElementById('entry-vod').href = '/vod'
     document.getElementById('entry-live').href = '/live'
 
-    // 统计：三个仓的站点数 + 直播台数（运行时算，源包更新后数字自动跟上）
-    Promise.all([
-      fetch('/packs/fatcat/config.all.json').then(function (r) { return r.json() }).catch(function () { return null }),
-      fetch('/packs/scripts/config.all.json').then(function (r) { return r.json() }).catch(function () { return null }),
-      fetch('/packs/18no/config.all.json').then(function (r) { return r.json() }).catch(function () { return null }),
-      fetch('/live').then(function (r) { return r.text() }).catch(function () { return '' })
-    ]).then(function (res) {
-      var sites = 0, repos = 0
-      for (var i = 0; i < 3; i++) {
-        if (res[i] && res[i].sites) { sites += res[i].sites.length; repos++ }
-      }
-      var lives = (res[3].match(/^#EXTINF/gm) || []).length
-      document.getElementById('stat-vod').textContent = sites || '—'
-      document.getElementById('stat-live').textContent = lives || '—'
-      document.getElementById('stat-repos').textContent = repos || '—'
+    // 仓列表从根索引动态读取：新增子仓后统计/清单自动跟上，不再硬编码三个仓。
+    // 索引 url 形如 /packs/<id>/config.all.json（占位符由 nginx 换成 host），转成同源相对路径。
+    var REPOS = [{ id: 'fatcat', name: '肥猫', file: '/packs/fatcat/config.all.json' }]
+    function repoFileFromUrl(u) {
+      // 不写 nginx 占位符字面量：sub_filter 会把它替换成带协议的地址，
+      // 在正则里插入 // 会被 JS 当注释、整段语法崩掉（实测页面统计全变 —）。
+      // 只取 /packs/... 路径即可，与 host 无关。
+      var m = /(\/packs\/[^"']+)/.exec(u || '')
+      return m ? m[1] : null
+    }
+    var indexReady = fetch('/config.all.json').then(function (r) { return r.json() }).then(function (idx) {
+      var urls = (idx && idx.urls) || []
+      var list = []
+      urls.forEach(function (item, i) {
+        var u = typeof item === 'string' ? item : (item && item.url)
+        var name = (item && item.name) || ('仓' + (i + 1))
+        var file = repoFileFromUrl(u)
+        if (file) list.push({ id: 'repo' + i, name: name, file: file })
+      })
+      if (list.length) REPOS = list
+      return REPOS
+    }).catch(function () { return REPOS })
+
+    // 统计：各仓站点数 + 直播台数（运行时算，源包更新后数字自动跟上）
+    indexReady.then(function (repos) {
+      return Promise.all(repos.map(function (r) {
+        return fetch(r.file).then(function (x) { return x.json() }).catch(function () { return null })
+      }).concat([
+        fetch('/live').then(function (r) { return r.text() }).catch(function () { return '' })
+      ])).then(function (res) {
+        var sites = 0, nrepo = 0
+        for (var i = 0; i < repos.length; i++) {
+          if (res[i] && res[i].sites) { sites += res[i].sites.length; nrepo++ }
+        }
+        var lives = (res[repos.length].match(/^#EXTINF/gm) || []).length
+        document.getElementById('stat-vod').textContent = sites || '—'
+        document.getElementById('stat-live').textContent = lives || '—'
+        document.getElementById('stat-repos').textContent = nrepo || '—'
+      })
     })
     // ── 清单弹层：点统计卡看对应内容 ──────────────────────────────
-    var REPOS = [
-      { id: 'fatcat', name: '肥猫', file: '/packs/fatcat/config.all.json' },
-      { id: 'scripts', name: '脚本源', file: '/packs/scripts/config.all.json' },
-      { id: '18no', name: '18no（成人内容）', file: '/packs/18no/config.all.json' },
-    ]
     var repoCache = {}
 
     function openModal(title, meta, bodyHtml) {
@@ -346,7 +365,7 @@
       renderLive()
     })
     document.getElementById('card-vod').addEventListener('click', function () {
-      openModal('点播站清单', '三个仓的站点，导入 /vod 后可在「源」里切换', '<div class="loading">加载中…</div>')
+      openModal('点播站清单', '各仓站点，导入 /vod 后可在「源」里切换', '<div class="loading">加载中…</div>')
       renderVod()
     })
     document.getElementById('card-repos').addEventListener('click', function () {
@@ -355,8 +374,13 @@
     })
 
     fetch('/source-pack.json').then(function (r) { return r.json() }).then(function (d) {
+      // 版本号来自 source-pack.json 的 version（本地镜像未升级，显示实际构建版本）。
+      var v = d && d.version ? 'v' + String(d.version) : ''
       var t = d && d.generatedAt ? String(d.generatedAt).slice(0, 10) : ''
-      if (t) document.getElementById('ver').textContent = ' · 更新于 ' + t
+      var parts = []
+      if (v) parts.push(v)
+      if (t) parts.push('更新于 ' + t)
+      if (parts.length) document.getElementById('ver').textContent = ' · ' + parts.join(' · ')
     }).catch(function () {})
     Array.prototype.forEach.call(document.querySelectorAll('.copy'), function (btn) {
       btn.addEventListener('click', function (e) {

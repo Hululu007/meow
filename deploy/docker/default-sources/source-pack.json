@@ -1,9 +1,9 @@
 {
   "schema": "meow-source-pack/1",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "entry": "config.all.json",
   "primaryRuntime": "dex",
-  "generatedAt": "2026-12-04T09:40:00Z",
+  "generatedAt": "2026-12-10T10:31:10Z",
   "rulesVersion": 1,
   "profiles": {
     "all": {
@@ -77,6 +77,13 @@
       "md5": "8e89d65bae6e10bfb81fc2e13974f404",
       "sha256": "d94be3f8433e8125392fca8001c1545cd1fed75304b6021acdb320af4272c24e",
       "optional": true
+    },
+    {
+      "name": "packs/aiwex/spider.jar",
+      "role": "dex-spider",
+      "bytes": 1070203,
+      "md5": "c46facad4c413b8e959aeedb1413e1ba",
+      "sha256": "6764f7b3ff24c51e12f2235bc2b53e4ea777b1fbb09ac5aa33564b04e0b4c08b"
     }
   ],
   "depot": {
@@ -96,6 +103,16 @@
         "id": "18no",
         "name": "18no",
         "config": "packs/18no/config.all.json"
+      },
+      {
+        "id": "fndepot",
+        "name": "Fndepot来源",
+        "config": "packs/fndepot/config.all.json"
+      },
+      {
+        "id": "aiwex",
+        "name": "aiwex",
+        "config": "packs/aiwex/config.all.json"
       }
     ]
   }
