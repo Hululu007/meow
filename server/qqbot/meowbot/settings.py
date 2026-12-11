@@ -24,6 +24,7 @@ log = logging.getLogger("meowbot.settings")
 GROUP_LABELS = {
     "auto": "自动答疑",
     "welcome": "入群欢迎",
+    "notify": "发版通知",
     "reply": "回答形态",
     "retrieval": "检索",
     "limit": "配额与限流",
@@ -101,6 +102,17 @@ def build_specs(config) -> dict[str, Spec]:
              minimum=0, maximum=200),
         Spec("welcome_gap", "两条间隔(秒)", "int", config.welcome_gap, "welcome",
              minimum=0, maximum=3600),
+
+        Spec("notify_enabled", "发版通知开关", "bool", config.notify_enabled, "notify",
+             per_group=False),
+        Spec("notify_groups", "通知群白名单", "str", ",".join(sorted(config.notify_groups)),
+             "notify", per_group=False, help="逗号分隔；空=不发"),
+        Spec("notify_at_all", "允许 @全体成员", "bool", config.notify_at_all, "notify",
+             per_group=False),
+        Spec("notify_links", "带下载/文档链接", "bool", config.notify_links, "notify",
+             per_group=False),
+        Spec("notify_quiet", "免打扰时间", "str", config.notify_quiet, "notify",
+             per_group=False, help="如 23:00-08:00；空=不静默"),
 
         Spec("image_reply", "回答转图片", "enum", config.image_reply, "reply", ("always", "off")),
         Spec("image_min_chars", "转图最小字数", "int", config.image_min_chars, "reply",

@@ -134,6 +134,7 @@ class Config:
     notify_poll: int
     notify_at_all: bool
     notify_links: bool
+    notify_quiet: str
     notify_state: Path
     state_dir: Path
     faq_root: Path
@@ -307,6 +308,7 @@ class Config:
             notify_poll=max(60, _env_int("QQBOT_NOTIFY_POLL", 300)),
             notify_at_all=_env_bool("QQBOT_NOTIFY_AT_ALL", True),
             notify_links=_env_bool("QQBOT_NOTIFY_LINKS", False),
+            notify_quiet=_env("QQBOT_NOTIFY_QUIET"),
             notify_state=notify_state,
             state_dir=state_dir,
             faq_root=Path(_env("QQBOT_FAQ_ROOT") or (state_dir / "faq")),

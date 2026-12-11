@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from .autoanswer import in_quiet
+
 log = logging.getLogger("meowbot.notify")
 
 _ATOM_ID = re.compile(r"<id>tag:github\.com,2008:Repository/\d+/([^<]+)</id>")
@@ -190,27 +192,55 @@ class NotifyState:
 
 
 class Notifier:
-    def __init__(self, config, status):
+    def __init__(self, config, status, settings=None):
         self.config = config
         self.status = status
+        self.settings = settings
         self.state = NotifyState(config.notify_state, config.notify_baseline)
 
+    def _value(self, key: str, default):
+        if self.settings is None:
+            return default
+        try:
+            return self.settings.value(key)
+        except Exception:
+            return default
+
+    def _enabled(self) -> bool:
+        return bool(self._value("notify_enabled", self.config.notify_enabled))
+
+    def _groups(self) -> set[str]:
+        raw = str(
+            self._value(
+                "notify_groups", ",".join(sorted(self.config.notify_groups))
+            )
+            or ""
+        )
+        return {
+            item.strip()
+            for item in raw.replace("，", ",").split(",")
+            if item.strip()
+        }
+
     async def run(self, send):
-        if not self.config.notify_enabled:
-            log.info("发版通知未启用")
-            return
-        if not self.config.notify_groups:
-            log.warning("QQBOT_NOTIFY_ENABLED 已开，但 QQBOT_NOTIFY_GROUPS 为空")
-            return
         log.info(
-            "发版通知启动：轮询 %ss，基线 v%s，群 %d 个，@all=%s",
+            "发版通知启动：轮询 %ss，基线 v%s，@all=%s，免打扰=%s",
             self.config.notify_poll,
             self.config.notify_baseline,
-            len(self.config.notify_groups),
-            self.config.notify_at_all,
+            bool(self._value("notify_at_all", self.config.notify_at_all)),
+            self._value("notify_quiet", self.config.notify_quiet) or "无",
         )
         await asyncio.sleep(5)
         while True:
+            if not self._enabled():
+                self.status.notify_poll(self.state.last_version, "")
+                await asyncio.sleep(max(60, self.config.notify_poll))
+                continue
+            groups = self._groups()
+            if not groups:
+                self.status.notify_poll(self.state.last_version, "")
+                await asyncio.sleep(max(60, self.config.notify_poll))
+                continue
             try:
                 releases, latest = await asyncio.to_thread(
                     fetch_releases, self.config, self.state.last_version
@@ -225,18 +255,31 @@ class Notifier:
                 for release in releases[-1:]:
                     if len(releases) > 1:
                         log.info("检测到 %d 个新版本，只发最新 v%s", len(releases), release.version)
-                    await self._send_release(release, send)
-                    self.state.advance(release.version)
-                    self.state.save()
+                    sent = await self._send_release(release, send)
+                    if sent:
+                        self.state.advance(release.version)
+                        self.state.save()
             except Exception as exc:
                 self.status.notify_poll("", f"{type(exc).__name__}: {exc}")
                 log.warning("发版轮询失败：%s", exc)
             await asyncio.sleep(max(60, self.config.notify_poll))
 
-    async def _send_release(self, release: ReleaseInfo, send) -> None:
-        for group in sorted(self.config.notify_groups):
-            use_at_all = self.config.notify_at_all and self.state.can_at_all(group)
-            content = build_message(self.config, release, use_at_all)
+    async def _send_release(self, release: ReleaseInfo, send) -> bool:
+        groups = self._groups()
+        if not groups:
+            return False
+        quiet = str(self._value("notify_quiet", self.config.notify_quiet) or "")
+        if in_quiet(quiet):
+            log.info("发版通知处于免打扰时间（%s），本次跳过", quiet)
+            return False
+        at_all_setting = bool(
+            self._value("notify_at_all", self.config.notify_at_all)
+        )
+        links = bool(self._value("notify_links", self.config.notify_links))
+        sent_any = False
+        for group in sorted(groups):
+            use_at_all = at_all_setting and self.state.can_at_all(group)
+            content = build_message(self.config, release, use_at_all, links=links)
             try:
                 await send(group, content)
             except Exception as exc:
@@ -244,12 +287,15 @@ class Notifier:
                 if not use_at_all:
                     continue
                 try:
-                    await send(group, build_message(self.config, release, False))
+                    await send(group, build_message(self.config, release, False, links=links))
                 except Exception as exc2:
                     log.warning("发版通知降级仍失败 group=%s：%s", group, exc2)
                     continue
+                use_at_all = False
             if use_at_all:
                 self.state.mark_at_all(group)
             self.status.notified(release.version)
             log.info("发版通知已发：v%s -> group=%s（@all=%s）", release.version, group, use_at_all)
+            sent_any = True
             await asyncio.sleep(1)
+        return sent_any

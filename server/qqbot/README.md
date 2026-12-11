@@ -93,6 +93,15 @@ docker compose logs -f
 - 每群每天上限 `QQBOT_WELCOME_DAILY=20`、两条间隔 `QQBOT_WELCOME_GAP=30` 秒；
 - 文案在面板「入群欢迎」分组可改（`welcome_text`），改完下一条欢迎就生效。
 
+### 群发（主动消息）
+
+控制台「群发」tab：多群勾选、纯文本 / 上传图片 / 自动卡片图、@全体、定时发送、审计历史。
+
+- 主动消息 **20 条/分钟/群、1000 条/天/群**；@全体每群每天 1 次，要求 bot 是群管理员 + 群主打开「允许机器人主动发言」；
+- 图片 ≤4MB（PNG/JPG）；文本+图片算 2 条主动消息；
+- 定时任务落 `state/announce.sqlite3`，重启后继续；发送中断会标失败，不会永久卡住；
+- 带 URL 的主动消息需 ICP 域名白名单（`upchr.github.io` 不在，建议用图片/纯文本）。
+
 ### 发版通知
 
 - **触发**：每 `QQBOT_NOTIFY_POLL` 秒拉一次 `releases.atom`，找最新的 `release-v*`，再检查该 Release 的 `packages.json` 资产；资产存在（Publish + sync-packages 完成）才通知。
@@ -102,6 +111,8 @@ docker compose logs -f
 - **@全体成员**：`QQBOT_NOTIFY_AT_ALL=1`（默认）时每群每天**先到先得只发 1 次**；当天后续版本自动发普通消息。要求 bot 是群管理员，且群主打开主动发言开关。
 - **群内授权不是平台勾选**：开放平台「服务范围 → 群管理能力」勾选 `@全体成员` 只是能力声明；群主仍需在群聊里单独授权，并且主动消息要在手机 QQ 的机器人资料卡打开「机器人主动在群聊内发言」，否则发送返回 `40034105`。
 - **URL**：`QQBOT_NOTIFY_LINKS=0`（默认）时主动消息不带链接，避免 `upchr.github.io` 过不了 QQ 的 ICP 域名白名单；被动回复里的文档链接不受影响。要用自有已备案域名再设 1。
+- **面板可改**：设置 → 发版通知（开关、群白名单、`@all`、链接、免打扰），保存后下一轮轮询生效，不用重启。
+- **免打扰**：`notify_quiet`（如 `23:00-08:00`）期间跳过发送，`last_version` 不推进，结束后补发。
 - 状态文件：`/app/state/notify.json`（宿主机 `server/qqbot/state/`），记录已通知到的最高版本和每群 @all 日期；离线期间有多个新版本时只补最新一个。
 
 ## 3. 环境变量
@@ -141,6 +152,7 @@ docker compose logs -f
 | `QQBOT_NOTIFY_POLL` | `300` | 轮询间隔秒数 |
 | `QQBOT_NOTIFY_AT_ALL` | `1` | 是否带 `@全体成员`（每群每天先到先得 1 次；后续版本普通消息） |
 | `QQBOT_NOTIFY_LINKS` | `0` | 主动消息是否带文档链接；0 避免 ICP 白名单问题 |
+| `QQBOT_NOTIFY_QUIET` | 空 | 免打扰时间，如 `23:00-08:00`；期间跳过发版通知 |
 | `QQBOT_NOTIFY_STATE` | `<repo>/tmp/.../notify_state.json` | 通知状态文件（Docker 为 `/app/state/notify.json`） |
 | `QQBOT_STATE_DIR` | `<repo>/state` | 运行状态目录（Docker 为 `/app/state`，命名卷）；引用缓存 `recent.sqlite3` 落这里 |
 | `QQBOT_RECENT_TTL` | `86400` | 引用缓存保留秒数（默认 24 小时） |

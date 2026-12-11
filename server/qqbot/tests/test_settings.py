@@ -46,6 +46,11 @@ class Cfg:
     daily_user_limit = 30
     issue_enabled = False
     issue_daily = 5
+    notify_enabled = True
+    notify_groups = frozenset({"g1"})
+    notify_at_all = True
+    notify_links = False
+    notify_quiet = ""
 
 
 class SettingsTest(unittest.TestCase):

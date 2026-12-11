@@ -1,0 +1,482 @@
+"""群公告 / 主动消息：多群、文本/图片、@全体、定时发送、审计。
+
+为什么独立于 botpy 网关：主动消息不需要事件；直接用官方 HTTP API 发，
+面板和定时线程共用一条链路，网关掉线时也能发（只要能取到 access_token）。
+
+官方限制（实测/文档）：
+  · 主动消息 20 条/分钟/群、1000 条/天/群；
+  · @全体每群每天 1 次，要求 bot 是群管理员 + 群主打开「允许机器人主动发言」；
+  · 带 URL 的主动消息要过 ICP 域名白名单。
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+from . import render
+
+log = logging.getLogger("meowbot.announce")
+
+API = "https://api.sgroup.qq.com"
+TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
+AT_ALL = "<qqbot-at-everyone /> "
+MAX_IMAGE = 4 * 1024 * 1024
+
+
+def _day_start() -> float:
+    return time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+
+
+def _err(data, code: int) -> str:
+    if isinstance(data, dict):
+        message = data.get("message") or data.get("msg") or data.get("error")
+        if message:
+            return f"{message}（HTTP {code}）" if code else str(message)
+    return f"HTTP {code}" if code else "网络错误"
+
+
+class AnnouncementStore:
+    KEEP_DAYS = 30
+    MAX_ROWS = 5000
+
+    def __init__(self, path: Path | str):
+        self._lock = threading.Lock()
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=10)
+        self._db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS announcements (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch        TEXT NOT NULL DEFAULT '',
+                created_ts   REAL NOT NULL,
+                send_at      REAL NOT NULL,
+                group_openid TEXT NOT NULL DEFAULT '',
+                text         TEXT NOT NULL DEFAULT '',
+                image_path   TEXT NOT NULL DEFAULT '',
+                at_all       INTEGER NOT NULL DEFAULT 0,
+                status       TEXT NOT NULL DEFAULT 'scheduled',
+                error        TEXT NOT NULL DEFAULT '',
+                sent_ts      REAL,
+                operator     TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_announce_due
+                ON announcements(status, send_at);
+            CREATE INDEX IF NOT EXISTS idx_announce_ts ON announcements(created_ts);
+            """
+        )
+        self._db.commit()
+        # 进程重启时把中断的 sending 标成失败，避免永久卡住
+        try:
+            self._db.execute(
+                "UPDATE announcements SET status='failed',"
+                " error='进程重启，发送中断' WHERE status='sending'"
+            )
+            self._db.commit()
+        except sqlite3.Error:
+            pass
+
+    def create_batch(
+        self,
+        *,
+        batch: str,
+        send_at: float,
+        groups: list[str],
+        text: str,
+        image_path: str,
+        at_all: bool,
+        operator: str,
+    ) -> list[int]:
+        now = time.time()
+        ids: list[int] = []
+        with self._lock:
+            for group in groups:
+                cur = self._db.execute(
+                    "INSERT INTO announcements(batch, created_ts, send_at, group_openid,"
+                    " text, image_path, at_all, status, operator)"
+                    " VALUES(?,?,?,?,?,?,?, 'scheduled', ?)",
+                    (
+                        batch,
+                        now,
+                        float(send_at),
+                        group,
+                        (text or "")[:2000],
+                        image_path or "",
+                        1 if at_all else 0,
+                        operator or "",
+                    ),
+                )
+                ids.append(int(cur.lastrowid))
+            self._db.commit()
+        return ids
+
+    def due(self, now: float, limit: int = 20) -> list[dict]:
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT id, batch, group_openid, text, image_path, at_all, send_at"
+                    " FROM announcements WHERE status='scheduled' AND send_at<=?"
+                    " ORDER BY send_at ASC LIMIT ?",
+                    (now, max(1, min(100, limit))),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        keys = ("id", "batch", "group", "text", "image_path", "at_all", "send_at")
+        return [dict(zip(keys, row)) for row in rows]
+
+    def mark(
+        self,
+        announce_id: int,
+        status: str,
+        *,
+        error: str = "",
+        sent_ts: float | None = None,
+    ) -> None:
+        try:
+            with self._lock:
+                self._db.execute(
+                    "UPDATE announcements SET status=?, error=?, sent_ts=?"
+                    " WHERE id=?",
+                    (status, (error or "")[:500], sent_ts, int(announce_id)),
+                )
+                self._db.commit()
+        except sqlite3.Error as exc:
+            log.warning("公告状态写入失败：%s", exc)
+
+    def cancel(self, announce_id: int) -> bool:
+        try:
+            with self._lock:
+                cur = self._db.execute(
+                    "UPDATE announcements SET status='cancelled'"
+                    " WHERE id=? AND status='scheduled'",
+                    (int(announce_id),),
+                )
+                self._db.commit()
+            return cur.rowcount > 0
+        except sqlite3.Error:
+            return False
+
+    def at_all_used(self, group: str, since: float) -> bool:
+        try:
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT 1 FROM announcements WHERE group_openid=? AND at_all=1"
+                    " AND status='sent' AND sent_ts>=? LIMIT 1",
+                    (group, since),
+                ).fetchone()
+            return bool(row)
+        except sqlite3.Error:
+            return False
+
+    def recent(self, limit: int = 50) -> list[dict]:
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT id, batch, created_ts, send_at, group_openid, text,"
+                    " image_path, at_all, status, error, sent_ts, operator"
+                    " FROM announcements ORDER BY created_ts DESC LIMIT ?",
+                    (max(1, min(200, limit)),),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        keys = (
+            "id", "batch", "created_ts", "send_at", "group", "text", "image_path",
+            "at_all", "status", "error", "sent_ts", "operator",
+        )
+        return [dict(zip(keys, row)) for row in rows]
+
+    def stats(self) -> dict:
+        try:
+            with self._lock:
+                rows = self._db.execute(
+                    "SELECT status, COUNT(*) FROM announcements GROUP BY status"
+                ).fetchall()
+        except sqlite3.Error:
+            return {}
+        return {key: int(value) for key, value in rows}
+
+    def prune(self) -> None:
+        cutoff = time.time() - self.KEEP_DAYS * 86400
+        try:
+            with self._lock:
+                self._db.execute(
+                    "DELETE FROM announcements WHERE created_ts<? AND status<>'scheduled'",
+                    (cutoff,),
+                )
+                count = self._db.execute(
+                    "SELECT COUNT(*) FROM announcements"
+                ).fetchone()[0]
+                if count > self.MAX_ROWS:
+                    self._db.execute(
+                        "DELETE FROM announcements WHERE id IN ("
+                        " SELECT id FROM announcements ORDER BY created_ts ASC LIMIT ?)",
+                        (count - self.MAX_ROWS,),
+                    )
+                self._db.commit()
+        except sqlite3.Error:
+            pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+
+class AnnouncementService:
+    def __init__(self, config, store: AnnouncementStore, settings=None, http=None):
+        self.config = config
+        self.store = store
+        self.settings = settings
+        self._http = http or self._post_json
+        self._token = ""
+        self._token_exp = 0.0
+        self._token_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.image_dir = Path(config.state_dir) / "announce"
+        self.image_dir.mkdir(parents=True, exist_ok=True)
+
+    # -- HTTP ---------------------------------------------------------------
+
+    @staticmethod
+    def _post_json(url: str, payload: dict, headers: dict) -> tuple[int, dict]:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                raw = resp.read().decode("utf-8", "ignore")
+                return resp.status, json.loads(raw or "{}")
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", "ignore")
+            try:
+                return exc.code, json.loads(raw or "{}")
+            except ValueError:
+                return exc.code, {"message": raw[:200]}
+        except Exception as exc:
+            return 0, {"message": str(exc)}
+
+    def _access_token(self) -> str:
+        now = time.time()
+        with self._token_lock:
+            if self._token and now < self._token_exp - 60:
+                return self._token
+            code, data = self._http(
+                TOKEN_URL,
+                {"appId": self.config.appid, "clientSecret": self.config.secret},
+                {"Content-Type": "application/json"},
+            )
+            token = str((data or {}).get("access_token") or "")
+            if not token:
+                raise RuntimeError(_err(data, code))
+            self._token = token
+            try:
+                expires = int((data or {}).get("expires_in") or 7200)
+            except (TypeError, ValueError):
+                expires = 7200
+            self._token_exp = now + max(300, expires)
+            return token
+
+    def _headers(self) -> dict:
+        return {
+            "Authorization": f"QQBot {self._access_token()}",
+            "X-Union-Appid": self.config.appid,
+            "Content-Type": "application/json",
+        }
+
+    # -- 发送 ---------------------------------------------------------------
+
+    def upload_image(self, group: str, image_path: str) -> str:
+        path = Path(image_path)
+        try:
+            blob = path.read_bytes()
+        except OSError as exc:
+            raise RuntimeError(f"图片读取失败：{exc}") from exc
+        if len(blob) > MAX_IMAGE:
+            raise RuntimeError("图片超过 4MB")
+        payload = {
+            "file_type": 1,
+            "file_data": base64.b64encode(blob).decode("ascii"),
+            "srv_send_msg": False,
+        }
+        code, data = self._http(
+            f"{API}/v2/groups/{group}/files", payload, self._headers()
+        )
+        info = str((data or {}).get("file_info") or "")
+        if code != 200 or not info:
+            raise RuntimeError(f"图片上传失败：{_err(data, code)}")
+        return info
+
+    def send_text(self, group: str, content: str) -> tuple[bool, str]:
+        code, data = self._http(
+            f"{API}/v2/groups/{group}/messages",
+            {"msg_type": 0, "content": content},
+            self._headers(),
+        )
+        if code == 200:
+            return True, ""
+        return False, _err(data, code)
+
+    def send_image(self, group: str, file_info: str) -> tuple[bool, str]:
+        code, data = self._http(
+            f"{API}/v2/groups/{group}/messages",
+            {"msg_type": 7, "content": "", "media": {"file_info": file_info}},
+            self._headers(),
+        )
+        if code == 200:
+            return True, ""
+        return False, _err(data, code)
+
+    def send_one(self, row: dict) -> tuple[bool, str]:
+        group = row["group"]
+        text = (row.get("text") or "").strip()
+        image = (row.get("image_path") or "").strip()
+        at_all = bool(row.get("at_all"))
+        if at_all and not text:
+            return False, "@全体成员需要同时提供文字内容"
+        if at_all and self.store.at_all_used(group, _day_start()):
+            return False, "今天这个群的 @全体成员 已经用过了"
+        if not text and not image:
+            return False, "内容为空"
+        sent_any = False
+        if image:
+            try:
+                info = self.upload_image(group, image)
+            except RuntimeError as exc:
+                return False, str(exc)
+            ok, error = self.send_image(group, info)
+            if not ok:
+                return False, f"图片发送失败：{error}"
+            sent_any = True
+        if text:
+            content = (AT_ALL if at_all else "") + text
+            ok, error = self.send_text(group, content)
+            if not ok:
+                return False, ("图片已发，" if sent_any else "") + f"文字发送失败：{error}"
+            sent_any = True
+        return (True, "") if sent_any else (False, "内容为空")
+
+    # -- 队列 / 定时 --------------------------------------------------------
+
+    def enqueue(
+        self,
+        *,
+        groups: list[str],
+        text: str,
+        image_path: str = "",
+        at_all: bool = False,
+        send_at: float | None = None,
+        operator: str = "",
+    ) -> tuple[str, list[int]]:
+        batch = f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
+        when = time.time() + 1 if send_at is None else float(send_at)
+        ids = self.store.create_batch(
+            batch=batch,
+            send_at=when,
+            groups=groups,
+            text=text,
+            image_path=image_path,
+            at_all=at_all,
+            operator=operator,
+        )
+        self.wake()
+        return batch, ids
+
+    def run_once(self, now: float | None = None) -> int:
+        rows = self.store.due(time.time() if now is None else now)
+        count = 0
+        for row in rows:
+            self.store.mark(row["id"], "sending")
+            try:
+                ok, error = self.send_one(row)
+            except Exception as exc:
+                ok, error = False, f"{type(exc).__name__}: {exc}"
+            self.store.mark(
+                row["id"],
+                "sent" if ok else "failed",
+                error=error,
+                sent_ts=time.time() if ok else None,
+            )
+            log.info(
+                "公告发送 group=%s ok=%s error=%s", row["group"][-6:], ok, error or "-"
+            )
+            count += 1
+            time.sleep(0.8)
+        if count:
+            self.store.prune()
+        return count
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._loop, name="announce-sender", daemon=True
+        )
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.run_once()
+            except Exception:
+                log.exception("公告发送循环异常")
+            self._wake.wait(5)
+            self._wake.clear()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    # -- 图片/卡片 ----------------------------------------------------------
+
+    def save_upload(self, data: bytes, filename: str = "") -> Path:
+        if not data:
+            raise ValueError("空文件")
+        if len(data) > MAX_IMAGE:
+            raise ValueError("图片超过 4MB")
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            ext = ".png"
+        elif data.startswith(b"\xff\xd8\xff"):
+            ext = ".jpg"
+        else:
+            raise ValueError("只支持 PNG/JPG")
+        digest = hashlib.sha1(data).hexdigest()[:16]
+        path = self.image_dir / f"{digest}{ext}"
+        path.write_bytes(data)
+        return path
+
+    def render_card(self, text: str) -> Path:
+        png = render.render_png(
+            text,
+            font_path=getattr(self.config, "card_font", ""),
+            mono_path=getattr(self.config, "card_mono", ""),
+            icon_path=getattr(self.config, "card_icon", ""),
+            footer_note="",
+        )
+        digest = hashlib.sha1(png).hexdigest()[:16]
+        path = self.image_dir / f"card-{digest}.png"
+        path.write_bytes(png)
+        return path
+
+    # -- 查询 ---------------------------------------------------------------
+
+    def recent(self, limit: int = 50) -> list[dict]:
+        return self.store.recent(limit)
+
+    def stats(self) -> dict:
+        return self.store.stats()
+
+    def cancel(self, announce_id: int) -> bool:
+        return self.store.cancel(announce_id)

@@ -19,6 +19,7 @@ from botpy.message import GroupMessage
 from . import log as event_log
 from . import attachments as attach
 from . import render, richmedia, view, watchdog
+from .announce import AnnouncementService, AnnouncementStore
 from .autoanswer import AutoAnswerer, AutoDecisionStore
 from .cache import CachedMessage, RecentMessages
 from .config import Config
@@ -789,6 +790,8 @@ def main():
     feedback = FeedbackStore(config.state_dir / "feedback.sqlite3")
     interactions = InteractionStore(config.state_dir / "console.sqlite3")
     decisions = AutoDecisionStore(config.state_dir / "auto.sqlite3")
+    announce_store = AnnouncementStore(config.state_dir / "announce.sqlite3")
+    announce = AnnouncementService(config, announce_store, settings)
     misses = MissStore(
         config.state_dir / "unanswered.sqlite3",
         enabled=config.issue_enabled,
@@ -823,8 +826,10 @@ def main():
         status=status,
     )
     status.auto = auto
+    status.announce = announce
+    announce.start()
     view.start(config, status)
-    notifier = Notifier(config, status)
+    notifier = Notifier(config, status, settings=settings)
     if misses.enabled and misses.token:
         # 上次没提成功/没配 token 的问题，启动后补提一次（不阻塞网关连接）。
         threading.Thread(target=misses.retry_queued, name="issue-retry", daemon=True).start()

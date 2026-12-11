@@ -18,6 +18,10 @@ class Cfg:
     appid = "1906650821"
     version = "1.5.6"
     notify_enabled = True
+    notify_groups = frozenset({"g1"})
+    notify_at_all = True
+    notify_links = False
+    notify_quiet = ""
     group_allowlist = frozenset({"g1"})
     image_reply = "always"
     card_font = "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
@@ -89,7 +93,7 @@ class ViewPageTest(unittest.TestCase):
         self.status.quote_event(False)
 
     def test_tabs_render(self):
-        for tab in ("overview", "qa", "auto", "miss", "feedback", "log", "settings", "system"):
+        for tab in ("overview", "qa", "auto", "announce", "miss", "feedback", "log", "settings", "system"):
             page = _page(self.status, tab)
             self.assertIn("MeowBot 控制台", page)
             self.assertIn("问答", page)

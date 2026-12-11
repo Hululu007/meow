@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import logging
@@ -30,6 +31,7 @@ GROUP_NAMES = {
 STATUS_LABEL = {
     "agent": ("查文档回答", "ok"),
     "llm": ("直接回答", "blue"),
+    "cache": ("命中缓存", "muted"),
     "fixed": ("固定回答", "muted"),
     "no_hit": ("文档没找到", "warn"),
     "fallback": ("模型不可用", "warn"),
@@ -111,6 +113,7 @@ class Status:
         self.interactions = None
         self.settings = None
         self.auto = None
+        self.announce = None
         self._lock = threading.Lock()
 
     def gateway(self, ready: bool) -> None:
@@ -152,6 +155,12 @@ class Status:
     def snapshot(self) -> dict:
         with self._lock:
             now = time.time()
+            notify_enabled = self.notify_enabled
+            if self.settings is not None:
+                try:
+                    notify_enabled = bool(self.settings.value("notify_enabled"))
+                except Exception:
+                    pass
             snap = {
                 "appid": self.appid,
                 "version": self.version,
@@ -162,7 +171,7 @@ class Status:
                 "docs": self.docs,
                 "chunks": self.chunks,
                 "allowlist_groups": self.groups,
-                "notify_enabled": self.notify_enabled,
+                "notify_enabled": notify_enabled,
                 "last_release": self.last_release,
                 "last_notified": self.last_notified,
                 "last_poll_age_sec": int(now - self.last_poll_at) if self.last_poll_at else None,
@@ -177,6 +186,8 @@ class Status:
             snap["feedback"] = self.feedback_store.stats()
         if self.auto is not None:
             snap["auto"] = self.auto.stats()
+        if self.announce is not None:
+            snap["announce"] = self.announce.stats()
         return snap
 
 
@@ -457,6 +468,78 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDetail(
 """
 
 
+ANNOUNCE_JS = r"""
+function anGroups(){ return Array.from(document.querySelectorAll('input[name="an-group"]:checked')).map(x => x.value); }
+function anMode(){ const el = document.querySelector('input[name="an-img"]:checked'); return el ? el.value : 'none'; }
+function anMsg(t){ document.getElementById('an-msg').textContent = t || ''; }
+function anRead(file){ return new Promise((resolve,reject)=>{ const r=new FileReader(); r.onload=()=>resolve(String(r.result)); r.onerror=reject; r.readAsDataURL(file); }); }
+function anB64(dataUrl){ const i=dataUrl.indexOf(','); return i>=0 ? dataUrl.slice(i+1) : dataUrl; }
+async function anPost(path, body){
+  const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'meow'}, body: JSON.stringify(body)});
+  const d = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(d.error || ('HTTP '+r.status));
+  return d;
+}
+document.querySelectorAll('input[name="an-img"]').forEach(el => el.addEventListener('change', () => {
+  document.getElementById('an-file').style.display = anMode()==='upload' ? '' : 'none';
+}));
+async function anPreview(){
+  try {
+    const text = document.getElementById('an-text').value.trim();
+    const mode = anMode();
+    const box = document.getElementById('an-preview');
+    if (!text && mode !== 'upload') { box.innerHTML = '<p class="err">先写内容</p>'; return; }
+    if (mode === 'upload') {
+      const file = document.getElementById('an-file').files[0];
+      if (!file) { box.innerHTML = '<p class="err">先选图片</p>'; return; }
+      box.innerHTML = `<img class="detail-img" src="${await anRead(file)}" alt="预览">`;
+      return;
+    }
+    if (mode === 'card') {
+      const d = await anPost('/api/announce/preview', {text});
+      box.innerHTML = `<img class="detail-img" src="${d.url}" alt="卡片预览">`;
+      return;
+    }
+    box.innerHTML = `<pre class="detail-text">${escHtml(text)}</pre>`;
+  } catch(e) { document.getElementById('an-preview').innerHTML = '<p class="err">预览失败：'+escHtml(e.message)+'</p>'; }
+}
+async function anSend(){
+  try {
+    const groups = anGroups();
+    if (!groups.length) { anMsg('先选至少一个群'); return; }
+    const text = document.getElementById('an-text').value.trim();
+    const mode = anMode();
+    if (!text && mode !== 'upload') { anMsg('先写内容'); return; }
+    let imagePath = '';
+    if (mode === 'upload') {
+      const file = document.getElementById('an-file').files[0];
+      if (!file) { anMsg('先选图片'); return; }
+      if (file.size > 4*1024*1024) { anMsg('图片超过 4MB'); return; }
+      const up = await anPost('/api/announce/upload', {filename:file.name, data:anB64(await anRead(file))});
+      imagePath = up.path;
+    } else if (mode === 'card') {
+      const pv = await anPost('/api/announce/preview', {text});
+      imagePath = pv.path;
+    }
+    const atAll = document.getElementById('an-atall').checked;
+    if (atAll && !text) { anMsg('@全体需要文字内容'); return; }
+    if (atAll && !confirm('确定要 @全体成员？每个群每天只能 1 次。')) return;
+    const whenRaw = document.getElementById('an-when').value;
+    const sendAt = whenRaw ? new Date(whenRaw).getTime()/1000 : 0;
+    anMsg('提交中…');
+    document.querySelectorAll('.an-form button').forEach(b => b.disabled = true);
+    const d = await anPost('/api/announce/send', {groups, text, image_path:imagePath, at_all:atAll, send_at:sendAt, request_id:String(Date.now())});
+    anMsg(`已排队：${d.count} 个群（批次 ${d.batch}）`);
+    setTimeout(()=>location.reload(), 2500);
+  } catch(e) { document.querySelectorAll('.an-form button').forEach(b => b.disabled = false); anMsg('发送失败：'+e.message); }
+}
+async function anCancel(id){
+  try { await anPost('/api/announce/cancel', {id}); location.reload(); }
+  catch(e) { alert('取消失败：'+e.message); }
+}
+"""
+
+
 def _page(status: Status, tab: str = "overview") -> str:
     snap = status.snapshot()
     today = snap.get("today") or {}
@@ -469,6 +552,7 @@ def _page(status: Status, tab: str = "overview") -> str:
         ("overview", "概览"),
         ("qa", "问答"),
         ("auto", "自动答"),
+        ("announce", "群发"),
         ("miss", "未命中"),
         ("feedback", "反馈"),
         ("log", "日志"),
@@ -684,6 +768,81 @@ def _page(status: Status, tab: str = "overview") -> str:
         + ("".join(auto_rows) or '<p class="muted">还没有自动答决策</p>')
     )
 
+    announce_stats = snap.get("announce") or {}
+    if status.announce is not None:
+        groups = (
+            status.settings.known_groups()
+            if status.settings is not None
+            else list(status.config.group_allowlist)
+        )
+        group_boxes = "".join(
+            f'<label class="chk"><input type="checkbox" name="an-group"'
+            f' value="{html.escape(g)}"> {html.escape(_group_name(g))}</label>'
+            for g in groups
+        )
+        status_label = {
+            "scheduled": "待发",
+            "sending": "发送中",
+            "sent": "已发",
+            "failed": "失败",
+            "cancelled": "已取消",
+        }
+        hist_rows = []
+        for item in status.announce.recent(50):
+            cancel = (
+                f'<button onclick="anCancel({item["id"]})">取消</button>'
+                if item["status"] == "scheduled"
+                else ""
+            )
+            hist_rows.append(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>"
+                "<td>{}</td><td>{}</td></tr>".format(
+                    _ts(item["created_ts"]),
+                    html.escape(_group_name(item["group"])),
+                    _q(item["text"], 100),
+                    "图" if item["image_path"] else "-",
+                    "@all" if item["at_all"] else "-",
+                    html.escape(status_label.get(item["status"], item["status"])),
+                    html.escape(item["error"] or "") + (" " + cancel if cancel else ""),
+                )
+            )
+        announce_section = f"""
+    <h3>主动群发</h3>
+    <p class="muted">主动消息 20 条/分钟/群、1000 条/天/群；@全体每群每天 1 次，需群主授权；带链接需 ICP 白名单。</p>
+    <div class="an-form">
+      <div class="f"><span>发送到</span><div class="chks">{group_boxes}</div></div>
+      <label class="f"><span>内容</span><textarea id="an-text" rows="5" placeholder="要发到群里的文字；选图片时作为配文"></textarea></label>
+      <div class="row">
+        <label><input type="radio" name="an-img" value="none" checked> 纯文本</label>
+        <label><input type="radio" name="an-img" value="upload"> 上传图片</label>
+        <label><input type="radio" name="an-img" value="card"> 自动卡片图</label>
+        <input type="file" id="an-file" accept="image/png,image/jpeg" style="display:none">
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="an-atall"> @全体成员（每群每天 1 次）</label>
+        <label>定时：<input type="datetime-local" id="an-when"></label>
+      </div>
+      <div class="row">
+        <button onclick="anPreview()">预览</button>
+        <button onclick="anSend()">发送</button>
+        <span id="an-msg" class="muted"></span>
+      </div>
+      <div id="an-preview"></div>
+    </div>
+    <h3>最近群发</h3>
+    <div class="tags">
+      <span class="tag">待发 {announce_stats.get("scheduled", 0)}</span>
+      <span class="tag">已发 {announce_stats.get("sent", 0)}</span>
+      <span class="tag">失败 {announce_stats.get("failed", 0)}</span>
+    </div>
+    <table><tr><th>创建</th><th>群</th><th>内容</th><th>图</th><th>@all</th><th>状态</th><th>错误/操作</th></tr>
+    {''.join(hist_rows) or '<tr><td colspan=7 class="muted">还没有群发记录</td></tr>'}
+    </table>
+    <script>{ANNOUNCE_JS}</script>
+    """
+    else:
+        announce_section = '<p class="muted">群发服务未启用</p>'
+
     settings_section = (
         '<h3>运行配置</h3>'
         '<p class="muted">.env 是默认值；这里保存后立即生效，不用重启。每群只存覆盖项，空值=继承全局。</p>'
@@ -781,6 +940,7 @@ def _page(status: Status, tab: str = "overview") -> str:
         "overview": overview,
         "qa": qa,
         "auto": auto_section,
+        "announce": announce_section,
         "miss": miss,
         "feedback": feedback_section,
         "log": log_section,
@@ -861,6 +1021,12 @@ legend{{color:#a9b8c7;padding:0 6px}}
 .detail-img{{max-width:100%;border-radius:10px;border:1px solid var(--line);margin:8px 0}}
 .detail-kv{{grid-template-columns:1fr 1fr}}
 .detail-json{{max-height:300px;white-space:pre-wrap}}
+.an-form{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:8px 0}}
+.an-form .f{{margin-bottom:8px}}
+.f textarea{{background:#0a0f14;border:1px solid var(--line);border-radius:6px;color:var(--ink);padding:8px;font:13px/1.6 inherit;resize:vertical}}
+.chks{{display:flex;gap:10px;flex-wrap:wrap}}
+.chk{{display:flex;align-items:center;gap:5px;color:var(--ink);font-size:13px}}
+.row input[type=datetime-local]{{background:#0a0f14;border:1px solid var(--line);border-radius:6px;color:var(--ink);padding:6px 8px}}
 </style>
 <header>
   <div class="brand"><i></i>MeowBot 控制台<span class="ver">v{html.escape(snap['version'])}</span></div>
@@ -974,6 +1140,12 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
             elif parsed.path == "/api/auto":
                 items = status.auto.decisions.recent(100) if status.auto is not None else []
                 self._send(200, json.dumps(items, ensure_ascii=False, indent=2), "application/json; charset=utf-8")
+            elif parsed.path == "/api/announce":
+                data = {
+                    "history": status.announce.recent(100) if status.announce else [],
+                    "stats": status.announce.stats() if status.announce else {},
+                }
+                self._send(200, json.dumps(data, ensure_ascii=False), "application/json; charset=utf-8")
             elif parsed.path == "/api/settings":
                 group = (query.get("group", [""])[0] or "").strip()
                 data = {
@@ -1064,6 +1236,21 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
                     json.dumps(item, ensure_ascii=False),
                     "application/json; charset=utf-8",
                 )
+            elif parsed.path.startswith("/announce-img/"):
+                if status.announce is None:
+                    self._send(404, "not found", "text/plain; charset=utf-8")
+                    return
+                name = Path(unquote(parsed.path[len("/announce-img/") :])).name
+                if not name or name.startswith("."):
+                    self._send(404, "not found", "text/plain; charset=utf-8")
+                    return
+                try:
+                    data = (status.announce.image_dir / name).read_bytes()
+                except OSError:
+                    self._send(404, "not found", "text/plain; charset=utf-8")
+                    return
+                ctype = "image/png" if name.lower().endswith(".png") else "image/jpeg"
+                self._send_bytes(200, data, ctype)
             elif parsed.path.startswith("/card/"):
                 name = Path(unquote(parsed.path[len("/card/") :])).name
                 if not name or name.startswith("."):
@@ -1084,7 +1271,8 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
             elif parsed.path == "/":
                 tab = (query.get("tab", ["overview"])[0] or "overview").strip()
                 if tab not in (
-                    "overview", "qa", "auto", "miss", "feedback", "log", "settings", "system"
+                    "overview", "qa", "auto", "announce", "miss", "feedback",
+                    "log", "settings", "system"
                 ):
                     tab = "overview"
                 self._send(200, _page(status, tab))
@@ -1095,6 +1283,133 @@ code{{background:#0a0f14;border:1px solid #263340;border-radius:4px;padding:1px 
             parsed = urlparse(self.path)
             if parsed.path == "/logout":
                 self._redirect("/", "meow_view=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+                return
+            if parsed.path.startswith("/api/announce/"):
+                if not self._authorized():
+                    self._send(
+                        401,
+                        json.dumps({"error": "需要登录"}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
+                    return
+                if self.headers.get("X-Requested-With") != "meow":
+                    self._send(
+                        403,
+                        json.dumps({"error": "missing X-Requested-With"}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
+                    return
+                if status.announce is None:
+                    self._send(
+                        503,
+                        json.dumps({"error": "群发服务未启用"}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
+                    return
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(min(length, 8 * 1024 * 1024)).decode(
+                    "utf-8", "ignore"
+                )
+                try:
+                    body = json.loads(raw or "{}")
+                    action = parsed.path.rsplit("/", 1)[1]
+                    if action == "upload":
+                        data_b64 = str(body.get("data") or "")
+                        try:
+                            blob = base64.b64decode(data_b64, validate=True)
+                        except Exception as exc:
+                            raise ValueError("图片 base64 无效") from exc
+                        path = status.announce.save_upload(
+                            blob, str(body.get("filename") or "")
+                        )
+                        self._send(
+                            200,
+                            json.dumps(
+                                {"path": str(path), "url": "/announce-img/" + path.name},
+                                ensure_ascii=False,
+                            ),
+                            "application/json; charset=utf-8",
+                        )
+                    elif action == "preview":
+                        text = str(body.get("text") or "").strip()
+                        if not text:
+                            raise ValueError("内容为空")
+                        path = status.announce.render_card(text[:2000])
+                        self._send(
+                            200,
+                            json.dumps(
+                                {"path": str(path), "url": "/announce-img/" + path.name},
+                                ensure_ascii=False,
+                            ),
+                            "application/json; charset=utf-8",
+                        )
+                    elif action == "send":
+                        groups = [
+                            str(item).strip()
+                            for item in (body.get("groups") or [])
+                            if str(item).strip()
+                        ]
+                        known = (
+                            set(status.settings.known_groups())
+                            if status.settings is not None
+                            else set(status.config.group_allowlist)
+                        )
+                        if not groups or any(group not in known for group in groups):
+                            raise ValueError("群不在允许列表里")
+                        text = str(body.get("text") or "").strip()[:2000]
+                        image_path = str(body.get("image_path") or "").strip()
+                        if image_path:
+                            path = Path(image_path).resolve()
+                            if (
+                                path.parent != status.announce.image_dir.resolve()
+                                or not path.exists()
+                            ):
+                                raise ValueError("图片路径无效")
+                        at_all = bool(body.get("at_all"))
+                        if at_all and not text:
+                            raise ValueError("@全体需要文字内容")
+                        if not text and not image_path:
+                            raise ValueError("内容和图片至少填一个")
+                        now = time.time()
+                        try:
+                            send_at = float(body.get("send_at") or 0)
+                        except (TypeError, ValueError):
+                            send_at = 0
+                        if send_at <= now:
+                            send_at = now + 1
+                        if send_at > now + 30 * 86400:
+                            raise ValueError("定时不能超过 30 天")
+                        batch, ids = status.announce.enqueue(
+                            groups=groups,
+                            text=text,
+                            image_path=image_path,
+                            at_all=at_all,
+                            send_at=send_at,
+                            operator="panel",
+                        )
+                        self._send(
+                            200,
+                            json.dumps(
+                                {"batch": batch, "count": len(ids), "ids": ids},
+                                ensure_ascii=False,
+                            ),
+                            "application/json; charset=utf-8",
+                        )
+                    elif action == "cancel":
+                        ok = status.announce.cancel(int(body.get("id") or 0))
+                        self._send(
+                            200,
+                            json.dumps({"ok": ok}, ensure_ascii=False),
+                            "application/json; charset=utf-8",
+                        )
+                    else:
+                        self._send(404, "not found", "text/plain; charset=utf-8")
+                except (ValueError, TypeError, KeyError) as exc:
+                    self._send(
+                        400,
+                        json.dumps({"error": str(exc)}, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                    )
                 return
             if parsed.path == "/api/settings":
                 if not self._authorized():

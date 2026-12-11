@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import tempfile
@@ -123,6 +124,51 @@ class NotifyStateTest(unittest.TestCase):
             self.assertEqual(reloaded.last_version, "1.5.6")
             self.assertFalse(reloaded.can_at_all("g1"))
             self.assertTrue(reloaded.can_at_all("g2"))
+
+
+class NotifierSettingsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_quiet_skips_and_dynamic_groups(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SimpleNamespace(
+                notify_state=Path(tmp) / "notify.json",
+                notify_baseline="1.5.5",
+                notify_enabled=True,
+                notify_groups=frozenset({"g1"}),
+                notify_at_all=True,
+                notify_links=False,
+                notify_quiet="",
+                notify_poll=300,
+                site_base="https://upchr.github.io/meow/",
+            )
+            sent = []
+
+            async def send(group, content):
+                sent.append((group, content))
+
+            status = SimpleNamespace(
+                notified=lambda version: None, notify_poll=lambda *args: None
+            )
+            values = {
+                "notify_enabled": True,
+                "notify_groups": "g1",
+                "notify_at_all": True,
+                "notify_links": False,
+                "notify_quiet": "00:00-23:59",
+            }
+
+            class Settings:
+                def value(self, key):
+                    return values[key]
+
+            notifier = notify.Notifier(cfg, status, settings=Settings())
+            release = notify.ReleaseInfo("1.5.7", "release-v1.5.7", True, ["修复"])
+            self.assertFalse(await notifier._send_release(release, send))
+            self.assertEqual(sent, [])
+            values["notify_quiet"] = ""
+            self.assertTrue(await notifier._send_release(release, send))
+            self.assertEqual(len(sent), 1)
+            self.assertTrue(sent[0][1].startswith("<qqbot-at-everyone /> "))
+            self.assertIn("猫窝 v1.5.7", sent[0][1])
 
 
 class ViewTest(unittest.TestCase):
