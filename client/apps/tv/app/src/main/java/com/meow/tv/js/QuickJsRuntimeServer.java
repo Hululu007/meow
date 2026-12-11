@@ -348,5 +348,7 @@ public final class QuickJsRuntimeServer {
             }
         }
         INSTANCES.clear();
+        // 脚本/站点 ext 可能都变了，能力探测缓存一起失效
+        QuickJsSpider.clearRuntimeCache();
     }
 }
