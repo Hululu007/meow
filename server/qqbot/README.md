@@ -52,6 +52,16 @@ docker compose logs -f
 
 - 镜像非 root、无端口、丢弃全部 capabilities；只读文档打进镜像，日志挂 `./logs`。
 - 想用宿主机文档热更新：在 `compose.yaml` 取消 `../../site/docs:/app/site/docs:ro` 的注释再启动（之后改文档不用重建镜像）。
+- **生产别用静态拷贝**：拷一份仓库到宿主机，时间一长就和 `main` 脱节。推荐一台机器只留一个 `git clone`，同时挂给文档和代码检索：
+
+  ```text
+  /srv/meow-repo/site/docs  ->  /docs:ro
+  /srv/meow-repo            ->  /code/meow:ro
+  ```
+
+  `QQBOT_DOCS_ROOT=/docs`、`QQBOT_CODE_ROOTS=/code/meow`。再用 cron 每 10 分钟 `git fetch --depth=1 origin main && git reset --hard origin/main`；提交变化后调控制台的 `index.rebuild`（`X-Meow-Token` + `X-Requested-With: meow`），文档下一条消息就生效。
+  这个 clone 是**部署镜像**，不要在里面改文件；它只读挂给容器，写操作只发生在宿主机的定时任务里。
+  注意：定时任务只更新文档和代码检索内容，**不会更新正在运行的 bot 代码**；`server/qqbot` 变了仍要重建镜像并重启容器。
 - Docker 隔离的是依赖和文件系统，**不能阻止提示词注入**；这个 bot 的防线仍是无工具能力 + 输入过滤。
 - 换设备只需要仓库 + `.env`，不用装 Python/依赖。
 
