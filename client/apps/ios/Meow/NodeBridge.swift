@@ -120,6 +120,15 @@ enum NodeBridge {
             setenv("MEOW_DRPY_DIR", drpy.path, 1)
             setenv("DRPY_PORT", "\(drpyPort)", 1)
             setenv("DRPY_BIND", "127.0.0.1", 1)
+            /*
+             * 同步 HTTP 走 worker_threads，不用 sync-fetch。
+             *
+             * sync-fetch 的实现是 execFileSync(process.execPath, ...)，而
+             * nodejs-mobile 的 execPath 是 libnode.so（不可执行）、iOS 也不允许
+             * fork/exec —— 端内所有 `req()` 会直接失败。drpy 的脚本是同步写法，
+             * 只能用"worker 取 + Atomics.wait 阻塞"（server/drpy/sync-http.js）。
+             */
+            setenv("MEOW_SYNC_HTTP", "worker", 1)
         }
         /*
          * Park 源脚本：ApiServer 导入源包时下到 Documents/gateway/park-sources

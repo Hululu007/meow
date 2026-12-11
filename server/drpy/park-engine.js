@@ -72,13 +72,11 @@ function loadSourceConfig() {
     } else if (SOURCE_BASE) {
       try {
         const url = SOURCE_BASE + '/sources.json'
-        const res = require('child_process').execFileSync(
-          process.execPath,
-          ['-e', 'fetch(process.argv[1]).then(r=>r.text()).then(t=>console.log(t))', url],
-          { timeout: 15000, encoding: 'utf8', maxBuffer: 1024 * 1024 }
-        )
-        if (res && res.trim().startsWith('{')) {
-          fs.writeFileSync(c, res, 'utf8')
+        // 走 sync-http：iOS 上 execFileSync(process.execPath) 不可用（libnode.so 不可执行）
+        const res = require('./sync-http').syncRequest(url, { timeout: 15000 })
+        const text = res.ok ? res.text() : ''
+        if (text && text.trim().startsWith('{')) {
+          fs.writeFileSync(c, text, 'utf8')
           console.log('[parkrt] fetched sources.json ← ' + url)
           f = c
         }
@@ -115,21 +113,10 @@ function fetchRemoteSource(key, dest) {
   try {
     const url = SOURCE_BASE + '/' + encodeURIComponent(key) + '.js'
     // 同步拉：getInstance 在请求线程里，首次成本可接受（脚本 ~10-30KB）
-    // ★ 优先 sync-fetch：iOS/TV 是 nodejs-mobile，process.execPath 指向 libnode.so
-    //   不可执行，execFileSync 拉源必然失败；sync-fetch 是 drpy 自带同步 HTTP
-    //   （SharedArrayBuffer + Atomics），nodejs-mobile 可用。
-    let res = ''
-    try {
-      const sf = require('sync-fetch')
-      const r = sf(url)
-      res = r.ok ? r.text() : ''
-    } catch (_) {
-      res = require('child_process').execFileSync(
-        process.execPath,
-        ['-e', 'fetch(process.argv[1]).then(r=>r.text()).then(t=>console.log(t))', url],
-        { timeout: 15000, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }
-      )
-    }
+    // 统一走 sync-http：桌面 sync-fetch，iOS 走 worker（execFileSync 在
+    // nodejs-mobile 上必然失败，execPath 是 libnode.so）。
+    const r = require('./sync-http').syncRequest(url, { timeout: 15000 })
+    const res = r.ok ? r.text() : ''
     if (!res || res.length < 40 || !res.includes('Park.register')) return null
     fs.writeFileSync(dest, res, 'utf8')
     console.log('[parkrt] fetched source ' + key + ' ← ' + url + ' (' + res.length + 'B)')

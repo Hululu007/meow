@@ -15,7 +15,7 @@ const path = require('path')
 const vm = require('vm')
 const crypto = require('crypto')
 const cheerio = require('cheerio')
-const fetchSync = require('sync-fetch')
+const { syncRequest } = require('./sync-http')
 
 /** 同步等待：drpy 的 sleep() 是同步语义 */
 function sleepSync(ms) {
@@ -269,7 +269,7 @@ function requireModule(rawSpec) {
     if (process.env.DRPY_ALLOW_REMOTE !== '1') {
       throw new Error('remote import blocked: ' + spec + '（设 DRPY_ALLOW_REMOTE=1 执行，或 DRPY_STRIP_REMOTE=1 跳过）')
     }
-    const res = fetchSync(spec, { timeout: 15000 })
+    const res = syncRequest(spec, { timeout: 15000 })
     const mod = evalModule(res.text(), spec)
     moduleCache.set(spec, mod)
     return mod
@@ -462,7 +462,7 @@ function createSandbox(opts) {
     if (o.timeout) init.timeout = Number(o.timeout)
     let res
     try {
-      res = fetchSync(String(url), init)
+      res = syncRequest(String(url), init)
     } catch (e) {
       // drpy 约定：网络错误返回空串，脚本自己判空；抛出去会让整站崩
       console.error('[drpy] req failed', url, e.message)
@@ -765,7 +765,7 @@ async function httpGetText(url, timeoutMs) {
     if (!res.ok) throw new Error('HTTP ' + res.status)
     return await res.text()
   }
-  const res = fetchSync(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: timeoutMs })
+  const res = syncRequest(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: timeoutMs })
   if (!res.ok) throw new Error('HTTP ' + res.status)
   return res.text()
 }

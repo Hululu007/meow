@@ -33,7 +33,7 @@ mkdir -p "$OUT"
 # 漏了它们 .js 源照常跑，但 `park:` 前缀的源全部报 Cannot find module。
 # linkedom 依赖随 npm ci 进包；iOS 的 undici 桩不影响 linkedom（它只依赖
 # css-select/htmlparser2 等纯 JS 包）。
-for f in server.js host.js worker.js park-engine.js park-host.js package.json package-lock.json; do
+for f in server.js host.js worker.js sync-http.js sync-http-worker.js park-engine.js park-host.js package.json package-lock.json; do
   cp "$SRC/$f" "$OUT/$f"
 done
 [ -d "$SRC/lib" ] && cp -R "$SRC/lib" "$OUT/lib"
@@ -77,12 +77,18 @@ if [ "$SIZE_KB" -gt 26624 ]; then
   exit 3
 fi
 
-# 版本标记：package-lock 与脚本任一变就重拷（与 danmu 的 .payload-version 同语义）
-if command -v shasum >/dev/null 2>&1; then
-  H=$( { cat "$SRC/package-lock.json"; cat "$0"; } | shasum -a 256 | cut -d' ' -f1 )
-else
-  H=$( { cat "$SRC/package-lock.json"; cat "$0"; } | sha256sum | cut -d' ' -f1 )
-fi
+# 版本标记：载荷源码、package-lock 与脚本任一变化都要重拷。
+#
+# ★ 必须把 host.js 等**被拷进载荷的源码**算进来：只哈希 package-lock + 脚本时，
+#   改了 host.js 版本号不变 → installDrpyIfNeeded 判定"已是最新"→ 用户装新包
+#   仍跑 Documents 里的旧 host.js。实测 1.5.8 修 fetch 兜底后 iPhone 仍报
+#   `fetch is not defined`，就是这个原因（NodeBridge.swift installDrpyIfNeeded）。
+H=$( { cat "$SRC/package-lock.json" "$0" \
+        "$SRC/server.js" "$SRC/host.js" "$SRC/worker.js" \
+        "$SRC/sync-http.js" "$SRC/sync-http-worker.js" \
+        "$SRC/park-engine.js" "$SRC/park-host.js"
+      find "$SRC/lib" -type f 2>/dev/null | sort | xargs cat 2>/dev/null
+    } | { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum; fi } | cut -d' ' -f1 )
 echo "drpy-${H:0:16}" > "$OUT/.payload-version"
 
 echo "[drpy] OK $(du -sh "$OUT" | cut -f1)（未裁基线 19MB）-> $OUT"
