@@ -256,15 +256,20 @@ class MeowClient(botpy.Client):
         except Exception:
             return default
 
-    async def _send_auto(self, raw: dict, text: str, question: str, status: str) -> str:
-        """自动答疑的发送入口：复用 _send，被动回复原消息（不占主动额度）。"""
+    async def _send_auto(self, raw: dict, text: str, question: str, status: str):
+        """自动答疑的发送入口：复用 _send，被动回复原消息（不占主动额度）。
+
+        返回 (delivery, meta)：meta 带 reply_id / card_path，自动答详情抽屉要用。
+        """
         data = raw or {}
         message = GroupMessage(self.api, data.get("id"), data)
         message.content = re.sub(r"<@[^>]+>", "", str(message.content or "")).strip()
+        meta: dict = {}
         # 入群欢迎只发一条短文本，不渲染卡片图
-        return await self._send(
-            message, text, question, status, prefer_image=status != "welcome"
+        delivery = await self._send(
+            message, text, question, status, prefer_image=status != "welcome", meta=meta
         )
+        return delivery, meta
 
     async def _send(
         self,

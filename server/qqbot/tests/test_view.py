@@ -8,6 +8,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+from meowbot.autoanswer import AutoDecisionStore  # noqa: E402
 from meowbot.feedback import FeedbackStore  # noqa: E402
 from meowbot.interactions import InteractionStore  # noqa: E402
 from meowbot.unanswered import MissStore  # noqa: E402
@@ -86,6 +87,14 @@ class ViewPageTest(unittest.TestCase):
             card_path="/app/state/cards/abc.png", top_score=18.4, docs=2,
             reason="ok",
         )
+        self.status.interactions.record(
+            group="g1", user="u2", question="转码为什么失败", status="no_hit",
+            answer="", reply_id="m2",
+        )
+        self.status.interactions.record(
+            group="g2", user="u3", question="播放器黑屏", status="llm",
+            answer="试试硬解", reply_id="m3",
+        )
         self.status.feedback_store.record_answer("g1", "m1", "飞牛怎么安装应用", "agent")
         self.status.feedback_store.vote("g1", "m1", "u1", "up")
         self.status.miss_store.record("g1", "转码失败怎么办", "no_hit", "guide/library.md", 3.0)
@@ -100,13 +109,13 @@ class ViewPageTest(unittest.TestCase):
         qa = _page(self.status, "qa")
         self.assertIn("飞牛怎么安装应用", qa)
         self.assertIn("这是回答全文", qa)
-        self.assertIn("openDetail", qa)
+        self.assertIn("openDetail(", qa)
         self.assertIn("/card/abc.png", qa)
-        self.assertIn("data-id=", qa)
         self.assertIn("查文档回答", qa)
         self.assertIn("图片", qa)
         miss = _page(self.status, "miss")
         self.assertIn("转码失败怎么办", miss)
+        self.assertIn("搜问答", miss)
         feedback = _page(self.status, "feedback")
         self.assertIn("飞牛怎么安装应用", feedback)
         overview = _page(self.status, "overview")
@@ -115,10 +124,67 @@ class ViewPageTest(unittest.TestCase):
     def test_unknown_tab_falls_back(self):
         self.assertIn("今日问答", _page(self.status, "nope"))
 
-    def test_auto_tab_renders_without_store(self):
+    # P0-3：问答筛选与搜索
+    def test_qa_filters_and_search(self):
+        page = _page(self.status, "qa", {"q": "黑屏"})
+        self.assertIn("播放器黑屏", page)
+        self.assertNotIn("飞牛怎么安装应用", page)
+        self.assertIn('name="q"', page)
+        self.assertIn("共 1 条", page)
+
+        page = _page(self.status, "qa", {"status": "no_hit"})
+        self.assertIn("转码为什么失败", page)
+        self.assertNotIn("飞牛怎么安装应用", page)
+
+        page = _page(self.status, "qa", {"group": "g2"})
+        self.assertIn("播放器黑屏", page)
+        self.assertNotIn("飞牛怎么安装应用", page)
+
+        page = _page(self.status, "qa", {"q": "不存在的关键词"})
+        self.assertIn("没有符合条件的问答记录", page)
+
+    def test_qa_search_matches_answer(self):
+        page = _page(self.status, "qa", {"q": "硬解"})
+        self.assertIn("播放器黑屏", page)
+
+    # P0-4：自动答详情（回答全文 + 回复 id）
+    def test_auto_detail_has_answer_text(self):
+        store = AutoDecisionStore(Path(self.tmp.name) / "auto.sqlite3")
+        self.addCleanup(store.close)
+        store.record(
+            group="g1", user="u1", question="飞牛怎么装", action="sent", reason="question",
+            top="guide/fnos.md", score=19.2, hits=3, docs=2, delay=90,
+            answer="先装应用再挂载目录", reply_id="m1", delivery="image",
+            card_path="/app/state/cards/abc.png", interaction_id=1,
+        )
+        item = store.get(1)
+        self.assertIsNotNone(item)
+        self.assertEqual(item["answer"], "先装应用再挂载目录")
+        self.assertEqual(item["reply_id"], "m1")
+        self.assertEqual(item["interaction_id"], 1)
+
         page = _page(self.status, "auto")
-        self.assertIn("自动答疑（非 @ 提问）", page)
-        self.assertIn("本群模式", page)
+        self.assertIn("自动答疑", page)
+        self.assertIn("最近决策", page)
+        self.assertIn("openAuto(", page)
+
+    def test_auto_search_and_filter(self):
+        store = AutoDecisionStore(Path(self.tmp.name) / "auto.sqlite3")
+        self.addCleanup(store.close)
+        store.record(group="g1", user="u1", question="飞牛怎么装", action="sent", answer="装应用")
+        store.record(group="g2", user="u2", question="播放黑屏", action="shadow", answer="开硬解")
+        self.assertEqual(store.count(group="g1"), 1)
+        self.assertEqual(store.count(q="硬解"), 1)
+        self.assertEqual(store.count(action="shadow"), 1)
+        self.assertEqual(len(store.recent(q="黑屏")), 1)
+
+    # P0-5：反馈跳到原始问答
+    def test_feedback_jumps_to_interaction(self):
+        target = self.status.interactions.by_reply("g1", "m1")
+        self.assertIsNotNone(target)
+        page = _page(self.status, "feedback")
+        self.assertIn(f"openDetail({target})", page)
+        self.assertIn("查看对话", page)
 
     def test_settings_page_renders_form(self):
         from meowbot.settings import SettingsStore
@@ -128,8 +194,20 @@ class ViewPageTest(unittest.TestCase):
         self.status.settings = store
         page = _page(self.status, "settings")
         self.assertIn('id="global-form"', page)
+        self.assertIn('id="glist"', page)
+        self.assertIn('id="group-form"', page)
         self.assertIn("loadAll()", page)
-        self.assertIn('id="gsel"', page)
+        self.assertIn("保存全局", page)
+        self.assertIn("继承", page)
+
+    def test_html_is_escaped(self):
+        self.status.interactions.record(
+            group="g1", user="u9", question="<script>alert(1)</script>", status="llm",
+            answer="<b>x</b>",
+        )
+        page = _page(self.status, "qa", {"q": "alert"})
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
 
 
 if __name__ == "__main__":

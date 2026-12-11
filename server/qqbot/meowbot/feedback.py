@@ -133,7 +133,7 @@ class FeedbackStore:
         try:
             with self._lock:
                 rows = self._db.execute(
-                    "SELECT v.vote, v.ts, COALESCE(a.question,''), a.status"
+                    "SELECT v.vote, v.ts, COALESCE(a.question,''), a.status, v.group_openid, v.bot_msg_id"
                     " FROM votes v LEFT JOIN answers a"
                     "   ON a.group_openid=v.group_openid AND a.bot_msg_id=v.bot_msg_id"
                     " ORDER BY v.ts DESC LIMIT ?",
@@ -142,7 +142,15 @@ class FeedbackStore:
         except sqlite3.Error:
             return []
         return [
-            {"vote": r[0], "ts": r[1], "question": r[2], "status": r[3]} for r in rows
+            {
+                "vote": r[0],
+                "ts": r[1],
+                "question": r[2],
+                "status": r[3],
+                "group": r[4],
+                "bot_msg_id": r[5],
+            }
+            for r in rows
         ]
 
     def worst(self, limit: int = 5) -> list[dict]:

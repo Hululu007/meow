@@ -58,7 +58,7 @@ def build_specs(config) -> dict[str, Spec]:
         Spec(
             "auto_groups", "自动答疑群白名单", "str",
             ",".join(sorted(config.auto_groups)), "auto",
-            help="逗号分隔 group_openid；空=不限制（仍受模式开关约束）",
+            help="勾选要跑的群；全不勾=不限制（仍受模式开关约束）",
             per_group=False,
         ),
         Spec("auto_delay", "普通提问延迟(秒)", "int", config.auto_delay, "auto", minimum=0, maximum=900,
@@ -106,7 +106,7 @@ def build_specs(config) -> dict[str, Spec]:
         Spec("notify_enabled", "发版通知开关", "bool", config.notify_enabled, "notify",
              per_group=False),
         Spec("notify_groups", "通知群白名单", "str", ",".join(sorted(config.notify_groups)),
-             "notify", per_group=False, help="逗号分隔；空=不发"),
+             "notify", per_group=False, help="勾选要发的群；全不勾=不发"),
         Spec("notify_at_all", "允许 @全体成员", "bool", config.notify_at_all, "notify",
              per_group=False),
         Spec("notify_links", "带下载/文档链接", "bool", config.notify_links, "notify",
