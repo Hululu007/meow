@@ -19168,26 +19168,50 @@ public class ApiServer {
      * <p>与 jar 下载同一套语义（源服务提供、客户端落盘、重导即更新），
      * 不引入第二套分发机制。单个文件失败跳过，不阻断导入。
      */
-    private static int syncParkSources(String base) {
+    private static int syncParkSources(String base, List<String> proxies) {
         int ok = 0;
         try {
             String b = base.trim().replaceAll("/$", "");
-            String idx = fetchTextAccel(b + "/index.json", 15000, null);
+            String idx = fetchTextAccel(b + "/index.json", 15000, proxies);
             if (idx == null || idx.trim().isEmpty()) return 0;
             JSONArray files = new JSONArray(idx);
             java.io.File dir = core.DataPaths.file("park-sources");
             if (!dir.isDirectory() && !dir.mkdirs()) return 0;
+            java.util.List<String> names = new ArrayList<>();
             for (int i = 0; i < files.length(); i++) {
                 String name = files.optString(i, "").trim();
                 // 只接受 <key>.js 与 sources.json：文件名白名单，防路径穿越
                 boolean isJs = name.matches("[a-z0-9_-]+\\.js");
                 if (!isJs && !"sources.json".equals(name)) continue;
-                String txt = fetchTextAccel(b + "/" + name, 20000, null);
-                if (txt == null || txt.trim().isEmpty()) continue;
-                if (isJs && !txt.contains("Park.register")) continue;
-                java.nio.file.Files.write(new java.io.File(dir, name).toPath(),
-                        txt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                ok++;
+                names.add(name);
+            }
+            if (names.isEmpty()) return 0;
+            /*
+             * 并发下载：84 个脚本串行 × 每个等超时 = 导入卡几分钟（实测 iOS）。
+             *
+             * 超时压到 3s：直连被墙时快速失败切 proxies（GitHub 加速），
+             * 不再每个先白等 10s；8 线程把墙钟再压到 1/8。
+             */
+            final int workers = Math.min(8, names.size());
+            ExecutorService pool = Executors.newFixedThreadPool(workers);
+            java.util.List<Future<Integer>> tasks = new ArrayList<>();
+            for (String name : names) {
+                tasks.add(pool.submit(() -> {
+                    String txt = fetchTextAccel(b + "/" + name, 3000, proxies);
+                    if (txt == null || txt.trim().isEmpty()) return 0;
+                    if (name.endsWith(".js") && !txt.contains("Park.register")) return 0;
+                    java.nio.file.Files.write(new java.io.File(dir, name).toPath(),
+                            txt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    return 1;
+                }));
+            }
+            pool.shutdown();
+            pool.awaitTermination(120, TimeUnit.SECONDS);
+            for (Future<Integer> t : tasks) {
+                try {
+                    ok += t.get(1, TimeUnit.SECONDS);
+                } catch (Throwable ignored) {
+                }
             }
         } catch (Throwable t) {
             core.LogBuffer.warn("import", "park-sources 同步失败：" + t);
@@ -19206,11 +19230,11 @@ public class ApiServer {
      * <p>同 id 覆盖：源镜像上文件名就是 id，落盘直接覆盖（版本比较交给源镜像
      * 维护者；客户端按"最后一次导入的镜像"为准，避免两套版本判定规则）。
      */
-    private static int syncHgxSources(String base) {
+    private static int syncHgxSources(String base, List<String> proxies) {
         int ok = 0;
         try {
             String b = base.trim().replaceAll("/$", "");
-            String idx = fetchTextAccel(b + "/index.json", 15000, null);
+            String idx = fetchTextAccel(b + "/index.json", 15000, proxies);
             if (idx == null || idx.trim().isEmpty()) return 0;
             JSONArray files = new JSONArray(idx);
             java.io.File dir = core.DataPaths.file("hgx-sources");
@@ -19219,7 +19243,7 @@ public class ApiServer {
                 String name = files.optString(i, "").trim();
                 // 文件名白名单：<id>.json，id 允许反向域名（点/下划线/连字符）
                 if (!name.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.json")) continue;
-                String txt = fetchTextAccel(b + "/" + name, 20000, null);
+                String txt = fetchTextAccel(b + "/" + name, 20000, proxies);
                 if (txt == null || txt.trim().isEmpty()) continue;
                 String id = name.substring(0, name.length() - 5);
                 String bad = hgxPackProblem(id, txt);
@@ -20645,7 +20669,7 @@ public class ApiServer {
              */
             String parkSrc = doc.optString("parkSources", "").trim();
             if (!parkSrc.isEmpty()) {
-                int nPark = syncParkSources(parkSrc);
+                int nPark = syncParkSources(parkSrc, proxies);
                 core.LogBuffer.info("import", "park-sources 同步 " + nPark + " 个脚本 ← " + parkSrc);
             }
 
@@ -20656,7 +20680,7 @@ public class ApiServer {
              */
             String hgxSrc = doc.optString("hgxSources", "").trim();
             if (!hgxSrc.isEmpty()) {
-                int nHgx = syncHgxSources(hgxSrc);
+                int nHgx = syncHgxSources(hgxSrc, proxies);
                 core.LogBuffer.info("import", "hgx-sources 同步 " + nHgx + " 个包 ← " + hgxSrc);
             }
 
