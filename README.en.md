@@ -18,10 +18,8 @@
 
 # Meow
 
-> **⚠️ fnOS (飞牛) fpk upgrade notice for 1.4.0+**
-> The fnOS app store requires developer-signed fpk packages. The package id changed from `meow` to **`meowtv`**:
-> **Uninstall the old version (keep data) → install 1.4.0 → all old data (source config / progress / library) migrates automatically → clean up old data once confirmed**.
-> Do **not** clear data when uninstalling. PC / TV / Docker users are unaffected. See the [fnOS guide](/guide/fnos) for details.
+> **⚠️ AI end-to-end development notice**
+> Code, documentation, tests and releases in this project are developed with AI end-to-end involvement and may contain changes that were not reviewed line by line by a human. Evaluate upgrade risks yourself: back up data, verify in a test environment, and only then use it in production.
 
 A cross-platform media client: **phone, desktop, TV and NAS share the same sources and playback progress**, with danmaku, live TV and a personal media library.
 
