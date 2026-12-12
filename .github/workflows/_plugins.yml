@@ -95,7 +95,7 @@ jobs:
           #   会出现"改了裁剪清单却复用旧 zip"——和上面 manifests 那次同款事故。
           # ★ pyrt（2026-11-26 补）：产物是「pyrt.py + vendor/ 里 pip 装好的依赖」，
           #   这两个输入都不在旧键里 → 改了 pyrt.py / requirements.txt 会复用旧 zip。
-          key: plugins-${{ runner.os }}-${{ steps.slug.outputs.v }}-${{ hashFiles('client/package.json', 'deploy/units.json', 'server/build-plugin.ps1', 'server/build-plugin-danmu.ps1', 'server/build-plugin-drpy.ps1', 'server/build-plugin-ffmpeg.ps1', 'server/build-plugin-pyrt.ps1', 'server/pyrt/**', 'server/plugin-manifests/**', 'server/host/src/**', 'server/host/guard-libs/**', 'server/tools/guard/**', 'server/drpy/**') }}
+          key: plugins-${{ runner.os }}-${{ steps.slug.outputs.v }}-${{ hashFiles('client/package.json', 'deploy/units.json', 'deploy/payloads/**', 'server/build-plugin.ps1', 'server/build-plugin-danmu.ps1', 'server/build-plugin-drpy.ps1', 'server/build-plugin-ffmpeg.ps1', 'server/build-plugin-pyrt.ps1', 'server/pyrt/**', 'server/plugin-manifests/**', 'server/host/src/**', 'server/host/guard-libs/**', 'server/tools/guard/**', 'server/drpy/**') }}
 
       # ── 静态载荷缓存（2026-11-13 新增）────────────────────────────────
       # 有两类"与代码无关、却每版都重新下载/重建"的东西，实测占本 job 一半：
@@ -221,6 +221,26 @@ jobs:
             mv "$f" "$OUT/MeowTV_04_win_${id2}_${ver}.zip"
           done
           ls -la "$OUT" | head -20
+
+      # ★ 2026-12-12：缓存命中时 build-plugins.ps1 不会跑，必须在这里再做一次
+      #   载荷对账；否则旧缓存/半套产物会直接被上传。产物名已归一成
+      #   MeowTV_04_win_<id>_<ver>.zip，契约里同时匹配原名和下划线名。
+      - name: 载荷契约对账
+        shell: pwsh
+        run: |
+          $out = Join-Path '${{ runner.temp }}' 'plugins-out'
+          $only = '${{ inputs.plugins_only }}'
+          $ids = @(Get-ChildItem 'deploy/payloads' -Filter '*.json' -File | ForEach-Object {
+            (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).id
+          })
+          if ($only) {
+            $wanted = @($only -split ',' | ForEach-Object { $_.Trim() })
+            $ids = @($ids | Where-Object { $wanted -contains $_ })
+          }
+          if ($ids.Count -gt 0) {
+            ./deploy/scripts/verify-payloads.ps1 -ArtifactDir $out -Only $ids
+            if ($LASTEXITCODE -ne 0) { throw '载荷契约对账失败' }
+          }
 
       # 产物齐全才允许写缓存（原因见上面「恢复插件产物缓存」的注释）。
       # 不全时只警告、不红：可选单元（danmu/ffmpeg）失败不该阻断发版

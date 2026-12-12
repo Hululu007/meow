@@ -590,6 +590,21 @@ jobs:
           done < <(gh release view "$PREV" --json assets -q '.assets[].name')
           ls -la upload
 
+      # ★ 2026-12-12：继承来的旧资产也要按当前源码契约对账。
+      #   这一步能抓到“源码改了但继承判定误以为没变”的包；没有它，
+      #   错包会直接进入 Release，客户端只看版本号也发现不了。
+      - name: 载荷契约对账（含继承资产）
+        if: startsWith(github.ref, 'refs/tags/release-v')
+        shell: pwsh
+        run: |
+          $ids = @(Get-ChildItem 'deploy/payloads' -Filter '*.json' -File | ForEach-Object {
+            (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).id
+          })
+          if ($ids.Count -gt 0) {
+            ./deploy/scripts/verify-payloads.ps1 -ArtifactDir upload -Only $ids
+            if ($LASTEXITCODE -ne 0) { throw '载荷契约对账失败（Release 资产含错包）' }
+          }
+
 
       - name: 生成 SHA256
         shell: bash

@@ -33,26 +33,34 @@ OUT="$ROOT/build/plugins/pyrt-$ARCH"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-cp "$SRC/pyrt.py" "$OUT/pyrt.py"
-if [ -d "$SRC/scripts" ]; then
-    cp -a "$SRC/scripts" "$OUT/scripts"
-    # __pycache__ 是构建机的字节码，可能含 Windows 路径且会与目标解释器版本不符
-    find "$OUT/scripts" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
-fi
+# 整棵 server/pyrt 复制：新增模块/子目录自动进包；只排除测试与私有源目录。
+cp -R "$SRC/." "$OUT/"
+rm -rf "$OUT/tests" "$OUT/scripts/py" "$OUT/.git"
+find "$OUT" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+find "$OUT" -maxdepth 1 -name '.*' -exec rm -rf {} + 2>/dev/null || true
+[ -f "$OUT/pyrt.py" ] || { echo "pyrt 载荷缺 pyrt.py" >&2; exit 1; }
+[ -f "$OUT/scripts/base/spider.py" ] || { echo "pyrt 载荷缺 scripts/base" >&2; exit 1; }
 
 # manifest：exec 写 python3 → fpk 的 meowd 会走 deps.python_path()（fnOS 依赖
 # python312）或 PATH 里的系统 python3。
 # ★ 2026-11-28 中期分层：pyrt 只声明 pyRuntimeAddr（.py 源直连它），不再抢
 #   jsRuntime —— jsRuntime 归 drpy，两个引擎互不代理。键名用 pyRuntimeAddr
 #   而不是 pyRuntime（iOS 用 policy.pyRuntime 存启动状态对象）。
-cat > "$OUT/manifest.json" <<'JSON'
+VER=$(python3 - "$ROOT/plugin-manifests/pyrt.manifest.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as f:
+    print(json.load(f)['version'])
+PY
+)
+[ -n "$VER" ] || { echo "读不到 pyrt 版本" >&2; exit 1; }
+cat > "$OUT/manifest.json" <<JSON
 {
   "id": "pyrt",
   "name": "Python 运行时",
   "capability": "runtime",
   "required": false,
   "fatal": false,
-  "version": "0.1.4",
+  "version": "$VER",
   "exec": "python3",
   "execFallback": ["python"],
   "args": ["pyrt.py"],

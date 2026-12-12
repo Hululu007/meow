@@ -105,16 +105,22 @@ cp -R "$ROOT/python-shim/pyaes" "$SITE/pyaes"
 # host 上跑过 shim 自测会留 3.10 的 pycache，带进 3.12 只会占体积/干扰排查
 find "$SITE" -name __pycache__ -type d -prune -exec rm -rf {} +
 
-cp "$ROOT/../../../server/pyrt/pyrt.py" "$RT/pyrt.py"
+# ★ 整棵 server/pyrt 复制到运行时根目录：新增根模块 / scripts 子目录自动进包。
+#   只排除测试、私有源目录（scripts/py）与缓存；scripts/base 是基类契约。
+cp -R "$ROOT/../../../server/pyrt/." "$RT/"
+rm -rf "$RT/tests" "$RT/scripts/py" "$RT/.git"
+find "$RT" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
+[ -f "$RT/pyrt.py" ] || { echo "[py] pyrt.py missing" >&2; exit 1; }
+[ -f "$RT/scripts/base/spider.py" ] || { echo "[py] scripts/base missing" >&2; exit 1; }
 # 版本标记：App 按它判断要不要重拷（运行时本身在 bundle，主要给日志/自检）。
 #
-# ★ 必须包含载荷**内容**（pyrt.py + python-shim），不能只写 PV-PB：
-#   改了 pyrt.py 或 shim 而标记不变 → App 判定"已是最新"→ 升级后仍跑旧载荷。
+# ★ 必须包含载荷**内容**（pyrt 源码 + python-shim），不能只写 PV-PB：
+#   改了 pyrt.py / 新增模块 / shim 而标记不变 → App 判定"已是最新"→ 升级后仍跑旧载荷。
 #   drpy 载荷在 1.5.8 踩过这个坑（见 prepare-drpy-payload.sh 的注释）。
 if command -v shasum >/dev/null 2>&1; then
-  PH=$( { cat "$RT/pyrt.py"; find "$ROOT/python-shim" -type f | sort | xargs cat; cat "$0"; } | shasum -a 256 | cut -d' ' -f1 )
+  PH=$( { find "$RT" \( -path "$RT/lib" -o -path "$RT/pyext" \) -prune -o -type f -print | LC_ALL=C sort | xargs cat; find "$ROOT/python-shim" -type f | sort | xargs cat; cat "$0"; } | shasum -a 256 | cut -d' ' -f1 )
 else
-  PH=$( { cat "$RT/pyrt.py"; find "$ROOT/python-shim" -type f | sort | xargs cat; cat "$0"; } | sha256sum | cut -d' ' -f1 )
+  PH=$( { find "$RT" \( -path "$RT/lib" -o -path "$RT/pyext" \) -prune -o -type f -print | LC_ALL=C sort | xargs cat; find "$ROOT/python-shim" -type f | sort | xargs cat; cat "$0"; } | sha256sum | cut -d' ' -f1 )
 fi
 echo "${PV}-${PB}-${PH:0:12}" > "$OUT/.payload-version"
 

@@ -43,15 +43,12 @@ $gradle = if (Test-Path 'C:\Android\gradle-8.9\bin\gradle.bat') {
     'C:\Android\gradle-8.9\bin\gradle.bat'
 } else { 'gradle' }
 
-# ★ pyrt.py 只有一份真源（server/pyrt/pyrt.py），每次构建前覆盖过来。
-#   两份各自维护必然漂：2026-11-25 实测 TV 副本落后 162 行（缺"URL 脚本落盘"、
-#   缺 tempfile/URLError 修复），而 APK 里跑的就是那份旧的 —— "PC 上好了、
-#   TV 上没好"这类问题排查起来极费时间。
+# ★ pyrt.py 的唯一真源是 server/pyrt；同步由 build.gradle 的 syncPyrtPayload 完成
+#   （整目录复制，新增模块自动进 generated/python）。不要再在脚本里单独复制
+#   src/main/python：那是旧路径，Gradle 不读，反而会留一份 fork。
 $pyrtSrc = Join-Path $repoRoot 'server\pyrt\pyrt.py'
-$pyrtDst = Join-Path $here 'src\main\python\pyrt.py'
 if (-not (Test-Path $pyrtSrc)) { throw "找不到 pyrt 真源：$pyrtSrc" }
-Copy-Item $pyrtSrc $pyrtDst -Force
-Write-Host "同步 pyrt.py <- server/pyrt/pyrt.py" -ForegroundColor DarkCyan
+Write-Host "pyrt 载荷由 Gradle syncPyrtPayload 从 server/pyrt 整目录同步" -ForegroundColor DarkCyan
 
 foreach ($f in $Flavors) {
     $task = ":runtime-python:assemble$($f.Substring(0,1).ToUpper() + $f.Substring(1))Release"

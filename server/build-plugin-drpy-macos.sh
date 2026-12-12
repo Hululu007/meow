@@ -19,10 +19,10 @@ OUT="$ROOT/build/plugins/drpy"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-# 复制运行所需（排除仓库文件与测试）
+# 复制运行所需（排除仓库文件、测试与本机依赖）
 cp -R "$SRC/." "$OUT/"
 find "$OUT" -maxdepth 1 -name '.*' -exec rm -rf {} + 2>/dev/null || true
-rm -rf "$OUT/tests"
+rm -rf "$OUT/tests" "$OUT/node_modules" "$OUT/.git"
 find "$OUT" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
 # 打包后自检：这些文件少一个，drpy 都可能启动崩溃或整类源失效。

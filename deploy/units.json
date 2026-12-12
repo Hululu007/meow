@@ -42,6 +42,8 @@
       "chain": "plugins",
       "script": "server/build-plugin.ps1",
       "required": true,
+      "payload": "",
+      "payloadWhy": "Java 全量编译；dist 资源由 build-plugin.ps1 清空后按资源类型复制",
       "why": "后端插件（fat jar + jlink JRE + spider.jar），缺了 PC/Web 没后端"
     },
     {
@@ -49,6 +51,7 @@
       "chain": "plugins",
       "script": "server/build-plugin-danmu.ps1",
       "required": false,
+      "payload": "danmu",
       "needs": "",
       "requiresPlugins": ["node"],
       "why": "上游源码不随公开库分发；公开构建跳过，不阻断其它插件"
@@ -58,6 +61,7 @@
       "chain": "plugins",
       "script": "server/build-plugin-drpy.ps1",
       "required": true,
+      "payload": "drpy",
       "requiresPlugins": ["node"],
       "why": "drpy/Node 运行时，200+ 个 .js 源依赖它"
     },
@@ -66,6 +70,7 @@
       "chain": "plugins",
       "script": "server/build-plugin-pyrt.ps1",
       "required": false,
+      "payload": "pyrt",
       "why": "Python 源运行时（.py 本地执行 + .js 转发 drpy）；构建机没有 python 时跳过，不影响 .js/.jar 源"
     },
     {
@@ -73,6 +78,7 @@
       "chain": "tv-plugins",
       "script": "client/apps/tv/runtime-python/build-runtime-module.ps1",
       "required": false,
+      "payload": "pyrt",
       "why": "TV Python 运行时模块（Chaquopy）：按 ABI 出 2 个 APK（arm64 21MB / v7a 17MB）；首次构建需联网装 Android wheel"
     },
     {
@@ -80,6 +86,8 @@
       "chain": "tv-plugins",
       "script": "client/apps/tv/runtime-node/build-runtime-module.ps1",
       "required": false,
+      "payload": "",
+      "payloadWhy": "上游 node 运行时由 runtime-node 脚本整目录收包，不走 server 插件契约",
       "why": "TV 运行时模块（node/danmu_api）：按 ABI 出 3 个 APK + fnpack；inputs 未变时脚本自己复用"
     },
     {
@@ -87,6 +95,8 @@
       "chain": "plugins",
       "script": "server/build-plugin-ffmpeg.ps1",
       "required": false,
+      "payload": "",
+      "payloadWhy": "单文件工具（ffmpeg.exe），无源码文件集",
       "why": "需联网下 Windows 静态版 ffmpeg（约 80MB）；失败不阻断"
     }
   ],

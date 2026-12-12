@@ -29,23 +29,19 @@ OUT="$BUILD/drpy"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-# ★ park-engine.js / park-host.js：Park 引擎（Hentai-Park 插件宿主）。
-# 漏了它们 .js 源照常跑，但 `park:` 前缀的源全部报 Cannot find module。
-# ★ hgx-engine.js / hgx-host.js：HGhubX v1 引擎（`hgx:` 前缀），同理。
-# linkedom 依赖随 npm ci 进包；iOS 的 undici 桩不影响 linkedom（它只依赖
-# css-select/htmlparser2 等纯 JS 包）。
+# ★ 不再手写文件清单：整棵 server/drpy 复制，只排除测试/本机依赖/缓存。
+#   新增引擎、worker、lib 子目录会自动进载荷；文件集真源是 deploy/payloads/drpy.json。
+cp -R "$SRC/." "$OUT/"
+rm -rf "$OUT/tests" "$OUT/node_modules" "$OUT/.git"
+find "$OUT" -maxdepth 1 -name '.*' -exec rm -rf {} + 2>/dev/null || true
+find "$OUT" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 for f in package.json package-lock.json; do
-  cp "$SRC/$f" "$OUT/$f"
-done
-# 顶层 .js 全量带上：新增引擎 / worker 不再依赖手工清单。
-for f in "$SRC"/*.js; do
-  cp "$f" "$OUT/$(basename "$f")"
+  [ -f "$OUT/$f" ] || { echo "[drpy] 载荷缺 $f" >&2; exit 2; }
 done
 for f in server.js worker.js host.js sync-http.js sync-http-worker.js \
          park-engine.js park-host.js hgx-engine.js hgx-host.js; do
   [ -f "$OUT/$f" ] || { echo "[drpy] 载荷缺 $f" >&2; exit 2; }
 done
-[ -d "$SRC/lib" ] && cp -R "$SRC/lib" "$OUT/lib"
 
 echo "[drpy] 安装依赖（--omit=dev --ignore-scripts）"
 ( cd "$OUT" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null )

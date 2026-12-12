@@ -100,6 +100,19 @@ if (-not $NoIndex) {
         & powershell -NoProfile -ExecutionPolicy Bypass -File $indexScript
     }
     if ($LASTEXITCODE -ne 0) { throw '插件清单生成失败' }
+
+    # ★ 产物对账：每个 zip 里的文件必须与 deploy/payloads 契约一致。
+    #   这一步在缓存保存/上传之前跑；对不上就不允许把半套产物带进 Release。
+    $payloadIds = @($built | Where-Object {
+        Test-Path (Join-Path $root "deploy/payloads/$_.json")
+    })
+    if ($payloadIds.Count -gt 0) {
+        Write-Host "`n=== 载荷产物对账 → deploy/payloads" -ForegroundColor Cyan
+        $artifactDir = if ($OutDir) { $OutDir } else { Join-Path $root 'server/release' }
+        & (Join-Path $root 'deploy/scripts/verify-payloads.ps1') `
+            -ArtifactDir $artifactDir -Only $payloadIds
+        if ($LASTEXITCODE -ne 0) { throw '载荷产物对账失败（见上方缺失/不一致文件）' }
+    }
 }
 
 $sw.Stop()

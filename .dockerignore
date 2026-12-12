@@ -4,8 +4,14 @@
 # 容器里刚装好的依赖（实测：@vitejs/plugin-vue 明明装了却被本地空目录
 # 盖掉，报 ERR_MODULE_NOT_FOUND）。
 
-# ── 依赖与构建产物：一律排除，容器里自己装 ──────────────
+# 运行时载荷：本机依赖/测试不进入构建上下文；源码文件本身全量保留，
+# 由 Dockerfile 整目录 COPY，避免再出现“新增文件漏在 COPY 清单外”。
 **/node_modules/
+server/drpy/tests/
+server/drpy/node_modules/
+server/pyrt/tests/
+server/pyrt/scripts/py/
+server/pyrt/__pycache__/
 **/target/
 **/dist/
 # 例外：web 的预构建产物要能被 COPY 进镜像（Dockerfile.web 的 runtime-dist 路线）。

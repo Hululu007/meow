@@ -23,30 +23,21 @@ $out = Join-Path $tvDir 'app\src\main\assets\node-payload-drpy.zip'
 # 「构建目录里的一次性脚本」警告，而且 tmp/ 已在 .gitignore。
 $tmp = Join-Path $repo 'tmp\build-drpy-payload'
 
-if ($Clean -and (Test-Path $tmp)) { Remove-Item $tmp -Recurse -Force }
+if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
-$files = @(
-    'server.js', 'host.js', 'worker.js',
-    'sync-http.js', 'sync-http-worker.js',
-    # server.js 顶层就 require 了这两个引擎；漏了 drpy 服务直接起不来。
-    'park-engine.js', 'park-host.js', 'hgx-engine.js', 'hgx-host.js',
-    'package.json', 'package-lock.json'
-)
-foreach ($f in $files) {
-    $src = Join-Path $drpy $f
-    if (-not (Test-Path $src)) { throw "缺少 $src（先提交 drpy 运行时）" }
-    Copy-Item $src (Join-Path $tmp $f) -Force
-}
-# 顶层 .js 全量带上：新增引擎 / worker 不再依赖手工清单。
-Get-ChildItem (Join-Path $drpy '*.js') -File | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $tmp $_.Name) -Force
+# ★ 不再手写文件清单：整棵 server/drpy 复制，只排除测试/本机依赖/缓存。
+#   新增引擎、worker、lib 子目录会自动进载荷；文件集真源是 deploy/payloads/drpy.json。
+$excludeDirs = @('tests', 'node_modules', '__pycache__', '.git')
+Get-ChildItem $drpy -Force | Where-Object {
+    -not $_.Name.StartsWith('.') -and
+    -not ($_.PSIsContainer -and $excludeDirs -contains $_.Name)
+} | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $tmp $_.Name) -Recurse -Force
 }
 foreach ($f in @('server.js', 'worker.js', 'host.js', 'sync-http.js', 'sync-http-worker.js')) {
     if (-not (Test-Path (Join-Path $tmp $f))) { throw "TV drpy 载荷缺 $f" }
 }
-if (-not (Test-Path (Join-Path $drpy 'lib'))) { throw "缺少 $drpy\lib" }
-Copy-Item (Join-Path $drpy 'lib') (Join-Path $tmp 'lib') -Recurse -Force
 
 Write-Host '  安装 drpy 依赖（npm ci --omit=dev）…' -ForegroundColor Cyan
 Push-Location $tmp
@@ -104,18 +95,17 @@ if (Test-Path $out) { Remove-Item $out -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::Open($out, 'Create')
 try {
-    foreach ($f in $files) {
-        $p = Join-Path $tmp $f
-        if (Test-Path $p) {
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $p, $f, 'Optimal')
-        }
-    }
-    $libDir = Join-Path $tmp 'lib'
-    if (Test-Path $libDir) {
-        foreach ($file in Get-ChildItem $libDir -Recurse -File) {
-            $rel = $file.FullName.Substring($tmp.Length + 1).Replace('\', '/')
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $rel, 'Optimal')
-        }
+    # 顶层文件先写（Android ZipInputStream 对尾部 entry 的兼容性），再写其余
+    # 非 node_modules 文件（lib/、新增子目录），最后 node_modules。
+    $nonNm = Get-ChildItem $tmp -Recurse -File |
+        Where-Object {
+            $_.FullName -notmatch '[\\/]node_modules[\\/]' -and
+            $_.Name -ne 'npm-ci.log'
+        } |
+        Sort-Object { ($_.FullName.Substring($tmp.Length + 1) -split '[\\/]').Count }
+    foreach ($file in $nonNm) {
+        $rel = $file.FullName.Substring($tmp.Length + 1).Replace('\', '/')
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $rel, 'Optimal')
     }
     $nm = Join-Path $tmp 'node_modules'
     if (Test-Path $nm) {

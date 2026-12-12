@@ -19,10 +19,10 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 COPY server/pyrt/requirements.txt ./
 RUN pip install --no-cache-dir -i "$PIP_INDEX_URL" -r requirements.txt
 
-COPY server/pyrt/pyrt.py ./
-# 基类契约（scripts/base）随镜像走；源脚本（scripts/py）不进镜像，
-# 由数据卷挂载 —— 源是私有内容，且改源不该触发重建镜像。
-COPY server/pyrt/scripts/base ./scripts/base
+# 整目录 COPY：新增根模块 / scripts 子目录自动进镜像；
+# .dockerignore 已排除 tests、scripts/py（私有源）与 __pycache__。
+COPY server/pyrt/ ./
+RUN test -f pyrt.py && test -f scripts/base/spider.py
 
 ENV PYRT_PORT=19331
 # 必须 0.0.0.0：compose 发布端口与 `apiserver → http://pyrt:19331` 都走网桥。

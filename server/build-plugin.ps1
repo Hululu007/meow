@@ -163,6 +163,8 @@ if (-not $SkipJre) {
 
 # ---------------------------------------------------------------- 5. 资源 + manifest
 Write-Host "`n[5/5] 复制资源与 manifest..." -ForegroundColor Yellow
+# 先清空 dist：否则上一次的 json 会留在包里，用户看到的是旧资源/旧规则。
+if (Test-Path "$out\dist") { Remove-Item "$out\dist" -Recurse -Force }
 New-Item -ItemType Directory -Path "$out\dist" -Force | Out-Null
 # dist/ 下有很多历史产物（spider-complete-latest 等），插件只需要一个可用的 spider.jar。
 # 注意：spider.jar 不在 fat jar 里，而是由 manifest 的 -cp "apiserver.jar;dist/spider.jar"

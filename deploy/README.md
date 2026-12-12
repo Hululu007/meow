@@ -138,7 +138,25 @@ deploy/
 
 - `required: true` → 失败让发版红；`false` → 失败只警告（danmu 缺上游源码、ffmpeg 下载失败）
 - `needs` → 前置文件（danmu 需要不入库的 （私有开发资料））
+- `payload` → 该单元的文件集契约（`deploy/payloads/<id>.json`）；没有契约时必须写
+  `payloadWhy`，说明为什么不需要（apiserver 全量编译、ffmpeg 单文件）
 - **订单顺序即执行顺序**（apiserver 最慢放最前）
+
+#### 载荷契约（2026-12-12）
+
+`deploy/payloads/` 是“哪些源码文件该进分发包”的唯一真源。每个契约声明
+`source` + `include`/`exclude` + `required`，并规定：**源目录里不能有既没
+include、也没 exclude 的文件**。新增文件忘了登记，`verify.ps1` 直接红。
+
+```powershell
+./deploy/scripts/verify-payloads.ps1 -AuditOnly                 # 静态覆盖审计
+./deploy/scripts/verify-payloads.ps1 -ArtifactDir server/release # zip 逐文件对账
+python client/apps/tv/check-payload.py                          # TV 入库载荷对账
+```
+
+细节与新增文件的操作步骤见 [`payloads/README.md`](payloads/README.md)。
+发版链已经在 `build-plugins.ps1`、`release.ps1`、CI `_plugins.yml` 和
+`release.yml` 的继承资产之后接入；缓存命中也不能绕过。
 
 消费方：`release.ps1`、`build-plugins.ps1`、CI 的 `_plugins.yml`（Windows）与 `_pc_shell.yml`（Windows）。
 **不在 deploy/ 下的脚本仍在原目录**（`client/apps/tv/build-apk.ps1`、
@@ -152,7 +170,7 @@ deploy/
 ./deploy/scripts/verify.ps1 -Fast    # 跳过 docker config（无 Docker 时）
 ```
 
-八项检查（任何一项 FAIL 都会打印明细并以非零退出）：
+九项检查（任何一项 FAIL 都会打印明细并以非零退出）：
 
 | # | 检查 | 抓什么 |
 |---|---|---|
@@ -160,10 +178,11 @@ deploy/
 | 2 | 构建单元路径存在 | 脚本被移动/删除但清单没改 |
 | 3 | **全库脚本已被清单覆盖** | **新增脚本没登记**（这就是"文档记录不及时"的机器化检查） |
 | 4 | 打包脚本语法 | PS 解析失败（BOM 缺失等） |
-| 5 | 版本号一致 10 处 | 漏改（含 Cargo.lock 滞后） |
-| 6 | compose 配置有效 | context/dockerfile 路径漂移 |
-| 7 | **文档里的脚本路径** | **文档过时**（引用了不存在的脚本；扫 43 份活文档 + workflow） |
-| 8 | **文档里的部署文件路径** | **命令在错误目录执行**（如根目录跑 `-f docker-compose.yml`，实测会 file not found） |
+| 5 | **载荷契约覆盖** | **源目录有文件既没 include 也没 exclude**（新增载荷漏登记） |
+| 6 | 版本号一致 10 处 | 漏改（含 Cargo.lock 滞后） |
+| 7 | compose 配置有效 | context/dockerfile 路径漂移 |
+| 8 | **文档里的脚本路径** | **文档过时**（引用了不存在的脚本；扫 43 份活文档 + workflow） |
+| 9 | **文档里的部署文件路径** | **命令在错误目录执行**（如根目录跑 `-f docker-compose.yml`，实测会 file not found） |
 
 开发辅助脚本（`start-web.bat` 等）不需要登记，白名单在 `verify.ps1` 的 `$devHelpers`。
 

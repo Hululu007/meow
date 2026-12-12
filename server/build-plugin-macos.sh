@@ -115,6 +115,7 @@ fi
 # ---------------------------------------------------------------- 5. 资源 + manifest
 echo ""
 echo "[5/5] 复制资源与 manifest..."
+rm -rf "$OUT/dist"
 mkdir -p "$OUT/dist"
 
 # 与 ps1 同：优先 build/dist 的 json 与 spider.jar，其次 host/libs/spider.jar；

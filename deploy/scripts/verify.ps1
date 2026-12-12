@@ -116,6 +116,7 @@ Check '全库脚本已被清单覆盖' {
         'server\serve-update-test.ps1',   # 本地测「应用在线更新」：造一份假版本清单，不发版
         'server\qqbot\run.ps1',            # QQ 机器人本地守护（自带 .venv/Dockerfile，不属于发版链路）
         'deploy\scripts\verify.ps1',       # 本脚本
+        'deploy\scripts\verify-payloads.ps1', # 载荷契约审计/产物对账（被 verify 调用）
         'deploy\scripts\fetch-dex2jar.ps1', # 拉取本机 dex2jar 工具链（产物 gitignore，不发版）
         'deploy\scripts\build-plugins.ps1', # 插件单链路入口
         'deploy\scripts\release.ps1',       # 总编排入口（自身不被 units 引用）
@@ -177,6 +178,29 @@ Check '打包脚本语法' {
     }
     if ($bad.Count) { throw ($bad -join "`n       ") }
     "$($targets.Count) 个脚本全通过"
+}
+
+# ---------------------------------------------------------------- 3.5 载荷契约
+# ★ 2026-12-12：drpy 0.9.26 在各端漏了 sync-http*.js。根因是每个端各自维护
+#   “复制哪些文件”的清单；这里把“源目录里的文件必须被契约覆盖”变成机器可查的 FAIL。
+#   产物对账在 build-plugins.ps1 / CI 里跑（-ArtifactDir），本项只做静态审计。
+Check '载荷契约覆盖' {
+    $p = Join-Path $root 'deploy/scripts/verify-payloads.ps1'
+    if (-not (Test-Path $p)) { throw '缺 deploy/scripts/verify-payloads.ps1' }
+    $missing = @()
+    foreach ($u in $units.plugins) {
+        if ($u.payload -and -not (Test-Path (Join-Path $root "deploy/payloads/$($u.payload).json"))) {
+            $missing += "$($u.id) → deploy/payloads/$($u.payload).json"
+        }
+        if (-not $u.payload -and -not $u.payloadWhy) {
+            $missing += "$($u.id) 没有 payload 契约，也没有 payloadWhy 说明"
+        }
+    }
+    if ($missing.Count) { throw ("载荷契约映射缺失：`n       " + ($missing -join "`n       ")) }
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $p -AuditOnly -Quiet 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ($out -join "`n       ") }
+    $n = @(Get-ChildItem (Join-Path $root 'deploy/payloads') -Filter '*.json' -File).Count
+    "$n 份契约，源目录无未归属文件"
 }
 
 # ---------------------------------------------------------------- 4. 脚本可跨平台

@@ -29,22 +29,41 @@ $PySeries = '3.12'
 $PyFull = '3.12.8'
 
 if (-not (Test-Path $src)) { throw "找不到源码目录：$src" }
-if ($Clean -and (Test-Path $out)) { Remove-Item $out -Recurse -Force }
-
+# ★ 每次都清空 staging：否则源码里删掉的模块/vendor 旧依赖会永久留在包里，
+#   “同版本不同内容”最难排查。CI 的 plugins-out 缓存负责复用。
+if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
-foreach ($f in @('pyrt.py', 'requirements.txt', 'README.md')) {
-    if (-not (Test-Path (Join-Path $src $f))) {
-        throw "缺少必需文件：$f（pyrt 插件打不全会静默起不来）"
-    }
-    Copy-Item (Join-Path $src $f) (Join-Path $out $f) -Force
+# ★ 不再只复制三个文件：整棵 server/pyrt 复制，只排除测试、私有源目录和缓存。
+#   scripts/py 是私有源内容（与 spider.jar 同性质），不进分发包；
+#   scripts/base 是源脚本的基类契约，必须随包走。
+$excludeDirs = @('tests', '__pycache__', '.git')
+Get-ChildItem $src -Force | Where-Object {
+    -not $_.Name.StartsWith('.') -and
+    -not ($_.PSIsContainer -and $excludeDirs -contains $_.Name) -and
+    -not ($_.PSIsContainer -and $_.Name -eq 'scripts')
+} | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $out $_.Name) -Recurse -Force
 }
-
-# 基类契约必须带上：源脚本 `from base.spider import Spider` 靠它
-$base = Join-Path $src 'scripts\base'
-if (-not (Test-Path $base)) { throw "缺少 scripts/base（源脚本的 ImportError 全靠它）" }
-New-Item -ItemType Directory -Force -Path (Join-Path $out 'scripts') | Out-Null
-Copy-Item $base (Join-Path $out 'scripts\base') -Recurse -Force
+$scripts = Join-Path $src 'scripts'
+if (Test-Path $scripts) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $out 'scripts') | Out-Null
+    Get-ChildItem $scripts -Force | Where-Object {
+        $_.Name -ne 'py' -and $_.Name -ne '__pycache__' -and -not $_.Name.StartsWith('.')
+    } | ForEach-Object {
+        Copy-Item $_.FullName (Join-Path (Join-Path $out 'scripts') $_.Name) -Recurse -Force
+    }
+}
+foreach ($f in @('pyrt.py', 'scripts\base\__init__.py', 'scripts\base\spider.py')) {
+    if (-not (Test-Path (Join-Path $out $f))) {
+        throw "插件产物缺少：$f（pyrt 打不全会静默起不来）"
+    }
+}
+# 构建机的 __pycache__ 可能含 Windows 路径，且与目标解释器版本不符，不能进包。
+Get-ChildItem $out -Recurse -Directory -Filter '__pycache__' -Force |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Get-ChildItem $out -Recurse -File -Include '*.pyc' -Force |
+    Remove-Item -Force -ErrorAction SilentlyContinue
 
 # manifest 由 plugin-manifests 统一维护；release 按 build/plugins/<id>/manifest.json 取版本
 $mf = Join-Path $root 'plugin-manifests\pyrt.manifest.json'

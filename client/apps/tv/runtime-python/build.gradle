@@ -184,7 +184,14 @@ dependencies {
  * 那些任务不保证以 preBuild 为前置。
  */
 tasks.register('syncPyrtPayload', Copy) {
-    from rootProject.file('../../../server/pyrt/pyrt.py')
+    // 整棵 server/pyrt：新增根模块 / scripts 子目录自动进 Python 源集。
+    // scripts/py 是私有源内容，不进 APK；tests/__pycache__ 只是构建垃圾。
+    from(rootProject.file('../../../server/pyrt')) {
+        exclude 'tests/**'
+        exclude 'scripts/py/**'
+        exclude '**/__pycache__/**'
+        exclude '*.pyc'
+    }
     into layout.buildDirectory.dir('generated/python')
 }
 tasks.configureEach { t ->

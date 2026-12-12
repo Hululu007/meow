@@ -74,6 +74,22 @@ tmp/<YYYY-MM-DD>-<主题>/     例：tmp/2026-10-27-文档收缩/
 - worktree 自己的 `tmp/` 只放**退出即弃**的中间物（编译产物、临时截图）。
 - 跨会话语义的数据（请求样本、日志、结论）放主工作区 `tmp/` 或 `docs/`。
 
+### 0.1.1 载荷文件集：只认契约，不认各端手写清单（★ 2026-12-12）
+
+drpy 0.9.26 漏 `sync-http*.js` 的根因是每个端各写一份“复制哪些文件”的清单。
+现在文件集真源是 `deploy/payloads/<id>.json`；`deploy/units.json` 的 `payload`
+字段指向它，没有契约必须写 `payloadWhy`。
+
+- 改 `server/drpy` / `server/pyrt` / danmu 源码或新增文件：先看契约的
+  `include`/`exclude`，跑 `./deploy/scripts/verify.ps1 -Fast`。
+- 源目录里出现“既没 include、也没 exclude”的文件 = FAIL；不要靠“我记得加了”。
+- 各端构建脚本已改成整目录复制（排除 tests/node_modules/私有源）；
+  不要再加手写文件数组。
+- 发版前 `build-plugins.ps1` / `release.ps1` / CI 会做 zip 逐文件对账；
+  缓存命中也会做，不能绕过。细节见 `deploy/payloads/README.md`。
+- **版本号照旧**：契约看内容，不要求每次为载荷升版本；只有
+  `check-plugin-versions.ps1` 判定源码相对上一版有改动时才要求升。
+
 ### 0.2 分支 / worktree 卫生（★ 2026-11-24 更新）
 
 **单会话默认不建 worktree；多会话并行必须一会话一分支一工作树**：

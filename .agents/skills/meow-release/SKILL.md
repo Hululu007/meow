@@ -40,6 +40,14 @@ description: 发布猫窝新版本时使用：打 release tag、跑 CI 发版、
 
 ```powershell
 ./deploy/scripts/verify.ps1 -Fast        # 13 项门禁，必须全绿
+```
+
+`verify.ps1` 里包含**载荷契约覆盖**审计：源目录新增文件既没 `include` 也没
+`exclude` 会直接红。构建后还会自动跑 `verify-payloads.ps1 -ArtifactDir`，
+CI 缓存命中和 Release 继承资产之后也会跑；**不要用“a/b 会话说验过了”替代**。
+文件集真源与新增文件操作见 `deploy/payloads/README.md`。
+
+```powershell
 # 写 CHANGELOG + bump 版本
 git status --short                       # ★ 先看有没有并行会话的改动
 git add <本次文件>                        # ★ 不要无脑 git add -A

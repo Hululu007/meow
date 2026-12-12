@@ -218,6 +218,11 @@ if (-not $SkipPlugins) {
     Run-Step '插件源清单（packages index）' {
         & (Join-Path $root $units.index.script) -OutDir (Join-Path $OutDir 'plugins')
     }
+    Run-Step '载荷产物对账' {
+        & (Join-Path $root 'deploy/scripts/verify-payloads.ps1') `
+            -ArtifactDir (Join-Path $OutDir 'plugins')
+        if ($LASTEXITCODE -ne 0) { throw '载荷产物对账失败（缺文件或内容与源码不一致）' }
+    }
 }
 
 # ---------------------------------------------------------------- Docker

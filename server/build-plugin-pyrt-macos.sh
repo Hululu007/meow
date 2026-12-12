@@ -20,6 +20,8 @@ ARCH="${ARCH:-x86_64}"
 [ -f "$SRC/pyrt.py" ] || { echo "缺 $SRC/pyrt.py" >&2; exit 1; }
 [ -d "$SRC/scripts/base" ] || { echo "缺 scripts/base" >&2; exit 1; }
 
+# ★ 每次全新 staging：源码里删掉的模块、旧 vendor 不会残留。
+rm -rf "$OUT"
 mkdir -p "$CACHE" "$OUT"
 
 # python-build-standalone 的架构名是 aarch64 / x86_64，与 ffmpeg-static 的
@@ -58,16 +60,25 @@ rm -rf "$OUT/vendor"
 "$PY" -m pip install --no-cache-dir --disable-pip-version-check \
     --target "$OUT/vendor" -r "$SRC/requirements.txt" 2>&1 | tail -3
 
-# 3) 加载器与契约
-for f in pyrt.py requirements.txt README.md; do
-    [ -f "$SRC/$f" ] && cp -f "$SRC/$f" "$OUT/$f"
-done
-rm -rf "$OUT/scripts"
-mkdir -p "$OUT/scripts"
-cp -R "$SRC/scripts/base" "$OUT/scripts/base"
+# 3) 加载器与契约：整棵 server/pyrt 复制，排除测试、私有源目录和缓存。
+#    scripts/py 是私有源内容，不进分发包；scripts/base 是基类契约。
+cp -R "$SRC/." "$OUT/"
+rm -rf "$OUT/tests" "$OUT/scripts/py" "$OUT/.git"
+find "$OUT" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+find "$OUT" -maxdepth 1 -name '.*' -exec rm -rf {} + 2>/dev/null || true
+[ -f "$OUT/pyrt.py" ] || { echo "pyrt 载荷缺 pyrt.py" >&2; exit 1; }
+[ -f "$OUT/scripts/base/spider.py" ] || { echo "pyrt 载荷缺 scripts/base" >&2; exit 1; }
 
 # 4) manifest（mac 版：解释器在 python/bin/python3）
-cat > "$OUT/manifest.json" <<'JSON'
+#    version 从 plugin-manifests/pyrt.manifest.json 读，禁止在本脚本再写一份。
+VER=$(python3 - "$ROOT/plugin-manifests/pyrt.manifest.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as f:
+    print(json.load(f)['version'])
+PY
+)
+[ -n "$VER" ] || { echo "读不到 pyrt 版本" >&2; exit 1; }
+cat > "$OUT/manifest.json" <<JSON
 {
   "_comment": "pyrt（macOS 构建）：解释器随插件走（python-build-standalone 3.12），exec 指向 python/bin/python3；execFallback 保留系统 python3 以便排查。",
   "id": "pyrt",
@@ -75,7 +86,7 @@ cat > "$OUT/manifest.json" <<'JSON'
   "capability": "runtime",
   "required": false,
   "fatal": false,
-  "version": "0.1.5",
+  "version": "$VER",
   "exec": "python/bin/python3",
   "execFallback": ["python3"],
   "args": ["pyrt.py"],
