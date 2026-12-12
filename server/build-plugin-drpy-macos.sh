@@ -25,6 +25,12 @@ find "$OUT" -maxdepth 1 -name '.*' -exec rm -rf {} + 2>/dev/null || true
 rm -rf "$OUT/tests"
 find "$OUT" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
+# 打包后自检：这些文件少一个，drpy 都可能启动崩溃或整类源失效。
+for f in server.js worker.js host.js sync-http.js sync-http-worker.js \
+         park-engine.js park-host.js hgx-engine.js hgx-host.js; do
+    [ -f "$OUT/$f" ] || { echo "drpy 插件缺 $f" >&2; exit 1; }
+done
+
 # manifest 由 plugin-manifests 统一维护
 cp -f "$ROOT/plugin-manifests/drpy.manifest.json" "$OUT/manifest.json"
 

@@ -395,11 +395,11 @@ drpy server.js / park-server.js  ── hgx: ──▶ hgx-engine.handle(id, act
 
 | 端      | 要改的清单                                                      | 说明                                               |
 | ------ | ---------------------------------------------------------- | ------------------------------------------------ |
-| PC 插件  | `server/build-plugin-drpy.ps1` 的文件数组                       | `sync-http.js`、`sync-http-worker.js`、`park-*`、`hgx-*` 都要在；漏 `sync-http` 会启动即崩 |
-| Docker | `deploy/docker/Dockerfile.drpy`                            | 按文件 COPY：`sync-http*`、`park-*`、`hgx-*` 少一个都不行；`test -f` 已兜底 |
+| PC 插件  | `server/build-plugin-drpy.ps1` 的必需清单 + 顶层 `*.js` 全量复制 | `sync-http.js`、`sync-http-worker.js`、`park-*`、`hgx-*` 都有产物断言；漏 `sync-http` 会启动即崩 |
+| Docker | `deploy/docker/Dockerfile.drpy`                            | 顶层 `*.js` 全量 COPY；`RUN test -f` 断言核心文件，少一个都构建失败 |
 | fpk    | 与 PC 插件共用 drpy 包                                           | 随插件版本发布                                          |
 | TV     | `client/apps/tv/build-drpy-payload.ps1` + `build-park-payload.ps1` | drpy/park 两个载荷都含 `sync-http*`；`hgx:` 与 `park:` 共用一个端口 |
-| iOS    | `client/apps/ios/scripts/prepare-drpy-payload.sh`          | 文件列表已含 `sync-http*`、`park-*`、`hgx-*`                   |
+| iOS    | `client/apps/ios/scripts/prepare-drpy-payload.sh`          | 顶层 `*.js` 全量复制 + 核心文件断言，已含 `sync-http*`、`park-*`、`hgx-*` |
 
 Java 侧两处：`isScriptApi()` 加 `hgx:`；`callScriptRuntime()` 加
 

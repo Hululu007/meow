@@ -34,8 +34,16 @@ mkdir -p "$OUT"
 # ★ hgx-engine.js / hgx-host.js：HGhubX v1 引擎（`hgx:` 前缀），同理。
 # linkedom 依赖随 npm ci 进包；iOS 的 undici 桩不影响 linkedom（它只依赖
 # css-select/htmlparser2 等纯 JS 包）。
-for f in server.js host.js worker.js sync-http.js sync-http-worker.js park-engine.js park-host.js hgx-engine.js hgx-host.js package.json package-lock.json; do
+for f in package.json package-lock.json; do
   cp "$SRC/$f" "$OUT/$f"
+done
+# 顶层 .js 全量带上：新增引擎 / worker 不再依赖手工清单。
+for f in "$SRC"/*.js; do
+  cp "$f" "$OUT/$(basename "$f")"
+done
+for f in server.js worker.js host.js sync-http.js sync-http-worker.js \
+         park-engine.js park-host.js hgx-engine.js hgx-host.js; do
+  [ -f "$OUT/$f" ] || { echo "[drpy] 载荷缺 $f" >&2; exit 2; }
 done
 [ -d "$SRC/lib" ] && cp -R "$SRC/lib" "$OUT/lib"
 

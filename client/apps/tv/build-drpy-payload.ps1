@@ -38,6 +38,13 @@ foreach ($f in $files) {
     if (-not (Test-Path $src)) { throw "缺少 $src（先提交 drpy 运行时）" }
     Copy-Item $src (Join-Path $tmp $f) -Force
 }
+# 顶层 .js 全量带上：新增引擎 / worker 不再依赖手工清单。
+Get-ChildItem (Join-Path $drpy '*.js') -File | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $tmp $_.Name) -Force
+}
+foreach ($f in @('server.js', 'worker.js', 'host.js', 'sync-http.js', 'sync-http-worker.js')) {
+    if (-not (Test-Path (Join-Path $tmp $f))) { throw "TV drpy 载荷缺 $f" }
+}
 if (-not (Test-Path (Join-Path $drpy 'lib'))) { throw "缺少 $drpy\lib" }
 Copy-Item (Join-Path $drpy 'lib') (Join-Path $tmp 'lib') -Recurse -Force
 

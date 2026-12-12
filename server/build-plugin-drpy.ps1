@@ -29,14 +29,31 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 # ★ sync-http.js / sync-http-worker.js 同理：host.js、park-engine.js、hgx-host.js
 # 都直接 require('./sync-http')。漏了不是丢源，而是 drpy 启动即崩、无限重启
 # （Docker 0.9.26 的线上事故就是同一类漏文件）。
-foreach ($f in @('server.js', 'worker.js', 'host.js',
-                 'sync-http.js', 'sync-http-worker.js',
-                 'park-engine.js', 'park-host.js',
-                 'hgx-engine.js', 'hgx-host.js', 'package.json', 'package-lock.json', 'README.md')) {
+$required = @('server.js', 'worker.js', 'host.js',
+              'sync-http.js', 'sync-http-worker.js',
+              'park-engine.js', 'park-host.js',
+              'hgx-engine.js', 'hgx-host.js')
+foreach ($f in $required) {
     if (-not (Test-Path (Join-Path $src $f))) {
         throw "缺少必需文件：$f（drpy 插件打不全会静默丢源）"
     }
     Copy-Item (Join-Path $src $f) (Join-Path $out $f) -Force
+}
+# 顶层 .js 全量带上：以后新增引擎 / worker 不再依赖手工清单，
+# 避免再出现“源码有、插件包没有”的启动崩溃。
+Get-ChildItem (Join-Path $src '*.js') -File | ForEach-Object {
+    Copy-Item $_.FullName (Join-Path $out $_.Name) -Force
+}
+foreach ($f in @('package.json', 'package-lock.json', 'README.md')) {
+    if (-not (Test-Path (Join-Path $src $f))) {
+        throw "缺少必需文件：$f（drpy 插件打不全会静默丢源）"
+    }
+    Copy-Item (Join-Path $src $f) (Join-Path $out $f) -Force
+}
+foreach ($f in $required) {
+    if (-not (Test-Path (Join-Path $out $f))) {
+        throw "插件产物缺少：$f（打包后自检失败）"
+    }
 }
 # manifest 由 plugin-manifests 统一维护（和其他插件同一套来源）。
 # release 脚本按 build/plugins/<id>/manifest.json 取版本，缺了会打成 0.0.0。
