@@ -1407,6 +1407,7 @@ window.llmTest = llmTest;
 
 ANNOUNCE_JS = r"""
 function anGroups(){ return Array.from(document.querySelectorAll('input[name="an-group"]:checked')).map(x => x.value); }
+function anGroupNames(){ return Array.from(document.querySelectorAll('input[name="an-group"]:checked')).map(x => (x.closest('label')?.textContent || '').trim()); }
 function anMode(){ const el = document.querySelector('input[name="an-img"]:checked'); return el ? el.value : 'none'; }
 function anMsg(t){ document.getElementById('an-msg').textContent = t || ''; }
 function anRead(file){ return new Promise((resolve,reject)=>{ const r=new FileReader(); r.onload=()=>resolve(String(r.result)); r.onerror=reject; r.readAsDataURL(file); }); }
@@ -1444,7 +1445,10 @@ async function anPreview(){
 async function anSend(){
   try {
     const groups = anGroups();
+    const names = anGroupNames();
     if (!groups.length) { anMsg('先选至少一个群'); return; }
+    if (names.length !== groups.length || names.some(n => !n)) { anMsg('群名读取失败，请刷新页面重试'); return; }
+    if (!confirm('确认发送到：\n' + names.join('\n'))) return;
     const text = document.getElementById('an-text').value.trim();
     const mode = anMode();
     if (!text && mode !== 'upload') { anMsg('先写内容'); return; }
@@ -1466,7 +1470,7 @@ async function anSend(){
     const sendAt = whenRaw ? new Date(whenRaw).getTime()/1000 : 0;
     anMsg('提交中…');
     document.querySelectorAll('.an-form button').forEach(b => b.disabled = true);
-    const d = await anPost('/api/announce/send', {groups, text, image_path:imagePath, image_mode:imagePath ? mode : '', at_all:atAll, send_at:sendAt, request_id:String(Date.now())});
+    const d = await anPost('/api/announce/send', {groups, confirm_names:names, text, image_path:imagePath, image_mode:imagePath ? mode : '', at_all:atAll, send_at:sendAt, request_id:String(Date.now())});
     anMsg(`已排队：${d.count} 个群（批次 ${d.batch}）`);
     setTimeout(()=>location.reload(), 2500);
   } catch(e) { document.querySelectorAll('.an-form button').forEach(b => b.disabled = false); anMsg('发送失败：'+e.message); }

@@ -791,6 +791,20 @@ code{{background:#0a1017;border:1px solid #212b37;border-radius:4px;padding:1px 
                         )
                         if not groups or any(group not in known for group in groups):
                             raise ValueError("群不在允许列表里")
+                        # ★ 群发必须带群名校验：只传 openid 时很容易把测试群当主群。
+                        #   控制台会带上所选群的显示名；API 直调也必须逐群匹配。
+                        confirm_names = [
+                            str(item).strip()
+                            for item in (body.get("confirm_names") or [])
+                        ]
+                        if len(confirm_names) != len(groups):
+                            raise ValueError("缺少群名校验（confirm_names）")
+                        for group, name in zip(groups, confirm_names):
+                            expected = _group_name(group)
+                            if name != expected:
+                                raise ValueError(
+                                    f"群名校验失败：{name or '-'} ≠ {expected}"
+                                )
                         text = str(body.get("text") or "").strip()[:2000]
                         image_path = str(body.get("image_path") or "").strip()
                         image_mode = str(body.get("image_mode") or "").strip()
