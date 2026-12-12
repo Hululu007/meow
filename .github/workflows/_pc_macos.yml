@@ -431,6 +431,9 @@ jobs:
           MEOW_SKIP_WEB_BUILD: '1'
           SKIP_PLUGINS: '1'
         run: |
+          # GitHub 会给 run 注入 -e；这里必须关掉，否则第一个 wait 非零就直接退出，
+          # 下面的真实构建日志永远不会打印（2026-12-12 1.5.9 发版踩到）。
+          set +e
           set -uo pipefail
           mkdir -p "$RUNNER_TEMP/logs"
           bash client/apps/desktop/build-macos.sh --arch arm64 \
@@ -441,10 +444,11 @@ jobs:
           P2=$!
           wait $P1; R1=$?
           wait $P2; R2=$?
+          echo "arm64 退出码：$R1；x64 退出码：$R2"
           if [ "$R1" -ne 0 ] || [ "$R2" -ne 0 ]; then
             echo "::error::dmg 构建失败（arm64=$R1 x64=$R2）"
-            echo "──── arm64 日志（尾部）────"; tail -40 "$RUNNER_TEMP/logs/dmg-arm64.log" || true
-            echo "──── x64 日志（尾部）────"; tail -40 "$RUNNER_TEMP/logs/dmg-x64.log" || true
+            echo "──── arm64 日志（尾部）────"; tail -80 "$RUNNER_TEMP/logs/dmg-arm64.log" || true
+            echo "──── x64 日志（尾部）────"; tail -80 "$RUNNER_TEMP/logs/dmg-x64.log" || true
             exit 1
           fi
           echo "两架构 dmg 构建完成"
