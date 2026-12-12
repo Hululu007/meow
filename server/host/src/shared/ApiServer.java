@@ -9823,7 +9823,14 @@ public class ApiServer {
             return;
         }
         String clean = cleanName(name);
-        String searchCacheKey = "dms|" + clean;
+        /*
+         * 搜索源与播放源分开：policy.danmakuApi 可能是 meow 后端的
+         * /api/proxy/danmaku（播放 XML），手动搜索需要 JSON 候选，不能混用。
+         * 缓存键带上源集合的指纹：node 模块起来/换后端/改 policy 后旧缓存自动失效。
+         */
+        String[] searchHosts = danmakuSearchHosts();
+        String searchCacheKey = "dms|" + clean + "|"
+                + Integer.toHexString(java.util.Arrays.toString(searchHosts).hashCode());
         boolean searchFresh = "1".equals(q.getOrDefault("fresh", ""));
         if (!searchFresh) {
             String cachedJson = DANMAKU_SEARCH_CACHE.get(searchCacheKey);
@@ -9841,9 +9848,10 @@ public class ApiServer {
         // 实测用户自建 danmu_api 5ms 就返回 200+ 条，但后面 6 个社区镜像
         // （vercel.junce.* 等）多为死域名，每个都要等满超时，导致总耗时 8s+。
         //
-        // 改为：并发轮询 + 单 host 超时降到 4s + **首个成功且非空的 host 直接收工**。
-        // 用户自建地址排在 danmakuHosts() 最前，正常情况 5ms 就结束。
-        List<JSONObject> aggregated = pollAggregators(danmakuHosts(), clean, 4_000);
+        // 改为：并发轮询 + 单 host 超时降到 3s + **谁先回非空用谁**。
+        // 不能再按提交顺序 Future.get()：第一个慢/XML 的远端会把本机 0.1s 的
+        // danmu_api 饿死（2026-12-12 投影仪实测，见 pollAggregators 注释）。
+        List<JSONObject> aggregated = pollAggregators(searchHosts, clean, 4_000);
         for (JSONObject o : aggregated) {
             o.put("via", "aggregator");
             if (seen.add("aggregator|" + o.optString("source") + "|" + o.optString("name"))) {
@@ -9904,8 +9912,10 @@ public class ApiServer {
             else c[1]++;
         }
         JSONArray srcArr = new JSONArray();
+        int aggregatorTotal = 0;
         for (Map.Entry<String, int[]> e : counts.entrySet()) {
             int d = e.getValue()[0], a = e.getValue()[1];
+            aggregatorTotal += a;
             if (d + a == 0) continue;   // 无命中的固定胶囊由前端补 0
             srcArr.put(new JSONObject()
                     .put("label", e.getKey())
@@ -9922,7 +9932,16 @@ public class ApiServer {
                 .put("sources", srcArr)
                 .put("items", arr)
                 .toString();
-        DANMAKU_SEARCH_CACHE.put(searchCacheKey, payload, 5 * 60_000L);
+        /*
+         * 聚合为 0 只缓存 30 秒（正常 5 分钟）。
+         *
+         * 踩过（2026-12-12 投影仪实测）：第一次手动搜索时 node 里的 danmu_api
+         * 还没起来（或远端 XML host 吃掉轮询预算），聚合结果为 0；原来无条件
+         * 缓存 5 分钟，用户之后每次搜都命中这条空聚合，表现是「只有直连」。
+         * 空结果短缓存既不让一次失败冻住面板，也不至于每次刷新都打源。
+         */
+        long ttl = aggregatorTotal > 0 ? 5 * 60_000L : 30_000L;
+        DANMAKU_SEARCH_CACHE.put(searchCacheKey, payload, ttl);
         sendText(ex, 200, payload, "application/json; charset=utf-8");
     }
 
@@ -9940,48 +9959,65 @@ public class ApiServer {
      * 从 name 里的 {@code from xxx} 解析真实平台，映射成中文 label。
      */
     /**
-     * 并发轮询多个聚合 host，返回**第一个非空**的结果。
+     * 并发轮询多个聚合 host，返回**最先返回的非空**结果。
      *
      * <p>为什么并发：用户自建 danmu_api 通常 5ms 返回，而内置兜底里
      * 多个社区镜像已是死域名，串行会把它们的超时累加到用户身上。
      *
-     * <p>为什么"首个成功即收工"：聚合站返回的是**候选列表**，不同镜像
-     * 内容高度重叠（都转同一批上游）。拿到一份非空就够用，继续等其余
-     * 只会拖慢响应。若首个成功的候选很少（&lt; 3 条），才继续收集其余
-     * 已完成的结果做并集。
+     * <p>★ 为什么不能按提交顺序 Future.get()（2026-12-12 投影仪实测）：
+     * policy.danmakuApi 里可能留着旧的远端后端播放地址（返回 2.4MB XML），
+     * 它排在列表前面；按顺序等它会把后面 0.1s 就返回的本机 danmu_api
+     * 一起拖到超时，表现为「手动搜索永远只有直连」。改成 CompletionService，
+     * 谁先回非空用谁，慢 host 不再饿死快 host。
      */
     private static List<JSONObject> pollAggregators(String[] hosts, String clean, int timeout) {
         List<JSONObject> out = new ArrayList<>();
         if (hosts == null || hosts.length == 0) return out;
 
+        int perHost = Math.max(1_000, Math.min(timeout, 3_000));
+        java.util.concurrent.ExecutorCompletionService<List<JSONObject>> cs =
+                new java.util.concurrent.ExecutorCompletionService<>(POOL);
         List<java.util.concurrent.Future<List<JSONObject>>> fs = new ArrayList<>();
         for (String h : hosts) {
-            fs.add(POOL.submit(() -> {
+            fs.add(cs.submit(() -> {
                 try {
-                    return searchAggregator(h, clean, timeout);
+                    return searchAggregator(h, clean, perHost);
                 } catch (Throwable t) {
+                    core.LogBuffer.warn("danmaku",
+                            "聚合源失败 " + core.LogBuffer.scrub(h) + "：" + t);
                     return new ArrayList<JSONObject>();
                 }
             }));
         }
 
-        long deadline = System.currentTimeMillis() + timeout + 1_000L;
-        List<JSONObject> firstOk = null;
-        for (java.util.concurrent.Future<List<JSONObject>> f : fs) {
+        long deadline = System.currentTimeMillis() + timeout + 500L;
+        int done = 0;
+        while (done < fs.size()) {
             long left = deadline - System.currentTimeMillis();
             if (left <= 0) break;
+            java.util.concurrent.Future<List<JSONObject>> f;
             try {
-                List<JSONObject> r = f.get(left, java.util.concurrent.TimeUnit.MILLISECONDS);
+                f = cs.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            if (f == null) break;
+            done++;
+            try {
+                List<JSONObject> r = f.get();
                 if (r != null && !r.isEmpty()) {
-                    if (firstOk == null) firstOk = r;
-                    else firstOk.addAll(r);          // 其余成功的做并集
-                    // 首个结果足够多 → 不再等剩下的
-                    if (firstOk.size() >= 3) break;
+                    out.addAll(r);
+                    // 首个结果足够多 → 不再等剩下的（候选高度重叠）
+                    if (out.size() >= 3) break;
                 }
             } catch (Exception ignored) {
             }
         }
-        if (firstOk != null) out.addAll(firstOk);
+        // 未完成的请求取消，别继续占 POOL 线程；HTTP 读不一定立刻中断，但不再等
+        for (java.util.concurrent.Future<List<JSONObject>> f : fs) {
+            if (!f.isDone()) f.cancel(true);
+        }
         return out;
     }
 
@@ -11122,6 +11158,78 @@ public class ApiServer {
             if (seen.add(h) && !danmakuHostDown(h)) out.add(h);
         }
         return out.toArray(new String[0]);
+    }
+
+    /**
+     * 手动搜索用的聚合源（必须返回 JSON 候选）。
+     *
+     * <p>不能直接复用 {@link #danmakuHosts()}：policy.danmakuApi 可能是
+     * meow 后端的“播放”端点 {@code /api/proxy/danmaku}，它返回 XML；手动搜索
+     * 需要 {@code [{name,url}]} JSON。直接拿它当搜索源会 100% 空，还会占掉
+     * 轮询预算（2026-12-12 投影仪实测：本机网关的 policy 里留着之前连 OECT
+     * 时写入的播放地址，结果手动搜索永远只有直连）。
+     *
+     * <p>顺序：本机 node（最快）→ 环境变量/policy/配置（转成搜索端点）→ 内置。
+     * 播放路径仍用 {@link #danmakuHosts()}，两者互不影响。
+     */
+    private static String[] danmakuSearchHosts() {
+        List<String> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+
+        String bundled = bundledDanmakuHost();
+        if (!bundled.isEmpty() && seen.add(bundled)) out.add(bundled);
+
+        String env = System.getenv("MEOW_DANMAKU_API");
+        if (env != null && !env.trim().isEmpty()) {
+            for (String line : env.split("[\\r\\n,]+")) addSearchHost(out, seen, line);
+        }
+        try {
+            addSearchHost(out, seen, loadPolicy().optString("danmakuApi", ""));
+        } catch (Throwable ignored) {
+        }
+        String fromConfig = configDanmakuHost();
+        if (!fromConfig.isEmpty()) {
+            for (String line : fromConfig.split("[\\r\\n,]+")) addSearchHost(out, seen, line);
+        }
+        for (String h : DANMAKU_HOSTS) {
+            if (seen.add(h) && !danmakuHostDown(h)) out.add(h);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    private static void addSearchHost(List<String> out, java.util.Set<String> seen, String raw) {
+        String h = toSearchHost(raw);
+        if (!h.isEmpty() && seen.add(h)) out.add(h);
+    }
+
+    /**
+     * 把配置里的弹幕地址转成“手动搜索可用的 JSON 端点模板”。
+     *
+     * <ul>
+     *   <li>meow 后端 {@code /api/proxy/danmaku}（播放 XML）→
+     *       {@code /api/proxy/danmaku/search?name={name}&episode={episode}}</li>
+     *   <li>已经是 {@code /api/proxy/danmaku/search} → 补占位符</li>
+     *   <li>带 {@code {name}}/{@code {episode}} 的用户 danmu_api → 原样保留</li>
+     *   <li>danmu_api 基址 → 原样，{@link #danmakuUrl} 会补 /api/v2/fongmi/danmaku</li>
+     * </ul>
+     */
+    private static String toSearchHost(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty()) return "";
+        int q = s.indexOf('?');
+        String path = q >= 0 ? s.substring(0, q) : s;
+        String query = q >= 0 ? s.substring(q) : "";
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith("/api/proxy/danmaku")) {
+            String base = path.substring(0, path.length() - "/api/proxy/danmaku".length());
+            return base + "/api/proxy/danmaku/search?name={name}&episode={episode}";
+        }
+        if (lower.endsWith("/api/proxy/danmaku/search")) {
+            if (query.contains("{name}") && query.contains("{episode}")) return s;
+            return path + "?name={name}&episode={episode}";
+        }
+        return s;
     }
 
     /** 拼弹幕搜索地址：支持含占位符的自定义 URL */

@@ -46,8 +46,9 @@ describe('手动搜索：并发 + 缓存 + 去重', () => {
     expect(backend).toContain('long deadline = System.currentTimeMillis() + 9_000L;')
   })
 
-  it('搜索结果缓存 5 分钟，支持 fresh=1 跳过', () => {
-    expect(backend).toContain('DANMAKU_SEARCH_CACHE.put(searchCacheKey, payload, 5 * 60_000L)')
+  it('搜索结果非空缓存 5 分钟、空结果 30 秒，支持 fresh=1 跳过', () => {
+    expect(backend).toContain('long ttl = aggregatorTotal > 0 ? 5 * 60_000L : 30_000L;')
+    expect(backend).toContain('DANMAKU_SEARCH_CACHE.put(searchCacheKey, payload, ttl)')
     expect(backend).toContain('boolean searchFresh = "1".equals(q.getOrDefault("fresh", ""))')
   })
 

@@ -1096,6 +1096,8 @@ function userSeek(sec: number): boolean {
 const seekDialog = ref(false)
 const seekText = ref('')
 const seekInputEl = ref<HTMLInputElement | null>(null)
+/** TV 初始落点：跳转按钮（输入框聚焦会把方向键让给输入法，按钮才走得动） */
+const seekGoEl = ref<HTMLButtonElement | null>(null)
 
 function parseClock(raw: string): number | null {
   const s = raw.trim()
@@ -1113,10 +1115,67 @@ function parseClock(raw: string): number | null {
   return Number(s)
 }
 
+/**
+ * 弹框关闭后：先唤回控制栏，再把焦点还给打开它的按钮。
+ *
+ * <p>为什么不直接同步调 `__meowTvScopeClosed()`：真机（.76）实测，
+ * 弹框打开时控制栏会收起，触发按钮变成 `visibility:hidden`；同步归还
+ * 时 tv-nav 的 `visible()` 判不过，焦点就丢了。先 `wake()` 让控制栏
+ * 重新可见，再等 Vue 把 `data-tv-scope` 摘掉后归还。
+ *
+ * <p>延后 120ms 还有一层原因：`__meowTvScopeClosed()` 内部只在 0/60ms
+ * 重试两次；真机上 Vue patch 偶尔晚于 60ms，第二次仍能看到 scope，
+ * 就直接放弃。延后调用可以避开这段窗口。
+ */
+function restoreTvFocusAfterDialog(selector: string) {
+  wake()
+  void nextTick(() => {
+    window.setTimeout(() => {
+      const w = window as unknown as { __meowTvScopeClosed?: (sel?: string) => boolean }
+      if (typeof w.__meowTvScopeClosed === 'function') w.__meowTvScopeClosed(selector)
+    }, 120)
+  })
+}
+
+/**
+ * 关闭跳时间弹框。
+ *
+ * <p>和弹幕搜索弹框同一套收口：关 `data-tv-scope` 后必须调
+ * `__meowTvScopeClosed()`，否则 tv-nav 的焦点框会留在已卸载的按钮上，
+ * 或者弹框关了但焦点范围还没恢复（用户再按方向键像"卡住"）。
+ */
+function closeSeekDialog() {
+  if (!seekDialog.value) return
+  seekDialog.value = false
+  ;(document.activeElement as HTMLElement | null)?.blur()
+  if (isTvEnv()) {
+    clearTvFocus()
+    restoreTvFocusAfterDialog('[aria-label="跳到指定时间"]')
+    return
+  }
+  const w = window as unknown as { __meowTvScopeClosed?: (sel?: string) => boolean }
+  if (typeof w.__meowTvScopeClosed === 'function') w.__meowTvScopeClosed()
+}
+
 function openSeekDialog() {
   seekText.value = fmt(currentTime.value)
   seekDialog.value = true
   void nextTick(() => {
+    /*
+     * TV 落「跳转」按钮，不落输入框：
+     * 输入框一聚焦，壳的 TvBridge.isEditing=true，方向键全部交给 WebView
+     * 做光标移动，tv-nav 再也移不出输入框；用户想按到「取消/跳转」只能
+     * 摸屏幕。落按钮后：OK 直接跳，左键回输入框，再 OK 弹原生输入法。
+     * PC/Web 没有遥控器，仍然直接聚焦输入框方便打字。
+     */
+    if (isTvEnv()) {
+      const btn = seekGoEl.value
+      const w = window as unknown as { __meowTvFocus?: (t: Element, pin?: boolean) => boolean }
+      if (btn && typeof w.__meowTvFocus === 'function') {
+        w.__meowTvFocus(btn, true)
+        return
+      }
+    }
     const el = seekInputEl.value
     if (!el) return
     try {
@@ -1132,7 +1191,7 @@ function applySeekDialog() {
   const sec = parseClock(seekText.value)
   if (sec == null) return
   userSeek(sec)
-  seekDialog.value = false
+  closeSeekDialog()
 }
 
 /** 供外部读取当前进度 */
@@ -6561,7 +6620,11 @@ function openDmSearch() {
 function closeDmSearch() {
   showDmSearch.value = false
   ;(document.activeElement as HTMLElement | null)?.blur()
-  if (isTvEnv()) clearTvFocus()
+  if (isTvEnv()) {
+    clearTvFocus()
+    restoreTvFocusAfterDialog('button[title="搜索弹幕"]')
+    return
+  }
   const w = window as unknown as { __meowTvScopeClosed?: (sel?: string) => boolean }
   if (typeof w.__meowTvScopeClosed === 'function') w.__meowTvScopeClosed()
 }
@@ -7604,6 +7667,14 @@ function onKey(e: KeyboardEvent) {
   const typing = isTyping(e)
   if (typing && e.key !== 'Escape') return
   // 有弹窗开着时，Esc 关弹窗，其余快捷键不响应
+  if (seekDialog.value) {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      closeSeekDialog()
+      wake()
+    }
+    return
+  }
   if (showDmSearch.value) {
     if (e.key === 'Escape') {
       e.preventDefault()
@@ -8840,6 +8911,16 @@ onMounted(() => {
    */
   prevConsumeBack = (window as any).__meowTvConsumeBack as (() => boolean) | null
   ownConsumeBack = () => {
+    /*
+     * 跳时间弹框最顶层：返回只关弹框，不能穿透到全屏/面板/退出。
+     *
+     * 之前它没有 data-tv-scope，也不在返回链里：焦点能跑到底栏，
+     * 按返回还会把全屏或整集退掉。顺序必须按 z-index 从高到低。
+     */
+    if (seekDialog.value) {
+      closeSeekDialog()
+      return true
+    }
     /*
      * seek 会话中按返回：只取消预览，不退出播放页。
      * 主流 TV 都是这个语义（Netflix/YouTube：返回键退出的是"扫描"而不是整集）。
@@ -10151,8 +10232,9 @@ defineExpose({
     <!-- 跳到指定时间：点底栏时间打开（数字键盘可用 1234 = 12:34） -->
     <div
       v-if="seekDialog"
+      data-tv-scope
       class="absolute inset-0 z-50 grid place-items-center bg-black/45 px-6"
-      @click.self="seekDialog = false"
+      @click.self="closeSeekDialog"
     >
       <div
         class="w-full max-w-[18rem] rounded-xl border border-white/10 bg-black/90 p-4 text-ink shadow-2xl"
@@ -10175,12 +10257,14 @@ defineExpose({
           <button
             type="button"
             class="h-11 flex-1 rounded-lg bg-white/10 text-sm text-white/80"
-            @click="seekDialog = false"
+            @click="closeSeekDialog"
           >
             取消
           </button>
           <button
+            ref="seekGoEl"
             type="button"
+            data-tv-first
             class="h-11 flex-1 rounded-lg bg-accent text-sm font-medium text-on-accent"
             @click="applySeekDialog"
           >
@@ -11860,6 +11944,15 @@ defineExpose({
           <button class="text-ink-3 hover:text-ink" @click="closeDmSearch">✕</button>
         </div>
 
+        <!--
+          ★ data-tv-col="head"：把「表单 + 胶囊」圈成同一列，结果列表留在列外。
+          踩过（2026-12-12 投影仪实测）：搜索按钮在右侧、胶囊在左侧、结果行是
+          通栏；tv-nav 的几何打分里通栏结果行横向差 0，永远赢过左侧胶囊，
+          于是从搜索按钮按 ↓ 直接跳过「全部/采集站/爱奇艺…」到列表。
+          列隔离后：搜索按钮 ↓ 只在本列找 → 落到胶囊；胶囊 ↓ 本列没候选 →
+          落到未标列的列表；列表 ↑ 又能回到胶囊。
+        -->
+        <div data-tv-col="head" class="shrink-0">
         <form class="flex shrink-0 gap-2" @submit.prevent="runDmSearch">
           <!--
             ★ data-tv-first：打开弹框就把焦点放到搜索框（用户要求）。
@@ -11955,6 +12048,7 @@ defineExpose({
               {{ s.label }} 0
             </span>
           </template>
+        </div>
         </div>
 
         <!--

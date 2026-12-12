@@ -1034,7 +1034,15 @@ public final class GatewayServer {
              */
             if (MainActivity.isLocalGateway(base)) {
                 android.util.Log.i(TAG, "danmakuApi: 本机网关模式，跳过（用内置 danmu_api 模块）");
-                // 旧版本可能已经写进去过，顺手清掉自指项
+                /*
+                 * 旧版本可能已经写进去过：只清自指项。
+                 *
+                 * 远端后端（如之前连过的 OECT）写进去的播放地址**保留**：
+                 * - 播放链路仍可把它当兜底（它可能有磁盘缓存的全量弹幕）；
+                 * - 手动搜索链路在 ApiServer.danmakuSearchHosts() 里会把它
+                 *   转成 /api/proxy/danmaku/search（JSON），不会再拿 XML
+                 *   播放端点当搜索源。所以留着不会复现「只有直连」。
+                 */
                 String cur0 = core.DataPaths.read("policy.json");
                 if (cur0 != null && cur0.contains("danmakuApi")) {
                     org.json.JSONObject p0 = new org.json.JSONObject(cur0);
