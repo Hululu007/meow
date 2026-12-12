@@ -38,8 +38,69 @@ function createPark() {
       return def
     },
     enableUpdateSubscriptions() {},
-    createDomainResolver() {
-      return { resolve: () => null, domains: [] }
+    /*
+     * 域名解析器：上游 feed 站（feedheiliao/feedmrds/feed51cg）用
+     * Park.createDomainResolver({initialOrigin, accept, discover, verify})。
+     * 原来只是 stub（resolve/domains，没有 request），源脚本调
+     * resolver.request 直接 "is not a function"，整站不可用。
+     * 这里按源脚本的用法实现：discover 返回候选 origin，request 依次试、
+     * verify 校验页面，命中后记住当前 origin。
+     */
+    createDomainResolver(opts) {
+      const o = opts || {}
+      let current = String(o.initialOrigin || '')
+      let ready = false
+      const candidates = []
+      const resolver = {
+        get origin() { return current },
+        get domains() { return [current, ...candidates].filter(Boolean) },
+        resolve() { return current || null },
+        async ensure(http) {
+          if (ready) return current
+          ready = true
+          if (typeof o.discover !== 'function') return current
+          try {
+            const list = await o.discover(http)
+            for (const item of (Array.isArray(list) ? list : [])) {
+              try {
+                const u = new URL(String(item))
+                if (u.protocol !== 'https:') continue
+                if (typeof o.accept === 'function' && !o.accept(u.origin)) continue
+                if (u.origin !== current) candidates.push(u.origin)
+              } catch (_) { /* 非法候选跳过 */ }
+            }
+          } catch (_) { /* discover 失败保留 initialOrigin */ }
+          return current
+        },
+        async request(plugin, path, reqOpts) {
+          const http = plugin && plugin.http
+          if (!http) throw new ParkError('CONFIG', 'resolver.request 缺少 http')
+          await resolver.ensure(http)
+          const bases = [current, ...candidates].filter(Boolean)
+          let last = null
+          for (const base of bases) {
+            const url = /^https?:\/\//i.test(String(path)) ? String(path) : new URL(String(path), base).href
+            try {
+              const response = await http.get(url, reqOpts || {})
+              if (!response || !response.ok) {
+                last = new ParkError('HTTP', 'HTTP ' + ((response && response.status) || '?'))
+                continue
+              }
+              if (reqOpts && reqOpts.verify === true && typeof o.verify === 'function'
+                  && !o.verify(response.body)) {
+                last = new ParkError('PARSE', '页面校验失败')
+                continue
+              }
+              current = base
+              return { response, origin: base }
+            } catch (e) {
+              last = e
+            }
+          }
+          throw last || new ParkError('HTTP', '域名解析失败')
+        },
+      }
+      return resolver
     },
     createVoiceArchive() {
       return null
@@ -308,6 +369,9 @@ function makeInstance(def, opts = {}) {
         status: r.status,
         body: text,
         url: r.url,
+        // 源脚本普遍写 res.json()/res.text()（宿主原来只有 body 字段）
+        json() { return JSON.parse(text) },
+        text() { return text },
         // 兼容 Headers 对象（fetch）与普通对象（sync-fetch 适配层）：
         // Object.fromEntries 只吃可迭代的 entries，普通对象会抛
         // "object is not iterable"（iOS/TV 的 sync-fetch 路径实测）。
@@ -339,6 +403,26 @@ function makeInstance(def, opts = {}) {
   inst.http = {
     get: (url, o) => doFetch(url, o),
     post: (url, o) => doFetch(url, Object.assign({}, o, { method: 'POST' })),
+    /*
+     * json/text：上游源脚本大量直接调 this.http.json(url, {params, json})，
+     * 宿主原来只给了 get/post，报 "this.http.json is not a function"，
+     * 一批站（danbooru/nhentai/galgamex/kungal/pornpics…）整站不可用。
+     * doFetch 已支持 params/json 选项，这里只补"发请求 + 校验 + 解析"。
+     */
+    async json(url, o) {
+      const r = await doFetch(url, o)
+      inst.http.ensureOk(r)
+      try {
+        return JSON.parse(r.body)
+      } catch (_) {
+        throw new ParkError('PARSE', 'JSON 解析失败: ' + String(r.body || '').slice(0, 80))
+      }
+    },
+    async text(url, o) {
+      const r = await doFetch(url, o)
+      inst.http.ensureOk(r)
+      return r.body
+    },
     ensureOk(resp) {
       if (!resp || !resp.ok) {
         const status = resp && resp.status
