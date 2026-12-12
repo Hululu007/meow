@@ -158,6 +158,12 @@ jobs:
           printf 'keyPassword=%s\n'   "$KEY_PASS"   >> "$P"
           echo "keystore.properties 已生成（storeFile 指向 ../meow-release.jks）"
           ls -l client/apps/tv/meow-release.jks "$P"
+      # ★ 载荷是入库 zip，gradle 只断言"在包内"、不比对内容：改了 server/drpy
+      #   忘记重打 → CI 全绿但 TV 拿旧引擎（实测踩过）。这里硬校验。
+      - name: TV 载荷与源码一致性
+        shell: bash
+        run: python3 client/apps/tv/check-payload.py
+
       - name: 构建 APK
         shell: bash
         run: |

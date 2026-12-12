@@ -35,6 +35,20 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 
 function Step([string]$Name) { Write-Host "`n[$Name]" -ForegroundColor Cyan }
 
+# ---------------------------------------------------------------- TV node 载荷
+# 载荷是入库 zip，gradle 只断言"在包内"、不比对内容。改了 server/drpy 忘记
+# 重打 → CI 全绿但 TV 拿旧引擎（实测踩过）。这里先校验，不一致自动重打。
+Step 'TV node 载荷'
+$payloadCheck = Join-Path $tvDir 'check-payload.py'
+& python $payloadCheck -q
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '  载荷与 server/drpy 不一致，自动重打…' -ForegroundColor Yellow
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tvDir 'build-drpy-payload.ps1')
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tvDir 'build-park-payload.ps1')
+    & python $payloadCheck -q
+    if ($LASTEXITCODE -ne 0) { throw 'TV 载荷重打后仍与 server/drpy 不一致' }
+}
+
 # ---------------------------------------------------------------- 版本号
 Step '版本号校验'
 $webVer = ([IO.File]::ReadAllText((Join-Path $root 'client\apps\web\package.json')) | ConvertFrom-Json).version
