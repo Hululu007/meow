@@ -5096,7 +5096,7 @@ public class ApiServer {
         JSONObject doc = parseJsonLoose(raw);
         JSONArray urls = doc.optJSONArray("urls");
         if (urls != null && urls.length() > 0) {
-            String[] first = repoOf(urls, 0);
+            String[] first = repoOf(urls, 0, base);
             String innerUrl = first == null ? "" : first[1];
             if (innerUrl.isEmpty()) throw new Exception("多仓索引没有可用地址");
             String inner = fetchTextAccel(innerUrl, IMPORT_TIMEOUT_MS, null);
@@ -18857,7 +18857,7 @@ public class ApiServer {
         java.util.List<String> names = new ArrayList<>();
         java.util.List<String> targets = new ArrayList<>();
         for (int i = 0; i < urls.length(); i++) {
-            String[] repo = repoOf(urls, i);
+            String[] repo = repoOf(urls, i, url);
             if (repo == null) continue;
             names.add(repo[0]);
             targets.add(repo[1]);
@@ -19335,22 +19335,35 @@ public class ApiServer {
      * </pre>
      */
     private static String[] repoOf(JSONArray urls, int i) {
+        return repoOf(urls, i, null);
+    }
+
+    /**
+     * 多仓索引项的解析。
+     *
+     * @param base 索引自身的地址；仓 url 是相对路径时按它解析成绝对地址。
+     *
+     * <p>★ 相对路径必须在这里解析（实测踩过）：源镜像与 GitHub raw 共用一份
+     * 配置，仓地址写的是 {@code packs/x/config.all.json}。原来直接拿相对路径去
+     * fetch，报 {@code fetch failed: packs/x/config.all.json} —— 导入多仓全挂。
+     * {@link #resolveUrl} 对 http(s) 开头原样返回，绝对地址不受影响。
+     */
+    private static String[] repoOf(JSONArray urls, int i, String base) {
         if (urls == null || i < 0 || i >= urls.length()) return null;
         Object v = urls.opt(i);
+        String u = null;
+        String nm = "";
         if (v instanceof JSONObject) {
             JSONObject o = (JSONObject) v;
-            String u = o.optString("url", "").trim();
-            if (u.isEmpty()) return null;
-            String nm = o.optString("name", "").trim();
-            return new String[]{nm.isEmpty() ? repoNameOf(u) : nm, u};
+            u = o.optString("url", "").trim();
+            nm = o.optString("name", "").trim();
+        } else if (v instanceof String) {
+            u = ((String) v).trim();
         }
-        if (v instanceof String) {
-            String u = ((String) v).trim();
-            if (u.isEmpty()) return null;
-            // 裸字符串项没有名字：用主机名，别再显示「仓 2」这种认不出的编号
-            return new String[]{repoNameOf(u), u};
-        }
-        return null;
+        if (u == null || u.isEmpty()) return null;
+        if (base != null && !base.isEmpty()) u = resolveUrl(base, u);
+        // 裸字符串项没有名字：用主机名，别再显示「仓 2」这种认不出的编号
+        return new String[]{nm.isEmpty() ? repoNameOf(u) : nm, u};
     }
 
     /** 仓的默认展示名：URL 的主机名（取不到时退回整条 URL）。 */
@@ -19418,7 +19431,7 @@ public class ApiServer {
              */
             JSONArray nested = doc.optJSONArray("urls");
             if (nested != null && nested.length() > 0) {
-                String[] r0 = repoOf(nested, 0);
+                String[] r0 = repoOf(nested, 0, url);
                 String uu = r0 == null ? "" : r0[1];
                 if (uu.isEmpty()) {
                     o.put("ok", false).put("error", "索引里没有可用地址");
@@ -20125,11 +20138,11 @@ public class ApiServer {
         String activeRepo = url;
         if (isDepot) {
             for (int i = 0; i < urls.length(); i++) {
-                String[] repo = repoOf(urls, i);
+                String[] repo = repoOf(urls, i, url);
                 if (repo == null) continue;
                 depotOut.put(new JSONObject().put("url", repo[1]).put("name", repo[0]));
             }
-            String[] firstRepo = repoOf(urls, 0);
+            String[] firstRepo = repoOf(urls, 0, url);
             String first = firstRepo == null ? "" : firstRepo[1];
             if (!first.isEmpty()) {
                 configBase = first;
