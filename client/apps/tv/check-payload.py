@@ -39,6 +39,15 @@ SETS = {
 def main() -> int:
     bad = []
     for zip_name, files in SETS.items():
+        files = list(files)
+        # drpy 载荷还递归复制 server/drpy/lib/（compat.js、gbk.js…），
+        # 不纳入校验的话 lib 改了不会触发重打。
+        if zip_name == 'node-payload-drpy.zip':
+            lib_dir = DRPY / 'lib'
+            if lib_dir.is_dir():
+                for f in sorted(lib_dir.rglob('*')):
+                    if f.is_file() and f.name != '.gitkeep':
+                        files.append('lib/' + f.relative_to(lib_dir).as_posix())
         zp = ASSETS / zip_name
         if not zp.exists():
             bad.append(f'缺 {zip_name}')
