@@ -26,7 +26,12 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 # `Cannot find module './park-engine'`。linkedom 依赖随 package.json 进包。
 # ★ hgx-engine.js / hgx-host.js 同理（HGhubX v1 引擎），漏了 `hgx:` 源全报
 # `Cannot find module './hgx-engine'`。
-foreach ($f in @('server.js', 'worker.js', 'host.js', 'park-engine.js', 'park-host.js',
+# ★ sync-http.js / sync-http-worker.js 同理：host.js、park-engine.js、hgx-host.js
+# 都直接 require('./sync-http')。漏了不是丢源，而是 drpy 启动即崩、无限重启
+# （Docker 0.9.26 的线上事故就是同一类漏文件）。
+foreach ($f in @('server.js', 'worker.js', 'host.js',
+                 'sync-http.js', 'sync-http-worker.js',
+                 'park-engine.js', 'park-host.js',
                  'hgx-engine.js', 'hgx-host.js', 'package.json', 'package-lock.json', 'README.md')) {
     if (-not (Test-Path (Join-Path $src $f))) {
         throw "缺少必需文件：$f（drpy 插件打不全会静默丢源）"

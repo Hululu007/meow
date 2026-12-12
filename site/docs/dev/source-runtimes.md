@@ -395,11 +395,11 @@ drpy server.js / park-server.js  ── hgx: ──▶ hgx-engine.handle(id, act
 
 | 端      | 要改的清单                                                      | 说明                                               |
 | ------ | ---------------------------------------------------------- | ------------------------------------------------ |
-| PC 插件  | `server/build-plugin-drpy.ps1` 的文件数组                       | 加 `hgx-engine.js`、`hgx-host.js`                  |
-| Docker | `deploy/docker/Dockerfile.drpy`                            | 若整目录 COPY 则不用改，按实际为准                             |
+| PC 插件  | `server/build-plugin-drpy.ps1` 的文件数组                       | `sync-http.js`、`sync-http-worker.js`、`park-*`、`hgx-*` 都要在；漏 `sync-http` 会启动即崩 |
+| Docker | `deploy/docker/Dockerfile.drpy`                            | 按文件 COPY：`sync-http*`、`park-*`、`hgx-*` 少一个都不行；`test -f` 已兜底 |
 | fpk    | 与 PC 插件共用 drpy 包                                           | 随插件版本发布                                          |
-| TV     | `client/apps/tv/build-park-payload.ps1` + `park-server.js` | 名字保留，职责扩为 "移动端 node 运行时"；`hgx:` 与 `park:` 共用一个端口 |
-| iOS    | `client/apps/ios/scripts/prepare-drpy-payload.sh`          | 文件列表加两个文件                                        |
+| TV     | `client/apps/tv/build-drpy-payload.ps1` + `build-park-payload.ps1` | drpy/park 两个载荷都含 `sync-http*`；`hgx:` 与 `park:` 共用一个端口 |
+| iOS    | `client/apps/ios/scripts/prepare-drpy-payload.sh`          | 文件列表已含 `sync-http*`、`park-*`、`hgx-*`                   |
 
 Java 侧两处：`isScriptApi()` 加 `hgx:`；`callScriptRuntime()` 加
 

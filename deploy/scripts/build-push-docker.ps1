@@ -81,7 +81,7 @@ if (-not $DrpyVersion) {
         $line = (Get-Content $envEx | Where-Object { $_ -match '^\s*DRPY_VERSION\s*=' } | Select-Object -First 1)
         if ($line) { $DrpyVersion = ($line -split '=', 2)[1].Trim() }
     }
-    if (-not $DrpyVersion) { $DrpyVersion = '0.9.23' }
+    if (-not $DrpyVersion) { $DrpyVersion = '0.9.27' }
 }
 
 # pyrt 同 drpy：独立版本线。★ 它此前**从没被这条脚本构建过** —— Docker Hub 上
