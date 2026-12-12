@@ -13,7 +13,12 @@ RUN npm ci --omit=dev --no-audit --no-fund
 # worker.js 必须一起带上：server.js 用 `new Worker(path.join(__dirname,'worker.js'))`
 # 起线程池，缺这个文件时每个 worker 都报 CANNOT FIND MODULE → retire 再补位 →
 # 无限重启空转。实测缺它时 idle CPU 376.6%~381.8%（约 3.8 核），/health 却仍是 ok。
-COPY server/drpy/server.js server/drpy/host.js server/drpy/worker.js ./
+# sync-http.js / sync-http-worker.js 也必须带上：host.js、park-engine.js、
+# hgx-host.js 都直接 require('./sync-http')；漏了会启动即崩、容器无限重启
+# （0.9.26 的实际事故就是这两个文件没进镜像）。
+COPY server/drpy/server.js server/drpy/host.js server/drpy/worker.js \
+    server/drpy/sync-http.js server/drpy/sync-http-worker.js ./
+RUN test -f sync-http.js && test -f sync-http-worker.js
 # Park 引擎（Hentai-Park 插件宿主）：`park:` 前缀的源在本进程内执行，
 # 源脚本运行时按 PARKRT_SOURCE_BASE 从源镜像拉取，镜像里不带源。
 COPY server/drpy/park-engine.js server/drpy/park-host.js ./

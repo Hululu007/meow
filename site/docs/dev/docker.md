@@ -129,7 +129,7 @@ Windows 用 Docker Desktop 即可；**宿主机不需要 JDK / Node**，编译�
 
 前两个**完整且独立，二选一，不是叠加**：端口、环境变量、卷、网络、`name: meow`、
 `container_name` 完全一致，唯一差别是后者多了 `build:` 段，切换时接管同一组容器。
-drpy 的 tag 来源不同——`docker-compose.yml` 用 `${DRPY_VERSION:-0.9.26}`，`.build.yml`；
+drpy 的 tag 来源不同——`docker-compose.yml` 用 `${DRPY_VERSION:-0.9.27}`，`.build.yml`；
 pyrt 拉取型默认 `${PYRT_VERSION:-latest}`（build.yml 钉 `0.1.5`）。
 默认用 `${MEOW_VERSION}` 给本地产物打 tag；要跨两个文件复用同一个 drpy 镜像，在
 `.env` 里显式设 `DRPY_IMAGE`。
