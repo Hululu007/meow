@@ -10,10 +10,10 @@
 > [`deploy/source-pack/`](https://github.com/upchr/meow/blob/main/deploy/source-pack/README.md)，
 > 部署见 [`SOURCE_PACK.md`](https://github.com/upchr/meow/blob/main/deploy/SOURCE_PACK.md)。
 > **源服务**不在主 compose：`.yml` / `.build.yml` 不含 sources，`.with-sources.yml`
-> 是主栈 + sources，`.sources.yml` 只起源服务。镜像 `chrplus/meow-sources:latest` 自带
-> 主爬虫 + Jable + 54 站默认源。`Dockerfile.sources` / `nginx.sources.conf` /
-> `entrypoint.sh` 已在公开库，`default-sources/`（真实默认源）在私仓。使用与自制见
-> [源服务镜像](/ecosystem/source-service)。
+> 是主栈 + sources，`.sources.yml` 只起源服务。镜像 `chrplus/meow-sources:2.2.3`
+> 自带主爬虫与五个默认仓（合计 349 个站点条目，去重 344 个）。`Dockerfile.sources` /
+> `nginx.sources.conf` / `entrypoint.sh` 已在公开库，`default-sources/`（真实默认源）在私仓。
+> 使用与自制见 [源服务镜像](/ecosystem/source-service)。
 
 > **★ 所有 `docker compose` 命令都要先在 `deploy/docker/` 下执行**：`context: ../..`
 > 与 `volumes: ../../data` 都相对该目录，在仓库根跑会报
@@ -40,8 +40,8 @@
 | `pyrt` | `chrplus/meow-pyrt` 拉取 | CPython 3.12 + pyrt，跑 `.py` 源（独立版本线） | `0.0.0.0:30014` → 19331 |
 | `danmu_api` | `logvar/danmu-api:1.21.6` | 上游 Node 服务 | `127.0.0.1:30012` |
 
-带源形态多第六个容器 `meow-sources`（nginx，宿主 `18080`，自带主爬虫 + Jable +
-54 站默认源），见 §3.3。
+带源形态多第六个容器 `meow-sources`（nginx，宿主 `18080`，当前镜像 `2.2.3`，
+自带主爬虫与五个默认仓、349 个站点条目），见 §3.3。
 
 **`drpy` 为什么不能省**：配置里 200+ 个源是 drpy/`.js`，没有这个运行时它们会被判
 “不可用”（`apiserver` 通过 `MEOW_JS_RUNTIME` 指向它）。`DRPY_STRIP_REMOTE=1` 默认开：
@@ -206,13 +206,14 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 
 ### 3.3 源服务：带源主体与独立源服务
 
-两种源形态共用同一镜像 `chrplus/meow-sources:latest`（**独立版本线**，不跟
-`MEOW_VERSION` 走）：自带主爬虫 + Jable 扩展 + 54 站默认源，**不挂载即可用**；
+两种源形态共用同一镜像 `chrplus/meow-sources`（当前 `2.2.3`，**独立版本线**，不跟
+`MEOW_VERSION` 走）：自带主爬虫与五个默认仓（肥猫、脚本源、18no、Fndepot、aiwex，
+349 个站点条目，去重 344 个），**不挂载即可用**；
 `MEOW_SOURCES_DIR` 指到自己的完整源包目录时整目录只读覆盖镜像自带的源（挂到
 `/mounted-sources`）。默认 `./sources` 是空目录——空目录 = 用镜像自带的源。
 
 **起容器 ≠ 导入源**：没有任何首启自动导入。容器起来后要在设置页手动填
-`http://<宿主IP>:18080/config.all.json`（TV / Fongmi 也在配置地址填这个）。
+`http://<宿主IP>:18080/vod`（等价 `/config.all.json`；TV / Fongmi 也填这个地址）。
 
 **★ `MEOW_SOURCES_BASE` 默认留空**：镜像按请求 Host 自动生成 jar 绝对地址，部署时
 不用预先知道机器 IP。只有反向代理改写了 Host、或要固定公网域名 / HTTPS 时才显式填
@@ -225,8 +226,9 @@ compose 不做 manifest list，要发布多架构镜像用 `build-push-docker.ps
 | 带源主体启动 | `docker compose -f docker-compose.with-sources.yml up -d` | 五容器同在 `meow` 网络，`name: meow` 与主栈同项目——共享 `.env` 与 `data/` |
 | 源服务独立启动 | `docker compose -f docker-compose.sources.yml up -d` | 单容器、**独立项目 `meow-sources`**，不在 `meow` 网络里，主栈容器解析不到它；给局域网设备当源分发点（默认绑 `0.0.0.0:18080`） |
 
-源镜像的构建（`Dockerfile.sources` 等）在私仓维护，公开库只有 compose 与镜像；
-详见 [`SOURCE_PACK.md`](https://github.com/upchr/meow/blob/main/deploy/SOURCE_PACK.md)。
+源镜像的 Dockerfile、nginx 模板与 compose 在公开库；真实默认源
+`default-sources/` 与构建发布脚本留在私仓，详见
+[`SOURCE_PACK.md`](https://github.com/upchr/meow/blob/main/deploy/SOURCE_PACK.md)。
 
 ---
 
@@ -596,7 +598,7 @@ cd deploy/docker && docker compose up -d apiserver danmu_api
 # 主栈 + 源服务 / 只起源服务（起完到设置页手动导入源，见 §3.3）
 cd deploy/docker && docker compose -f docker-compose.with-sources.yml up -d
 cd deploy/docker && docker compose -f docker-compose.sources.yml up -d
-# 导入地址 http://<宿主IP>:18080/config.all.json；MEOW_SOURCES_BASE 默认 127.0.0.1 是占位
+# 导入地址 http://<宿主IP>:18080/vod（等价 /config.all.json）；MEOW_SOURCES_BASE 默认留空
 
 # 状态 / 日志 / 验证 / 停单个（不要用 down <服务名>）
 cd deploy/docker && docker compose ps && docker compose logs -f apiserver

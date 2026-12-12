@@ -1,6 +1,6 @@
 # 猫窝源服务（独立启动；主栈 docker-compose.yml 不含 sources）
 #
-# 镜像已内置主爬虫 + Jable 扩展 + 54 站默认配置，不挂载即可用。
+# 镜像已内置主爬虫与五个默认仓（349 个站点条目），不挂载即可用。
 # 需要自己的完整源包时设置 MEOW_SOURCES_DIR（只读挂载到 /mounted-sources）。
 #
 # 用法：

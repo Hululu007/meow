@@ -171,7 +171,7 @@ Both `web` and `apiserver` include **amd64 + arm64**; Docker picks the host arch
 Don't drop `drpy`: large configs contain hundreds of `.js` sites, which would all be marked "unavailable" without it.
 
 Need a ready source distribution point (serving `config.all.json` to TV / Fongmi)? Run the community source-service image
-`chrplus/meow-sources` (bundles 41 sites + Jable, separate version line). See the docs site's "Ready-made source service image" in
+`chrplus/meow-sources` (five default repos, 349 site entries / 344 unique, separate version line). See the docs site's "Ready-made source service image" in
 [Import Source Pack](https://upchr.github.io/meow/guide/source-pack.html#现成的源服务镜像).
 
 Combine as needed:

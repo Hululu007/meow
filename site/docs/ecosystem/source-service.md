@@ -18,13 +18,15 @@
 ## 用法一：官方镜像（最快）
 
 ```bash
-docker pull chrplus/meow-sources:latest
+docker pull chrplus/meow-sources:2.2.3
 
 docker run -d --name meow-sources -p 18080:8080 \
-  chrplus/meow-sources:latest
+  chrplus/meow-sources:2.2.3
 ```
 
-- 镜像内置主爬虫 + Jable 扩展 + 默认多仓，**不挂载任何文件就能用**。
+- 镜像当前为 **2.2.3**，内置主爬虫与五个默认仓（肥猫、脚本源、18no、Fndepot、
+  aiwex，合计 349 个站点条目，去重后 344 个），**不挂载任何文件就能用**。
+  跟最新源包就把 tag 换成 `latest`。
 - **不用传部署机器的 IP**：新镜像按客户端请求的 `Host` 生成 jar 地址——电视 / 手机
   用哪个 IP 访问，配置里的 jar 就跟着哪个地址。
 - 镜像版本真源在 `deploy/docker/default-sources/source-pack.json` 的 `version` 字段；
@@ -154,9 +156,9 @@ python3 deploy/source-pack/validate.py --dir default-sources \
 }
 ```
 
-3. **想默认用新仓就放第一位**：客户端「读取」只加载第一个仓。
+3. **想默认用新仓就放第一位**：客户端「读取」会列出全部仓并自动探测，导入前再挑一个仓。
 4. 重建镜像，或改挂载目录后重启容器。
-5. 客户端导入后，多仓列表里点「切到这个仓」即可切换；同一时刻只有一个仓生效。
+5. 客户端点「切到这个仓」选中后导入；同一时刻只有一个仓生效。
 
 `__SOURCE_BASE__` 不用手填，nginx 会按客户端请求 Host 替换成实际地址。
 

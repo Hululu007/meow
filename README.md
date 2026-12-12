@@ -173,7 +173,7 @@ cd deploy/docker && docker compose -f docker-compose.build.yml up -d --build
 `drpy` 不建议省：大型配置里几百个 `.js` 站，没有它会全部被判「不可用」。
 
 需要现成的源分发点（给 TV / Fongmi 提供 `config.all.json`）：可跑社区源服务镜像
-`chrplus/meow-sources`（镜像自带 41 站 + Jable，独立版本线），用法见文档站《导入源包》的
+`chrplus/meow-sources`（默认五仓、349 个站点条目，去重后 344 个，独立版本线），用法见文档站《导入源包》的
 [「现成的源服务镜像」](https://upchr.github.io/meow/guide/source-pack.html#现成的源服务镜像)。
 
 按需组合：

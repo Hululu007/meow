@@ -17,7 +17,7 @@ iOS 壳不再只是「连远端后端」：**进程内跑着与 PC/Docker 同一
 | 能力 | 怎么做的 | 验证到哪一步 |
 |---|---|---|
 | 本地网关 | 静态链接 **OpenJDK 9 Zero**（`libjvm.a`，无 JIT）进壳，`JNI_CreateJavaVM` 起 `ApiServer` 监听 `127.0.0.1:9978`；WKWebView 加载本地静态服务 `9979` | **真机已跑通**（LiveContainer 侧载）：`/api/health` ok、豆瓣首页出数据；Static JVM 的 `__TEXT,__const` 必须 `-rename_section` 到 `__DATA,__const`（否则 dyld 初始化写只读页 → SIGBUS） |
-| 源导入 | 与 PC 同一套 `POST /api/config/import`（URL / 覆盖 / dryRun / `replaceSpider`）；**确认导入走后台线程 + 轮询**（见 §0.2） | 肥猫 `http://肥猫.net/tv` → 41 站；OECT 源服务 `config.all.json` → 54 站；真机踩过「转换太久被客户端超时」 |
+| 源导入 | 与 PC 同一套 `POST /api/config/import`（URL / 覆盖 / dryRun / `replaceSpider`）；**确认导入走后台线程 + 轮询**（见 §0.2） | 肥猫 `http://肥猫.net/tv` → 41 站；OECT 源服务 `/vod` → 349 个站点条目；真机踩过「转换太久被客户端超时」 |
 | dex 源包 | iOS 没有 fork/exec → **端内 dex2jar**（`core.Dex2JvmInProcess`，dex2jar 2.4 子集进 `jvm/libs`），`Dex2Jvm` 在 `-Dmeow.dex2jar.inprocess=true` 时反射调用它 | 肥猫顶层 dex → 893 个类；OECT 的 Jable（站点级 dex）→ 搜索 24 条 |
 | JVM 源包（class jar） | `URLClassLoader` 直接加载；**必须**带 `-XX:-BytecodeVerificationRemote`（外部 jar 的 stackmap 常不完整，否则 `VerifyError`） | OECT `spider.jar`：AppRJ 搜索 2 条（不开校验就是 VerifyError） |
 | 壳身份 | `window.meowIos` 桥（`version` / `apiBase` / `runtime`）→ `data-shell='ios'`；设置页「后端地址」可配（默认端内；保存后壳重建注入脚本再 reload） | 前端门禁 `device-profile` / `mobile-ux-polish` / `legacy-compat` 全绿 |

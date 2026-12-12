@@ -142,4 +142,4 @@ Safari 是唯一原生支持 HLS（`.m3u8`）的浏览器，播放兼容性通�
 - 导入源包：[导入源包](/guide/source-pack)
 - 容器细节与完整排障：开发文档 [Docker 部署](/dev/docker)
 - 令牌与 CORS 的完整说明：[.env.example](https://github.com/upchr/meow/blob/main/deploy/docker/.env.example) 的注释是最终依据
-- 源服务（54 站默认配置 / 换自己的源包）：[源包格式](/ecosystem/source-format)
+- 源服务（默认五仓 349 个站点条目 / 换自己的源包）：[源包格式](/ecosystem/source-format)

@@ -56,6 +56,14 @@ plan 算好传参）：`tv-python = 0.<App 次版本>.<App 修订号>`、
 | `tv-plugins-v*` | TV 运行时模块 ×3 ABI | ✅ draft |
 | `fpk-v*` | 另一 workflow：x86/arm 套件（补包用）；全量 `release-v*` 也调它构建，但包进主 Release | ✅ draft（仅单链） |
 
+::: warning 源导入镜像不在 `release-v*` 链路
+`chrplus/meow-sources` 是**独立版本线**：`release-v*` 只构建 web / apiserver / drpy /
+pyrt 四个镜像，不含 sources。源包更新后由私仓
+`deploy/scripts/build-push-sources.ps1` 单独构建推送（amd64 + arm64，版本取
+`deploy/docker/default-sources/source-pack.json` 的 `version`）。
+`1.5.9` 同期源导入镜像为 **2.2.3**，不要拿 `MEOW_VERSION` 去找它。
+:::
+
 **产物体积（1.2.22 实测）**：`apiserver-*.zip` ≈46MB；`meow_*_x86.fpk` ≈38MB、`arm` ≈37MB。
 体积比 1.2.21 之前那版小，不是漏打依赖 —— `server/host/guard-libs` 源目录 34MB（unidbg/
 unicorn/keystone 等），构建期按目标 CPU 平台裁剪到 15~16MB，规则与断言在

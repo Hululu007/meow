@@ -120,7 +120,7 @@ docker compose -f docker-compose.sources.yml up -d --build
 源服务的关键变量：
 
 ```bash
-# 可选：挂载自己的完整源包；不挂载就用镜像内置的 54 站（含 Jable）
+# 可选：挂载自己的完整源包；不挂载就用镜像内置的五个默认仓（349 个站点条目）
 MEOW_SOURCES_DIR=/vol2/1000/meow-sources
 # 可选：默认留空 = 按客户端请求 Host 生成 jar 地址，部署不用填 IP。
 # 反向代理改写 Host、或要固定公网域名/HTTPS 时才显式设置。
@@ -140,7 +140,8 @@ MEOW_SOURCES_PORT=18080
 | `default-sources/`（真实默认源） | ❌ gitignore | ✅ 构建资源 |
 | `.dockerignore` | ✅ | ✅ 构建资源 |
 
-官方镜像（多架构 amd64/arm64，内置主爬虫 + Jable + 54 站默认源）：
+官方镜像（多架构 amd64/arm64，当前 `2.2.3`，内置主爬虫与五个默认仓、
+349 个站点条目）：
 
 ```bash
 docker pull chrplus/meow-sources:latest
@@ -158,7 +159,7 @@ docker run -d --name meow-sources -p 18080:8080 \
 
 要点：
 
-- 镜像默认源已包含 **主爬虫 + Jable 扩展 + 54 站配置**；挂载
+- 镜像默认源已包含 **主爬虫与五个默认仓（349 个站点条目）**；挂载
   `/mounted-sources` 时整目录覆盖默认源。
 - 健康检查同时要求 `source-pack.json` 和 `config.all.json` 可读；只有旧
   `config.all.json`、没有规范清单的目录会被判未规范化。

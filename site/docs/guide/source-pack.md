@@ -12,16 +12,18 @@
 
 ### 现成的源服务镜像
 
-镜像里已带主爬虫、Jable 扩展和默认多仓，**不挂载任何文件就能导入**：
+镜像当前为 **2.2.3**，自带主爬虫与五个默认仓（肥猫、脚本源、18no、Fndepot、aiwex，
+合计 349 个站点条目，去重后 344 个），**不挂载任何文件就能导入**：
 
 ```bash
 docker run -d --name meow-sources -p 18080:8080 \
-  chrplus/meow-sources:latest
+  chrplus/meow-sources:2.2.3
 ```
 
-导入填 `http://<局域网IP>:18080/vod`（短路径，等价于 `/config.all.json`）；
-直播填 `http://<局域网IP>:18080/live`。新镜像不用传 IP；旧镜像（2026-12 之前）
-还需要 `-e MEOW_SOURCES_BASE=http://<局域网IP>:18080`，并用 `/config.all.json` 导入。
+要跟随最新源包就把 tag 换成 `latest`。导入填 `http://<局域网IP>:18080/vod`
+（短路径，等价于 `/config.all.json`）；直播填 `http://<局域网IP>:18080/live`。
+新镜像不用传 IP；旧镜像（2026-12 之前）还需要
+`-e MEOW_SOURCES_BASE=http://<局域网IP>:18080`，并用 `/config.all.json` 导入。
 
 想用自己的源包 / 自己做镜像见 [源服务镜像（使用 / 自制）](/ecosystem/source-service)。
 
@@ -84,9 +86,10 @@ TV 首启会自动装几个内置兜底站——**看到站点不等于导入成
 | CatVod 出口配置 | 标准 `config.all.json` 九字段 | 站点 / 直播 / 解析表 |
 
 ::: tip 多仓索引不是一键全导
-地址是 `{"urls": [...]}` 时，读取只取第一个仓；点「多仓探测」看每个仓的可用站数，
-再点「切到这个仓」换仓。仓库列表保存在后端（`config.depot.json`），重启后仍在；
-细节见 [源包与配置格式 · 多仓索引](/ecosystem/source-format#多仓索引)。
+地址是 `{"urls": [...]}` 时，「读取」会先列出全部仓并自动探测各仓可用站数；
+挑一个仓点「切到这个仓」再预览、确认导入。同一时刻只有一个仓生效，仓库列表保存在后端
+（`config.depot.json`），重启后仍在；细节见
+[源包与配置格式 · 多仓索引](/ecosystem/source-format#多仓索引)。
 :::
 
 ## 源包格式与兼容性

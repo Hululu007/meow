@@ -117,11 +117,11 @@ deploy/
 
 > **源包服务（2026-11-11 拆分）**：主栈和 build compose 都不含 sources。
 > `docker-compose.with-sources.yml` = 主栈 + sources；
-> `docker-compose.sources.yml` = 只启动源服务（Docker Hub 镜像 `1.2.0`）。
-> 镜像内置主爬虫 + Jable + 54 站默认源；挂载自己的源包会覆盖默认源。
-> `Dockerfile.sources`、`nginx.sources.conf`、`entrypoint.sh`、
-> `default-sources` 属于构建资源，已 gitignore，只在私仓
-> `upchr/meow-private` 维护；源包规范见 [`source-pack/`](source-pack/README.md)。
+> `docker-compose.sources.yml` = 只启动源服务（Docker Hub 镜像当前 `2.2.3`）。
+> 镜像内置主爬虫与五个默认仓（349 个站点条目，去重 344）；挂载自己的源包会覆盖默认源。
+> `Dockerfile.sources`、`nginx.sources.conf`、`entrypoint.sh` 已开源；
+> 真实 `default-sources` 数据只在私仓 `upchr/meow-private` 维护；
+> 源包规范见 [`source-pack/`](source-pack/README.md)。
 
 ### 1.1 ★ 构建单元的唯一真源：`deploy/units.json`
 

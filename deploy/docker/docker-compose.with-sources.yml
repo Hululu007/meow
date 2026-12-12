@@ -94,7 +94,7 @@ services:
     restart: unless-stopped
     networks: [meow]
 
-  # 源服务：镜像内置主爬虫 + Jable 扩展 + 54 站配置。
+  # 源服务：镜像内置主爬虫与五个默认仓（349 个站点条目）。
   # 不挂载时直接使用镜像默认源；挂载完整源包时覆盖默认源。
   sources:
     logging: *meow-logging
