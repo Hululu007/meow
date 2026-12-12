@@ -423,6 +423,16 @@ function makeInstance(def, opts = {}) {
       inst.http.ensureOk(r)
       return r.body
     },
+    /*
+     * request({url, ...opts})：部分源（storiesonline 等）按对象传参，
+     * 原来只有 get/post，报 "source.http.request is not a function"。
+     */
+    async request(o) {
+      const opts = o || {}
+      const url = opts.url
+      if (!url) throw new ParkError('CONFIG', 'http.request 缺少 url')
+      return doFetch(url, opts)
+    },
     ensureOk(resp) {
       if (!resp || !resp.ok) {
         const status = resp && resp.status

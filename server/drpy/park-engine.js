@@ -152,6 +152,19 @@ function getInstance(key) {
   const def = loadSource(Park, file)
   const cfg = SOURCE_CONFIG[key] || {}
   const inst = makeInstance(def, { headers: cfg.headers, config: cfg.config, fetch: makeFetch() })
+  /*
+   * 源脚本定义了 init() 时必须调用：wnacg 的 this.origins 在 init 里初始化，
+   * 不调就报 "this.origins is not iterable"，整站不可用。
+   * getInstance 是同步的，init 可能是异步 → 挂 promise，handle 首次等待。
+   */
+  if (typeof inst.init === 'function') {
+    try {
+      const r = inst.init()
+      if (r && typeof r.then === 'function') {
+        inst.__initPromise = r.catch(function () {})
+      }
+    } catch (_) { /* init 失败不阻断，首次 action 会暴露真实错误 */ }
+  }
   instances.set(key, { def, inst, at: Date.now() })
   return inst
 }
@@ -442,6 +455,9 @@ function withTimeout(promise, ms, label) {
 /** 对外入口：key = sources 里的文件名，action/body 为 CatVod 语义 */
 async function handle(key, action, body) {
   const inst = getInstance(key)
+  if (inst.__initPromise) {
+    try { await inst.__initPromise } catch (_) { /* 同上 */ }
+  }
   return withTimeout(dispatch(inst, action, body || {}), REQ_TIMEOUT_MS, action)
 }
 
