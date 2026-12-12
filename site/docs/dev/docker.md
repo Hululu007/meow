@@ -486,6 +486,11 @@ Dockerfile 只 `COPY server.js host.js` 时 worker 报 `CANNOT FIND MODULE` → 
 `docker exec meow-drpy ls -l /app/worker.js`；修法就是现在的 Dockerfile
 （`COPY server.js host.js worker.js ./`），改的时候别把这行拆开。
 
+`sync-http.js` / `sync-http-worker.js` 也必须一起进镜像：`host.js`、`park-engine.js`、
+`hgx-host.js` 都直接 `require('./sync-http')`。漏掉时不是空转，而是**启动即崩、容器无限重启**，
+日志首行是 `Cannot find module './sync-http'`。0.9.26 的实际事故就是这两个文件没进镜像；
+0.9.27 已补齐，并在 Dockerfile 里加了 `test -f` 兜底。
+
 **跨容器连不上**：`server.js` 默认绑回环，`30013→9330` 与 `drpy:9330` 都跨命名空间。
 判据 `docker exec meow-apiserver wget -qO- http://drpy:9330/health` 超时；修法是
 `ENV DRPY_BIND=0.0.0.0`（已在 Dockerfile）。绑 `0.0.0.0` 后**不要暴露公网**——
