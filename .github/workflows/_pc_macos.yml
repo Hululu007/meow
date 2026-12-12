@@ -444,7 +444,7 @@ jobs:
           P2=$!
           wait $P1; R1=$?
           wait $P2; R2=$?
-          echo "arm64 退出码：$R1；x64 退出码：$R2"
+          echo "arm64 exit=${R1}, x64 exit=${R2}"
           if [ "$R1" -ne 0 ] || [ "$R2" -ne 0 ]; then
             echo "::error::dmg 构建失败（arm64=$R1 x64=$R2）"
             echo "──── arm64 日志（尾部）────"; tail -80 "$RUNNER_TEMP/logs/dmg-arm64.log" || true
