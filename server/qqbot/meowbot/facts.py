@@ -34,6 +34,10 @@ class Facts:
         return self.site + "guide/faq.html"
 
     @property
+    def source_hub(self) -> str:
+        return "https://upchr.github.io/meow-sources-hub/vod"
+
+    @property
     def license_page(self) -> str:
         return self.site + "reference/license.html"
 
@@ -80,6 +84,24 @@ class Facts:
                 f"下载页：{self.downloads}\n"
                 "按平台选一个包（Windows / macOS / 安卓 / iOS / TV / 飞牛 / Docker），"
                 "同一平台不要重复装。",
+            ),
+            (
+                r"聚合源|meow-sources-hub|源订阅|订阅源|源服务地址",
+                f"现成聚合源（GitHub Pages）：{self.source_hub}\n"
+                "它是多仓索引：LunaTV 69 / Park 85 / 肥猫单仓、多仓；"
+                "读取后挑一个仓导入，同一时刻一个仓生效。\n"
+                "Pages 打不开就用 raw：\n"
+                "https://raw.githubusercontent.com/upchr/meow-sources-hub/main/docs/vod-raw\n"
+                "要自己部署或固定版本，用 chrplus/meow-sources:2.2.3 镜像。",
+            ),
+            (
+                r"代理怎么|怎么配代理|设置代理|代理地址|socks5|http代理|源站被墙|走代理",
+                "设置 →「网络与加速」→ 代理，填 http://主机:端口 或 socks5://主机:端口，点「测试」。\n"
+                "搜索、详情、解析、海报、jar、弹幕、缓存回源、LLM 都走它；网页播放器自动经后端中转，"
+                "TV/iOS 原生播放器要勾「也走代理」。\n"
+                "代理开启后安全 DNS 自动让位；代理失败不会悄悄直连。"
+                "Docker 里 drpy/pyrt 仍需在 .env 配 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY。\n"
+                f"细节：{self.faq}",
             ),
             (
                 r"官网|文档站|网址|官方地址|github|仓库|源码",

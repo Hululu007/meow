@@ -213,6 +213,17 @@ class FactsTest(unittest.TestCase):
         self.assertTrue(config.doc_url("guide/faq.md").endswith("/guide/faq.html"))
         self.assertEqual(config.doc_url("index.md"), config.site_base)
 
+    def test_source_hub_and_proxy(self):
+        facts = Facts("93217947", "https://example.com/meow/", "1.0.0")
+        hub = facts.answer("聚合源地址是什么")
+        self.assertIn("meow-sources-hub/vod", hub)
+        self.assertIn("vod-raw", hub)
+        self.assertIn("挑一个仓", hub)
+        proxy = facts.answer("源站被墙，代理怎么配")
+        self.assertIn("socks5", proxy)
+        self.assertIn("不会悄悄直连", proxy)
+        self.assertIn("drpy/pyrt", proxy)
+
 
 class EngineTest(unittest.TestCase):
     def setUp(self):

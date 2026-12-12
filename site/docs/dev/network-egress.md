@@ -170,7 +170,9 @@
 13. `playViaProxy`：**只作用于原生播放器**（网页播放器本来就经 `/api/proxy/stream`）；默认关，局域网/本机地址不包中转。
 14. PC `curl.exe --proxy`：`client/apps/desktop/src-tauri/src/egress.rs` 读同一份 `policy.json`，四处 curl 调用统一接入；`socks5://` 转 `socks5h://`（域名交给代理解析）。
 15. meowd 出站 `reqwest.proxy()`：已接 HTTP 代理；SOCKS5 需 `socks` feature，未开（体积原因），会 warn 跳过。
-16. 容器/子进程 env：不再依赖 compose 注入——`Outbound.applyEnv()` 给 Java 拉起的 ffmpeg 等子进程写 `HTTP(S)_PROXY` / `ALL_PROXY`，meowd 给 Java 子进程做同样注入。
+16. 容器/子进程 env：apiserver 拉起的 ffmpeg 等子进程由 `Outbound.applyEnv()` 注入，
+    不再依赖 compose 给 apiserver 塞全局 env；**drpy / pyrt 是独立容器**，仍由 compose 的
+    `x-proxy-env` 注入，见 `.env` 的 `HTTP_PROXY/HTTPS_PROXY/ALL_PROXY`。meowd 给 Java 子进程做同样的注入。
 17. `/api/proxy/test` 安全核对：POST 走 `originAllowed`（CSRF）+ `proxy` 限流桶；目标只允许公网 http(s)（按字面 host 拒绝回环/内网），不回响应体。
 
 ### P3 TV（0.5~1 天，P0 完成后）

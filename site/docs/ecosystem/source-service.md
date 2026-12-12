@@ -8,9 +8,13 @@
 
 | 你的情况 | 用哪种 | 要做的事 |
 |---|---|---|
+| 不想跑容器，先直接导入 | 社区聚合源（GitHub Pages） | 填 `https://upchr.github.io/meow-sources-hub/vod` |
 | 只想先跑起来 | 官方镜像 | 一条 `docker run` |
 | 已有自己的源包，不想重建镜像 | 官方镜像 + 挂载 | `-v /path/to/sources:/mounted-sources:ro` |
 | 想做成自己的镜像 / 分发给别人 | 公开骨架 + 自己的 `default-sources` | `docker build` |
+
+聚合源当前 4 个仓（LunaTV 69 / Park 85 / 肥猫单仓、多仓），读取后挑一个导入；
+用法与换仓见 [导入源包](/guide/source-pack#现成的聚合源-github-pages)。
 
 三条路都指向同一个入口：客户端填 `http://<主机IP>:18080/vod`（短路径，
 等价于 `/config.all.json`），然后「读取 → 确认导入」。
