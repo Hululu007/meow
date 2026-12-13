@@ -6,7 +6,6 @@ import org.json.JSONObject;
 import java.io.*;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
-import java.net.URL;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLClassLoader;
@@ -39,7 +38,9 @@ public final class GuardServeMain {
         proxyPort = args.length > 1 ? Integer.parseInt(args[1].trim()) : 0;
         String shellJar = args.length > 2 && !"selftest".equals(args[2]) ? args[2].trim() : "";
         if (!shellJar.isEmpty()) System.setProperty("meow.guard.shell", shellJar);
-        loader = new URLClassLoader(new URL[]{payload.toURI().toURL()}, GuardServeMain.class.getClassLoader());
+        // 必须用带前置字节码修补的 loader：AiDj 这类类在 <clinit> 里就解 hex，
+        // 等 PayloadFix.repairAll 的反射兜底来不及（类已进入 erroneous 状态）。
+        loader = PayloadFix.newLoader(payload, GuardServeMain.class.getClassLoader());
         Thread.currentThread().setContextClassLoader(loader);
 
         boolean selftest = args.length > 3 && "selftest".equals(args[3]);

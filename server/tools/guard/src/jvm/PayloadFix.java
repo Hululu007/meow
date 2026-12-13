@@ -2,15 +2,29 @@ package jvm;
 
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.InsnList;
+import org.objectweb.asm.tree.InsnNode;
+import org.objectweb.asm.tree.IntInsnNode;
+import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.VarInsnNode;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -28,14 +42,48 @@ import java.util.jar.JarFile;
  * 真正的 {@code static final short[]/byte[]/int[]/long[]} 仍是全 0。
  * Android 跑 DEX 没这个问题，JVM 上所有字符串（含请求头、base URL）都会变成同一个乱码字符。
  *
- * <p>这里在类初始化后重新调用载荷自带的 {@code $d2j$hex$...$decode_X}，
- * 用 Unsafe 写回 final 字段。只处理确实全 0 的表，正常类不动。
+ * <p>这里有两层修复：
+ * <ul>
+ *   <li><b>加载前</b>：用 ASM 改写 {@code <clinit>} 里反置的 arraycopy。必须在类初始化前做，
+ *       否则像 AiDj 这种在 {@code <clinit>} 里直接解 hex 的类会先抛
+ *       {@code ExceptionInInitializerError}，类进入 erroneous 状态后再也救不回来。</li>
+ *   <li><b>加载后</b>：对已经初始化成功、但字符串表仍全 0 的类，反射调用载荷自带的
+ *       {@code $d2j$hex$...$decode_X}，用 Unsafe 写回 final 字段。</li>
+ * </ul>
  */
 final class PayloadFix {
 
     private static final String[] TABLE_DESCS = {"[S", "[B", "[I", "[J"};
 
+    static {
+        Pkcs7Compat.install();
+    }
+
     private PayloadFix() {
+    }
+
+    /** 创建一个会在 defineClass 前修补 {@code <clinit>} 的载荷 loader。 */
+    static URLClassLoader newLoader(File payload, ClassLoader parent) throws IOException {
+        final URL url = payload.toURI().toURL();
+        return new URLClassLoader(new URL[]{url}, parent) {
+            @Override
+            protected Class<?> findClass(String name) throws ClassNotFoundException {
+                String path = name.replace('.', '/') + ".class";
+                try (InputStream in = getResourceAsStream(path)) {
+                    if (in != null) {
+                        byte[] raw = in.readAllBytes();
+                        byte[] fixed = patchClass(raw);
+                        if (fixed != null) {
+                            System.out.println("[fix] pre-patched " + name);
+                            return defineClass(name, fixed, 0, fixed.length);
+                        }
+                    }
+                } catch (Throwable t) {
+                    // 修补失败就按原字节加载，至少不阻断其它类
+                }
+                return super.findClass(name);
+            }
+        };
     }
 
     /** 扫描 jar 中所有带字符串表的类并尝试修复。 */
@@ -103,6 +151,191 @@ final class PayloadFix {
         for (String d : TABLE_DESCS) if (d.equals(desc)) return true;
         return false;
     }
+
+    // ---------------------------------------------------------------- 加载前字节码修补
+
+    /**
+     * 修补单个 class。只改 {@code <clinit>} 里这种固定形态：
+     *
+     * <pre>
+     *   newarray T
+     *   astore n
+     *   aload n
+     *   iconst_0
+     *   ldc "hex"
+     *   invokestatic decode_X(String) -> T[]
+     *   iconst_0
+     *   sipush len
+     *   invokestatic System.arraycopy(Object,int,Object,int,int)
+     *   aload n
+     *   putstatic table : T[]
+     * </pre>
+     *
+     * 改成：
+     *
+     * <pre>
+     *   ldc "hex"
+     *   invokestatic decode_X(String) -> T[]
+     *   astore n
+     *   aload n
+     *   putstatic table : T[]
+     * </pre>
+     *
+     * 返回 null 表示没有需要修补的字节码。
+     */
+    static byte[] patchClass(byte[] raw) {
+        try {
+            ClassNode cn = new ClassNode();
+            new ClassReader(raw).accept(cn, ClassReader.EXPAND_FRAMES);
+            boolean changed = false;
+            for (MethodNode m : cn.methods) {
+                if ("<clinit>".equals(m.name) && patchClinit(m)) changed = true;
+            }
+            if (!changed) return null;
+            ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS) {
+                @Override
+                protected String getCommonSuperClass(String a, String b) {
+                    return "java/lang/Object";
+                }
+            };
+            cn.accept(cw);
+            return cw.toByteArray();
+        } catch (Throwable t) {
+            System.out.println("[fix] patchClass failed: " + t);
+            return null;
+        }
+    }
+
+    private static boolean patchClinit(MethodNode m) {
+        boolean changed = false;
+        AbstractInsnNode insn = m.instructions.getFirst();
+        while (insn != null) {
+            AbstractInsnNode next = insn.getNext();
+            if (insn instanceof MethodInsnNode) {
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (isArraycopy(call)) {
+                    Patch p = match(call);
+                    if (p != null) {
+                        replace(m, p);
+                        changed = true;
+                    }
+                }
+            }
+            insn = next;
+        }
+        return changed;
+    }
+
+    private static boolean isArraycopy(MethodInsnNode call) {
+        return "java/lang/System".equals(call.owner)
+                && "arraycopy".equals(call.name)
+                && "(Ljava/lang/Object;ILjava/lang/Object;II)V".equals(call.desc);
+    }
+
+    private static Patch match(MethodInsnNode call) {
+        // 从后往前匹配：len, destPos, decode, hex, srcPos, aload, astore, newarray
+        AbstractInsnNode len = call.getPrevious();
+        if (!isIntConst(len)) return null;
+        AbstractInsnNode destPos = len.getPrevious();
+        if (!isIconst0(destPos)) return null;
+        AbstractInsnNode decodeNode = destPos.getPrevious();
+        if (!(decodeNode instanceof MethodInsnNode)) return null;
+        MethodInsnNode decode = (MethodInsnNode) decodeNode;
+        if (!decode.name.contains("decode_")
+                || !decode.desc.startsWith("(Ljava/lang/String;)")) return null;
+        Type ret = Type.getReturnType(decode.desc);
+        if (ret.getSort() != Type.ARRAY) return null;
+        AbstractInsnNode hexNode = decode.getPrevious();
+        if (!(hexNode instanceof LdcInsnNode)) return null;
+        Object cst = ((LdcInsnNode) hexNode).cst;
+        if (!(cst instanceof String)) return null;
+        String hex = (String) cst;
+        AbstractInsnNode srcPos = hexNode.getPrevious();
+        if (!isIconst0(srcPos)) return null;
+        AbstractInsnNode srcLoad = srcPos.getPrevious();
+        if (!(srcLoad instanceof VarInsnNode) || srcLoad.getOpcode() != Opcodes.ALOAD) return null;
+        int var = ((VarInsnNode) srcLoad).var;
+        AbstractInsnNode store = srcLoad.getPrevious();
+        if (!(store instanceof VarInsnNode) || store.getOpcode() != Opcodes.ASTORE
+                || ((VarInsnNode) store).var != var) return null;
+        AbstractInsnNode newArray = store.getPrevious();
+        if (!(newArray instanceof IntInsnNode) || newArray.getOpcode() != Opcodes.NEWARRAY) return null;
+        int operand = ((IntInsnNode) newArray).operand;
+        if (!sameArray(operand, ret)) return null;
+
+        AbstractInsnNode after = call.getNext();
+        if (!(after instanceof VarInsnNode) || after.getOpcode() != Opcodes.ALOAD
+                || ((VarInsnNode) after).var != var) return null;
+        AbstractInsnNode put = after.getNext();
+        if (!(put instanceof FieldInsnNode) || put.getOpcode() != Opcodes.PUTSTATIC) return null;
+        FieldInsnNode field = (FieldInsnNode) put;
+        if (!field.desc.equals(ret.getDescriptor())) return null;
+
+        Patch p = new Patch();
+        p.start = newArray;
+        p.end = field;
+        p.var = var;
+        p.hex = hex;
+        p.decode = decode;
+        p.field = field;
+        return p;
+    }
+
+    private static boolean sameArray(int operand, Type ret) {
+        String desc = ret.getDescriptor();
+        switch (operand) {
+            case Opcodes.T_BYTE:
+                return "[B".equals(desc);
+            case Opcodes.T_SHORT:
+                return "[S".equals(desc);
+            case Opcodes.T_INT:
+                return "[I".equals(desc);
+            case Opcodes.T_LONG:
+                return "[J".equals(desc);
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isIntConst(AbstractInsnNode n) {
+        if (n == null) return false;
+        if (n instanceof IntInsnNode) return true;
+        if (n instanceof LdcInsnNode) return ((LdcInsnNode) n).cst instanceof Integer;
+        return false;
+    }
+
+    private static boolean isIconst0(AbstractInsnNode n) {
+        return n instanceof InsnNode && n.getOpcode() == Opcodes.ICONST_0;
+    }
+
+    private static void replace(MethodNode m, Patch p) {
+        InsnList list = new InsnList();
+        list.add(new LdcInsnNode(p.hex));
+        list.add(new MethodInsnNode(Opcodes.INVOKESTATIC, p.decode.owner, p.decode.name, p.decode.desc, p.decode.itf));
+        list.add(new VarInsnNode(Opcodes.ASTORE, p.var));
+        list.add(new VarInsnNode(Opcodes.ALOAD, p.var));
+        list.add(new FieldInsnNode(Opcodes.PUTSTATIC, p.field.owner, p.field.name, p.field.desc));
+        m.instructions.insertBefore(p.start, list);
+        AbstractInsnNode n = p.start;
+        while (n != null) {
+            AbstractInsnNode next = n.getNext();
+            boolean stop = n == p.end;
+            m.instructions.remove(n);
+            if (stop) break;
+            n = next;
+        }
+    }
+
+    private static final class Patch {
+        AbstractInsnNode start;
+        AbstractInsnNode end;
+        int var;
+        String hex;
+        MethodInsnNode decode;
+        FieldInsnNode field;
+    }
+
+    // ---------------------------------------------------------------- 加载后反射兜底
 
     private static boolean repair(URLClassLoader loader, String className, byte[] bytes) {
         try {
