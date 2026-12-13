@@ -11950,7 +11950,8 @@ defineExpose({
           通栏；tv-nav 的几何打分里通栏结果行横向差 0，永远赢过左侧胶囊，
           于是从搜索按钮按 ↓ 直接跳过「全部/采集站/爱奇艺…」到列表。
           列隔离后：搜索按钮 ↓ 只在本列找 → 落到胶囊；胶囊 ↓ 本列没候选 →
-          落到未标列的列表；列表 ↑ 又能回到胶囊。
+          落到未标列的列表；列表 ↑ 又能回到胶囊。左右键则由胶囊容器的
+          `data-tv-hrow` 收窄（见下），不会再横着掉进结果列表。
         -->
         <div data-tv-col="head" class="shrink-0">
         <form class="flex shrink-0 gap-2" @submit.prevent="runDmSearch">
@@ -11986,7 +11987,20 @@ defineExpose({
         <p v-if="dmSearchError" class="mt-2 text-[11px] text-warn">{{ dmSearchError }}</p>
 
         <!-- 来源筛选胶囊：固定 6 个 + 额外抓到的；直连=青色，danmu_api=紫色 -->
-        <div v-if="dmSources.length" class="mt-2.5 shrink-0 flex flex-wrap gap-1.5">
+        <!--
+          ★ data-tv-hrow：左右键只在这排胶囊里走（2026-12-13 投影仪实测）。
+          胶囊 `flex-wrap` 会换两三行，而它下面 12px 就是通栏的结果列表；
+          tv-nav 的左右键虽然优先"同一行"，但结果行太宽、又紧贴，几何上
+          仍可能被当成右边邻居，表现就是「胶囊上按左右，焦点突然掉进列表」。
+          标了横向组后，左右键的候选被彻底收窄到本容器：行尾按右键停住，
+          换行请按 ↓；上下键仍按 data-tv-col 的规则走
+          「搜索框 → 胶囊 → 列表」。
+        -->
+        <div
+          v-if="dmSources.length"
+          data-tv-hrow
+          class="mt-2.5 shrink-0 flex flex-wrap gap-1.5"
+        >
           <button
             class="rounded-full px-2.5 py-1 text-[11px] transition"
             :class="
