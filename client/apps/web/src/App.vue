@@ -1064,6 +1064,9 @@ onMounted(() => {
         url: p.media.url,
         title: p.media.title || '投屏播放',
         danmakuUrl: p.media.danmakuUrl || '',
+        episodes: p.media.episodes ? JSON.stringify(p.media.episodes) : '',
+        episodeIndex: String(p.media.episodeIndex ?? 0),
+        originUrl: p.media.originUrl || '',
         position: String(p.position || 0),
       },
     })

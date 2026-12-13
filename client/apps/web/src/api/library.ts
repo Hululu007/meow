@@ -1797,6 +1797,16 @@ export async function castProtocols(device: CastDevice): Promise<string[]> {
 
 // ---------------------------------------------------------------- B 类：会话投屏
 
+/** 投屏会话里的一集：接收端不解析源，直接用发送端算好的直链/代理链。 */
+export interface CastEpisode {
+  name: string
+  url: string
+  title?: string
+  danmakuUrl?: string
+  /** 该集未代理的原始地址；代理失败时做一次兜底。 */
+  originUrl?: string
+}
+
 /** 推给"装了我们的设备"的媒体描述。position/duration 单位秒。 */
 export interface CastMedia {
   url: string
@@ -1808,6 +1818,12 @@ export interface CastMedia {
   danmakuUrl?: string
   position?: number
   duration?: number
+  /** 接收端可切的剧集清单；发送端负责把直链/代理链提前算好。 */
+  episodes?: CastEpisode[]
+  /** 当前集在 episodes 里的下标。 */
+  episodeIndex?: number
+  /** 原始未代理地址；仅作为兜底，不保证能绕过头/鉴权头限制。 */
+  originUrl?: string
 }
 
 function meowUrl(dev: CastDevice, path: string, extra = ''): string {
@@ -1893,11 +1909,11 @@ export async function castSessionStatus(
   }
 }
 
-/** 遥控：play / pause / seek / stop。 */
+/** 遥控：play / pause / seek / stop / select（接收端本地切集）。 */
 export async function castSessionCommand(
   device: CastDevice,
   sessionId: string,
-  action: 'play' | 'pause' | 'seek' | 'stop',
+  action: 'play' | 'pause' | 'seek' | 'stop' | 'select',
   value?: number,
 ): Promise<{ ok: boolean; msg?: string }> {
   try {

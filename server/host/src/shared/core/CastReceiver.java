@@ -1,5 +1,6 @@
 package core;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import platform.HttpExchange;
@@ -84,6 +85,12 @@ public final class CastReceiver {
     private volatile String senderHost = "";
     private volatile boolean takenOver;
     private volatile String error = "";
+    /** 会话建立/打开媒体的时刻；用于判断接收页是否真的起播。 */
+    private volatile long openedAt;
+    /** 最近一次来自播放器的有效回报；0 表示还没有起播确认。 */
+    private volatile long lastReportAt;
+    /** 接收页超过这个时间还没有回报，就判定起播失败，别让发送端一直以为在播。 */
+    private static final long START_TIMEOUT_MS = 12_000L;
     /** 命令优先窗口：这之前忽略播放器回报的 position/state（防反馈环互相覆盖）。 */
     private volatile long commandUntil;
     private volatile long seekUntil;
@@ -125,9 +132,30 @@ public final class CastReceiver {
         if (st != null && !st.isEmpty()) {
             // ended 是事实，不受命令窗口限制
             if ("ended".equals(st) || now >= commandUntil) state = st;
+            if ("playing".equals(st) || "paused".equals(st) || "ended".equals(st)
+                    || "buffering".equals(st)) {
+                lastReportAt = now;
+                error = "";
+            }
         }
         if (posSec >= 0 && now >= seekUntil) position = posSec;
         if (durSec > 0) duration = durSec;
+    }
+
+    /**
+     * 接收页已接住会话但迟迟没有起播回报时，把状态改成 failed。
+     *
+     * <p>为什么不能只信 {@code Player.open()} 的返回值：TV 的播放页是另一个
+     * WebView 路由，{@code startActivity} 成功不代表页面真的加载了媒体。
+     * 接收端没源、WebView 白屏、编码不支持时都会出现"发送端显示正在播放，
+     * 电视上什么都没有"。发送端每 1.5s 轮询一次 status，这里顺手判超时。
+     */
+    private void checkStartTimeout() {
+        if (!"pending".equals(state) || openedAt <= 0 || lastReportAt > 0) return;
+        if (System.currentTimeMillis() - openedAt > START_TIMEOUT_MS) {
+            state = "failed";
+            error = "接收端没有开始播放";
+        }
     }
 
     public int port() {
@@ -362,25 +390,34 @@ public final class CastReceiver {
         senderHost = host;
         takenOver = false;
         error = "";
+        openedAt = System.currentTimeMillis();
+        lastReportAt = 0;
         position = Math.max(0, m.optInt("position", 0));
         duration = Math.max(0, m.optInt("duration", 0));
         if (p == null) {
             // PC 等"页面还没接手"的形态：挂起，等网页轮询到后播放
             state = "pending";
         } else {
+            /*
+             * 这里只能是 pending，不能直接回 playing：Player.open() 对 TV 来说
+             * 只是"把 hash 交给 WebView"，页面是否挂载、媒体是否能解码都还不知道。
+             * 真正的 playing 由接收页第一次进度回报写入；超时由 checkStartTimeout 兜底。
+             */
             boolean ok = p.open(m, position);
-            state = ok ? "playing" : "failed";
+            state = ok ? "pending" : "failed";
             if (!ok) error = "接收端打开媒体失败";
         }
         JSONObject out = new JSONObject();
         out.put("ok", !"failed".equals(state));
         out.put("sessionId", sessionId);
         out.put("state", state);
+        if (!error.isEmpty()) out.put("msg", error);
         sendJson(ex, 200, out.toString());
     }
 
     /** GET /api/cast/session：状态快照（发送端与本地页面都轮询它）。 */
     public void handleStatus(HttpExchange ex) throws Exception {
+        checkStartTimeout();
         String id = query(ex.getRequestURI().getRawQuery()).get("id");
         JSONObject o = new JSONObject();
         o.put("ok", !sessionId.isEmpty() && (id == null || id.isEmpty() || id.equals(sessionId)));
@@ -416,11 +453,15 @@ public final class CastReceiver {
         switch (action) {
             case "play":
                 state = "playing";
+                error = "";
+                lastReportAt = now;
                 commandUntil = now + 2500;
                 if (p != null) p.play();
                 break;
             case "pause":
                 state = "paused";
+                error = "";
+                lastReportAt = now;
                 commandUntil = now + 2500;
                 if (p != null) p.pause();
                 break;
@@ -433,9 +474,38 @@ public final class CastReceiver {
                 if (p != null) p.stop();
                 clearSession();
                 break;
+            case "select": {
+                int idx = in.optInt("value", -1);
+                JSONArray eps = media.optJSONArray("episodes");
+                if (eps == null || idx < 0 || idx >= eps.length()) {
+                    sendJson(ex, 400, "{\"ok\":false,\"msg\":\"episode out of range\"}");
+                    return;
+                }
+                JSONObject ep = eps.optJSONObject(idx);
+                if (ep == null || ep.optString("url", "").isEmpty()) {
+                    sendJson(ex, 400, "{\"ok\":false,\"msg\":\"episode missing\"}");
+                    return;
+                }
+                media.put("episodeIndex", idx);
+                if (!ep.optString("url", "").isEmpty()) media.put("url", ep.optString("url"));
+                if (!ep.optString("title", "").isEmpty()) media.put("title", ep.optString("title"));
+                if (!ep.optString("danmakuUrl", "").isEmpty()) {
+                    media.put("danmakuUrl", ep.optString("danmakuUrl"));
+                } else {
+                    media.remove("danmakuUrl");
+                }
+                if (!ep.optString("originUrl", "").isEmpty()) {
+                    media.put("originUrl", ep.optString("originUrl"));
+                }
+                // 切集后进度归零：否则接收页轮询会把新一集又拉回旧集进度。
+                position = 0;
+                openedAt = System.currentTimeMillis();
+                lastReportAt = 0;
+                break;
+            }
             case "next":
             case "prev":
-                // 剧集表在发送端；接收端只回报，由发送端重推新 media
+                // 剧集表在接收端页面里；切集由页面发 select 命令，这里不做本地动作。
                 break;
             default:
                 sendJson(ex, 400, "{\"ok\":false,\"msg\":\"unknown action\"}");
@@ -457,6 +527,14 @@ public final class CastReceiver {
             return;
         }
         String st = in.optString("state", "");
+        long now = System.currentTimeMillis();
+        if ("failed".equals(st)) {
+            state = "failed";
+            error = in.optString("msg", "接收端播放失败");
+            lastReportAt = now;
+            sendJson(ex, 200, "{\"ok\":true}");
+            return;
+        }
         applyProgress(st,
                 in.has("position") ? Math.max(0, in.optInt("position", position)) : -1,
                 in.has("duration") ? Math.max(0, in.optInt("duration", duration)) : 0);
@@ -465,6 +543,7 @@ public final class CastReceiver {
 
     /** 供 PC 网页轮询：当前是否有待接手的会话。 */
     public JSONObject pending() throws Exception {
+        checkStartTimeout();
         JSONObject o = new JSONObject();
         o.put("ok", true);
         o.put("sessionId", sessionId);
@@ -476,6 +555,7 @@ public final class CastReceiver {
         o.put("senderKind", senderKind);
         o.put("senderModel", senderModel);
         o.put("senderHost", senderHost);
+        if (!error.isEmpty()) o.put("msg", error);
         return o;
     }
 
@@ -491,6 +571,8 @@ public final class CastReceiver {
         senderHost = "";
         takenOver = false;
         error = "";
+        openedAt = 0;
+        lastReportAt = 0;
         commandUntil = 0;
         seekUntil = 0;
     }

@@ -3,6 +3,8 @@ package com.meow.tv;
 import android.app.Activity;
 import android.content.Context;
 import android.net.wifi.WifiManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.webkit.WebView;
 
@@ -30,6 +32,7 @@ final class CastReceiverBridge {
 
     private static final String TAG = "MeowCast";
     private static boolean installed;
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static WifiManager.MulticastLock lock;
     /** 没有播放页时用它弹"是否允许投屏"（MainActivity）。 */
     private static WeakReference<Activity> host;
@@ -151,8 +154,7 @@ final class CastReceiverBridge {
             if (media == null) return false;
             String url = media.optString("url", "");
             if (url.isEmpty()) return false;
-            MainActivity.castOpen(ctx, castRoute(media, position));
-            return true;
+            return MainActivity.castOpen(ctx, castRoute(media, position));
         }
 
         /*
@@ -176,6 +178,35 @@ final class CastReceiverBridge {
         }
 
         /**
+         * 页面里的确认函数是否已经注册。
+         *
+         * <p>不能直接 evaluateJavascript 后死等 20 秒：接收页白屏 / 还停在启动页时
+         * 函数不存在，发送端会卡 20 秒再收到“拒绝”，看起来像电视没反应。这里先
+         * 探一次，未就绪就快速拒绝，让发送端能立刻提示重试。
+         */
+        private static boolean hasConfirmFunction(WebView w) {
+            if (w == null) return false;
+            final CountDownLatch latch = new CountDownLatch(1);
+            final boolean[] ok = {false};
+            MAIN_HANDLER.post(() -> {
+                try {
+                    w.evaluateJavascript("typeof window.__meowCastConfirm", value -> {
+                        ok[0] = value != null && value.contains("function");
+                        latch.countDown();
+                    });
+                } catch (Throwable ignored) {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(2, TimeUnit.SECONDS);
+            } catch (Throwable ignored) {
+                return false;
+            }
+            return ok[0];
+        }
+
+        /**
          * 首投确认：不再弹原生 AlertDialog，改为调用页面里的 confirmDialog。
          *
          * <p>原生只负责「发请求 + 等结果」：页面里的弹框跟主题一致，而且
@@ -189,6 +220,10 @@ final class CastReceiverBridge {
             WebView w = web == null ? null : web.get();
             // 页面还没准备好（冷启动瞬间）：保持旧行为放行，别把首投卡死
             if (a == null || w == null) return true;
+            if (!hasConfirmFunction(w)) {
+                Log.w(TAG, "cast confirm ui not ready; reject quickly");
+                return false;
+            }
             final String id = UUID.randomUUID().toString();
             final Pending p = new Pending();
             PENDING.put(id, p);

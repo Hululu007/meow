@@ -41,7 +41,7 @@ import { isHi10p, resolvePlaybackRoute, webCanDecodeVideo, webviewAudioCodecs } 
 import { detectCodecCaps } from '@/utils/codecCaps'
 import { transcodeBadge, transcodeMediaInfo, type MediaSourceInfo } from '@/utils/mediaInfo'
 import { fmtSeekClock, transcodeRestartStart } from '@/utils/transcodeSeek'
-import type { MediaProbeResult } from '@/api/library'
+import type { CastEpisode, MediaProbeResult } from '@/api/library'
 import { embedPlay, hasEmbedPlayer, hasIosNativePlayer, hasNativePlayer, isIosNativeLayer, iosNativeOpen, nativeCodecCaps, onIosNativeClosed, openIosNative, openNative } from '@/api/nativeBridge'
 import { activeTrace, addSpan, beginTrace, endTrace, hash8, lastFailHint } from '@/trace'
 import { registerAction, unregisterAction, waitPlaying } from '@/actions/registry'
@@ -2870,6 +2870,8 @@ type CastDev = {
 }
 
 const castDevices = ref<CastDev[]>([])
+const castLastDevice = ref<CastDev | null>(null)
+const LAST_DEVICE_KEY = 'meow.cast.last-device'
 const castBusy = ref(false)
 const castSearching = ref(false)
 const castMsg = ref('')
@@ -2882,6 +2884,28 @@ function showCastToast(text: string, ms = 2200) {
   castToast.value = text
   window.clearTimeout(castToastTimer)
   castToastTimer = window.setTimeout(() => (castToast.value = ''), ms)
+}
+
+function castDeviceKey(d: CastDev): string {
+  return d.udn || d.controlUrl || d.base || d.host || d.name
+}
+
+function readLastCastDevice(): CastDev | null {
+  try {
+    const raw = localStorage.getItem(LAST_DEVICE_KEY)
+    const d = raw ? (JSON.parse(raw) as CastDev) : null
+    return d?.controlUrl || d?.base ? d : null
+  } catch {
+    return null
+  }
+}
+
+function saveLastCastDevice(d: CastDev) {
+  try {
+    localStorage.setItem(LAST_DEVICE_KEY, JSON.stringify(d))
+  } catch {
+    /* 隐私模式忽略 */
+  }
 }
 
 /**
@@ -2938,6 +2962,8 @@ const castDuration = ref(0)
 const castLost = ref(false)
 /** A 类设备"回了 playing 但 position/duration 一直是 0"的看门狗（V9 这类占位 DMR） */
 const castStall = ref(false)
+/** B 类接收端明确回报的播放失败（页面报错/起播超时） */
+const castError = ref('')
 const castSeekMax = computed(() => Math.max(1, Math.round(castDuration.value || 0)))
 let castPollTimer: number | undefined
 let castFailCount = 0
@@ -2958,17 +2984,17 @@ const CAST_HINT: Record<string, string> = {
 
 function saveCastSession() {
   try {
-    if (castSession.value) sessionStorage.setItem(CAST_STORE_KEY, JSON.stringify(castSession.value))
-    else sessionStorage.removeItem(CAST_STORE_KEY)
+    if (castSession.value) localStorage.setItem(CAST_STORE_KEY, JSON.stringify(castSession.value))
+    else localStorage.removeItem(CAST_STORE_KEY)
   } catch {
     /* 忽略 */
   }
 }
 
-/** 离开播放页再回来时恢复"正在电视上播放"的状态（电视本身一直在放）。 */
+/** 离开播放页甚至重启应用后再回来，仍能恢复对电视会话的控制（电视一直在放）。 */
 function restoreCastSession() {
   try {
-    const raw = sessionStorage.getItem(CAST_STORE_KEY)
+    const raw = localStorage.getItem(CAST_STORE_KEY)
     if (!raw) return
     const s = JSON.parse(raw) as CastSession
     if (!s?.device?.controlUrl) return
@@ -2990,6 +3016,7 @@ function startCastPoll() {
   castStallCount = 0
   castLost.value = false
   castStall.value = false
+  castError.value = ''
   castPollTimer = window.setInterval(() => void pollCast(), 1500)
   void pollCast()
 }
@@ -3006,6 +3033,8 @@ async function pollCast() {
     if (castFailCount >= 5) {
       castLost.value = true
       stopCastPoll()
+      castSession.value = null
+      saveCastSession()
     }
     return
   }
@@ -3013,6 +3042,11 @@ async function pollCast() {
   castState.value = st.state || ''
   castPosition.value = st.position || 0
   castDuration.value = st.duration || 0
+  if (castState.value === 'failed') {
+    castError.value = st.msg || '接收端播放失败'
+  } else if (castState.value === 'playing') {
+    castError.value = ''
+  }
   /*
    * A 类里有"只回 PLAYING、不取流"的占位 DMR（投影仪的 投屏电视V9：Set 后
    * NrTracks=0、position/duration 永远 0）。9 秒还这样就在遥控条上明说，
@@ -3049,6 +3083,95 @@ async function pollCast() {
 }
 
 /**
+ * B 类会话建立后，等接收页真正起播再算成功。
+ *
+ * <p>接收端现在先回 pending（会话接住），由接收页第一次进度回报切成 playing。
+ * 没源的电视、白屏、解码失败都会停在 pending → failed；这里等不到就直接
+ * 回失败，调用方不会把本机暂停掉。
+ */
+async function waitCastPlaying(
+  s: CastSession,
+  timeoutMs = 12_000,
+): Promise<{ ok: boolean; msg?: string; state?: string }> {
+  const { castSessionStatus } = await import('@/api/library')
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const st = await castSessionStatus(s.device, s.sessionId || '')
+    if (st.ok) {
+      if (st.state === 'playing' || st.state === 'paused') {
+        return { ok: true, state: st.state }
+      }
+      if (st.state === 'failed') {
+        return { ok: false, msg: st.msg || '接收端播放失败' }
+      }
+    }
+    await new Promise((r) => window.setTimeout(r, 500))
+  }
+  return { ok: false, msg: '接收端没有开始播放' }
+}
+
+/**
+ * 组接收端可切的剧集清单。
+ *
+ * <p>接收端不查自己的站点列表，也不调用解析器；发送端在投屏前把当前集和
+ * 接下来两集地址算成可直链/代理链。更远集解析失败就降级成只播已就绪集，
+ * 不能因此挡住首次投屏。
+ */
+async function buildCastEpisodes(
+  currentUrl: string,
+  currentOrigin: string,
+  currentDanmakuUrl: string,
+  text: string,
+  cb: { base: string; token: string },
+): Promise<CastEpisode[]> {
+  const episodes: CastEpisode[] = [
+    {
+      name: epName.value || text,
+      url: currentUrl,
+      title: text,
+      danmakuUrl: currentDanmakuUrl,
+      originUrl: currentOrigin,
+    },
+  ]
+  const after = playlist.value.slice(currentIndex.value + 1)
+  if (!after.length) return episodes
+  for (let j = 0; j < after.length; j++) {
+    const next = after[j]
+    if (!next?.name) continue
+    if (j >= 2) {
+      // 更远的集只带标题占位；接收端展示为不可选，避免投屏前把整剧全解析一遍。
+      episodes.push({ name: next.name, url: '' })
+      continue
+    }
+    try {
+      const nr = await fetchPlay(site, flag.value, safeDecode(next.url))
+      const raw = Array.isArray(nr.url) ? nr.url[0] : nr.url
+      if (!raw || needsParse(nr)) continue
+      const nextUrl = proxyStream(raw, sanitizeCastHeader(nr.header), {
+        base: cb.base,
+        token: cb.token,
+        site,
+      })
+      const nextDm = proxyDanmaku(title, next.name, {
+        base: cb.base,
+        token: cb.token,
+        year: titleYear,
+      })
+      episodes.push({
+        name: next.name,
+        url: nextUrl,
+        title: `${title} · ${next.name}`,
+        danmakuUrl: nextDm,
+        originUrl: raw,
+      })
+    } catch {
+      /* 下一集不可用时不影响当前投屏 */
+    }
+  }
+  return episodes
+}
+
+/**
  * 把当前媒体重推到电视（切集 / 切线路 / 首次投屏共用）。
  *
  * 顺序：SetAVTransportURI + Play，再等设备进播放态后 Seek 到原位置
@@ -3068,7 +3191,8 @@ async function pushCast(mediaUrl: string, position: number, titleText?: string):
     site,
   })
   const text = titleText || `${title}${epName.value ? ' · ' + epName.value : ''}`
-  const { castControl, castProtocols, castSessionPlay } = await import('@/api/library')
+  const { castControl, castProtocols, castSessionCommand, castSessionPlay } =
+    await import('@/api/library')
 
   if (s.device.kind === 'meow') {
     // B 类：推会话（带弹幕地址），接收端自己播放并汇报状态
@@ -3077,12 +3201,16 @@ async function pushCast(mediaUrl: string, position: number, titleText?: string):
       token: cb.token,
       year: titleYear,
     })
+    const episodes = await buildCastEpisodes(proxied, mediaUrl, danmakuUrl, text, cb)
     const r = await castSessionPlay(
       s.device,
       {
         url: proxied,
         title: text,
         danmakuUrl,
+        episodes,
+        episodeIndex: 0,
+        originUrl: mediaUrl,
         site,
         vodId: vodId || undefined,
         ep: epName.value || undefined,
@@ -3096,11 +3224,24 @@ async function pushCast(mediaUrl: string, position: number, titleText?: string):
     s.sessionId = r.sessionId || ''
     s.title = text
     saveCastSession()
-    castState.value = r.state || 'playing'
+    castState.value = r.state || 'pending'
     castPosition.value = position
     castEndedHandled = false
     castLastFlush = Date.now()
     if (!castPollTimer) startCastPoll()
+    // 老接收端会直接回 playing；新接收端回 pending，等接收页确认起播。
+    if (castState.value !== 'playing' && castState.value !== 'paused') {
+      const w = await waitCastPlaying(s)
+      if (!w.ok) {
+        await castSessionCommand(s.device, s.sessionId, 'stop')
+        castMsg.value = w.msg || '接收端没有开始播放'
+        castSession.value = null
+        saveCastSession()
+        stopCastPoll()
+        return false
+      }
+      castState.value = w.state || 'playing'
+    }
     return true
   }
 
@@ -3190,6 +3331,7 @@ async function stopCast(resume = true) {
   castState.value = ''
   castLost.value = false
   castStall.value = false
+  castError.value = ''
   castEndedHandled = false
   saveCastSession()
   castMsg.value = ''
@@ -3483,7 +3625,17 @@ async function openCast(anchor?: { left?: number }) {
   try {
     const { castDiscover } = await import('@/api/library')
     const list = await castDiscover(3000)
-    // 我们的设备排前面（B 类体验更好：带弹幕/跳片头）；其他电视在后
+    // 上次投屏的设备排最前；我们的设备排前面（B 类体验更好：带弹幕/跳片头）；其他电视在后
+    const last = readLastCastDevice()
+    castLastDevice.value = last
+    if (last) {
+      const idx = list.findIndex((d) => castDeviceKey(d) === castDeviceKey(last))
+      if (idx >= 0) {
+        const [found] = list.splice(idx, 1)
+        list.unshift(found)
+      }
+      // 没重新发现到的旧设备不补死入口：端口/令牌已失效，点了只会失败。
+    }
     castDevices.value = list.sort(
       (a, b) => (a.kind === 'meow' ? 0 : 1) - (b.kind === 'meow' ? 0 : 1),
     )
@@ -3515,6 +3667,7 @@ async function castTo(dev: CastDev) {
     castSession.value = { device: dev, title: text }
     const ok = await pushCast(u, 0, text)
     if (ok) {
+      saveLastCastDevice(dev)
       // 投上去了本地就暂停，避免两边同时放
       player.value?.pauseSilent?.()
       castMsg.value = ''
@@ -4852,6 +5005,10 @@ onBeforeUnmount(() => {
           <p v-else-if="castStall" class="mt-1 text-[11px] text-hot">
             这台设备没有开始播放（可能只接受它自家 App 投屏）。换一台电视试试。
           </p>
+          <p v-else-if="castError" class="mt-1 text-[11px] text-hot">
+            {{ castError }}
+            <button class="ml-1 underline" @click="stopCast()">关闭</button>
+          </p>
         </div>
 
         <!-- 连播倒计时：播完到点自动下一集，可取消 -->
@@ -4910,6 +5067,12 @@ onBeforeUnmount(() => {
                       <path d="M8 20h8" />
                     </svg>
                     <span class="min-w-0 flex-1 truncate">{{ d.name }}</span>
+                    <span
+                      v-if="castLastDevice && castDeviceKey(d) === castDeviceKey(castLastDevice)"
+                      class="shrink-0 rounded bg-white/10 px-1 py-0.5 text-[10px] text-white/70"
+                    >
+                      上次
+                    </span>
                     <span
                       v-if="d.kind === 'meow'"
                       class="shrink-0 rounded bg-accent/20 px-1 py-0.5 text-[10px] text-accent"

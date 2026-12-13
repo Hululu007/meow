@@ -122,6 +122,74 @@ describe('投屏来源身份与退出', () => {
     expect(play).toContain('没有开始播放')
     expect(play).toContain('castDuration.value === 0')
   })
+
+  it('B 类接收端不依赖本机源；会话接住后必须等接收页确认起播', () => {
+    const recv = readFileSync(
+      '../../../server/host/src/shared/core/CastReceiver.java',
+      'utf8',
+    )
+    expect(recv).not.toContain('configuredSites')
+    expect(recv).toContain('START_TIMEOUT_MS')
+    expect(recv).toContain('接收端没有开始播放')
+    expect(recv).toContain('state = ok ? "pending" : "failed"')
+
+    const play = readFileSync('src/views/PlayView.vue', 'utf8')
+    expect(play).toContain('waitCastPlaying')
+    expect(play).toContain("st.state === 'failed'")
+    expect(play).toContain('castError')
+  })
+
+  it('接收页播放失败要回报给发送端，而不是一直显示播放中', () => {
+    const ext = readFileSync('src/views/ExternalPlayView.vue', 'utf8')
+    expect(ext).toContain('sendProgress(')
+    expect(ext).toContain("'failed'")
+    expect(ext).toContain('st.msg')
+    const play = readFileSync('src/views/PlayView.vue', 'utf8')
+    expect(play).toContain('castError.value = st.msg')
+  })
+
+  it('接收端可自主切集：会话带剧集清单，接收页有上一集/下一集/选集', () => {
+    const play = readFileSync('src/views/PlayView.vue', 'utf8')
+    expect(play).toContain('buildCastEpisodes')
+    expect(play).toContain('episodes,')
+    expect(play).toContain('episodeIndex: 0')
+    expect(play).toContain('originUrl: mediaUrl')
+
+    const ext = readFileSync('src/views/ExternalPlayView.vue', 'utf8')
+    expect(ext).toContain('playEpisode')
+    expect(ext).toContain('上一集')
+    expect(ext).toContain('下一集')
+    expect(ext).toContain('选集')
+    expect(ext).toContain("sendCommand('select', i)")
+
+    const recv = readFileSync(
+      '../../../server/host/src/shared/core/CastReceiver.java',
+      'utf8',
+    )
+    expect(recv).toContain('case "select"')
+    expect(recv).toContain('episode out of range')
+    expect(recv).toContain('media.put("episodeIndex", idx)')
+    expect(recv).toContain('state = "failed"')
+  })
+
+  it('代理链打不开时先回退原始直链；会话断连后保留重试入口', () => {
+    const ext = readFileSync('src/views/ExternalPlayView.vue', 'utf8')
+    expect(ext).toContain('originUrl.value')
+    expect(ext).toContain('fallbackUrl.value')
+    expect(ext).toContain('originTried.value')
+    expect(ext).toContain('disconnected.value')
+    expect(ext).toContain('function retryPoll()')
+    expect(ext).toContain('重试')
+  })
+
+  it('投屏面板记住上次设备并置顶标注', () => {
+    const play = readFileSync('src/views/PlayView.vue', 'utf8')
+    expect(play).toContain('LAST_DEVICE_KEY')
+    expect(play).toContain('readLastCastDevice')
+    expect(play).toContain('saveLastCastDevice')
+    expect(play).toContain('castLastDevice')
+    expect(play).toContain('上次')
+  })
 })
 
 describe('投屏面板 UX：分组 / 高度 / TV 滚动 / 成功收起', () => {

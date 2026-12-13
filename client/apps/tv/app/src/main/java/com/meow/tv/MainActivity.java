@@ -657,8 +657,8 @@ public class MainActivity extends Activity {
     }
 
     /** 投屏接收：从任意 Context 拉起主界面并跳到指定 hash（接收页）。 */
-    static void castOpen(android.content.Context ctx, String hash) {
-        if (hash == null || !hash.startsWith("#/")) return;
+    static boolean castOpen(android.content.Context ctx, String hash) {
+        if (hash == null || !hash.startsWith("#/")) return false;
         try {
             Intent i = new Intent(ctx, MainActivity.class);
             i.setAction(Intent.ACTION_VIEW);
@@ -668,7 +668,9 @@ public class MainActivity extends Activity {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             }
             ctx.startActivity(i);
+            return true;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -1879,8 +1881,18 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (web != null) {
-                        web.evaluateJavascript(
-                                "location.hash=" + org.json.JSONObject.quote(h), null);
+                        /*
+                         * 页面可能停在 about:blank / 启动页 / 白屏（接收端无源、
+                         * 首次安装时都出现过）。这时只改 location.hash 不会触发
+                         * 路由，投屏画面永远出不来；必须把内置首页和 hash 一起加载。
+                         */
+                        String cur = web.getUrl();
+                        if (cur == null || !cur.startsWith("http://meow.local/")) {
+                            web.loadUrl("http://meow.local/index.html" + h);
+                        } else {
+                            web.evaluateJavascript(
+                                    "location.hash=" + org.json.JSONObject.quote(h), null);
+                        }
                     }
                 }
             });
