@@ -601,8 +601,9 @@ jobs:
             (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).id
           })
           if ($ids.Count -gt 0) {
-            ./deploy/scripts/verify-payloads.ps1 -ArtifactDir upload -Only $ids
-            if ($LASTEXITCODE -ne 0) { throw '载荷契约对账失败（Release 资产含错包）' }
+            # verify-payloads.ps1 是 PowerShell 脚本，不能用 $LASTEXITCODE 判断成败。
+            & ./deploy/scripts/verify-payloads.ps1 -ArtifactDir upload -Only $ids
+            if (-not $?) { throw '载荷契约对账失败（Release 资产含错包）' }
           }
 
 

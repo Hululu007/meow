@@ -240,8 +240,10 @@ jobs:
             $ids = @($ids | Where-Object { $wanted -contains $_ })
           }
           if ($ids.Count -gt 0) {
-            ./deploy/scripts/verify-payloads.ps1 -ArtifactDir $out -Only $ids
-            if ($LASTEXITCODE -ne 0) { throw '载荷契约对账失败' }
+            # verify-payloads.ps1 是 PowerShell 脚本，$LASTEXITCODE 只反映上一个原生程序，
+            # 不能用来判断脚本成败；这里用 $? 判断脚本是否抛错。
+            & ./deploy/scripts/verify-payloads.ps1 -ArtifactDir $out -Only $ids
+            if (-not $?) { throw '载荷契约对账失败' }
           }
 
       # 产物齐全才允许写缓存（原因见上面「恢复插件产物缓存」的注释）。

@@ -247,3 +247,4 @@ foreach ($m in $messages) { Write-Info "  $m" }
 if (-not $Quiet) {
     Write-Host "载荷契约校验通过（$($contracts.Count) 份契约）" -ForegroundColor Green
 }
+exit 0
