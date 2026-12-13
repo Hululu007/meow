@@ -109,7 +109,7 @@ meow/
 | [LibreSpark/LibreTV](https://github.com/LibreSpark/LibreTV) | 选线规则与季数感知过滤思路 |
 | [MoonTechLab/LunaTV](https://github.com/MoonTechLab/LunaTV) | 用户态存储接口化思路 |
 
-> 这些项目只在私有开发环境作为只读参考，公开库不包含其源码。
+> 以上项目提供了创作思路与方向，还有一些提供参考的未标注项目，感谢他们的开源！
 
 ---
 
