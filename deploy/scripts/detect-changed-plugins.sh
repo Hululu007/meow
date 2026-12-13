@@ -11,21 +11,32 @@
 set -euo pipefail
 
 CUR="${1:-${GITHUB_REF_NAME:-}}"
-git fetch --tags --force --quiet origin 2>/dev/null || true
+# ★ 基线（2026-12-13）：优先用调用方给的 ref，一般是「最近一个已发布、带
+#   packages.json 的 Release」的 tag。只按上一个 release-v* tag 比会漏：
+#   1.5.10 的 CI 挂了、Release 从未生成，包内容相对 1.5.9 已变（drpy/pyrt
+#   的打包脚本重写过），但 1.5.9→1.5.10 之间就比不出差异，守卫放行。
+BASE_REF="${2:-}"
+git fetch --tags --force --quiet ${BASE_REF:+origin} 2>/dev/null || true
 
 PREV=""
-while read -r t; do
-  [ -z "$t" ] && continue
-  [ "$t" = "$CUR" ] && continue
-  if git merge-base --is-ancestor "$t" HEAD 2>/dev/null; then PREV="$t"; break; fi
-done < <(git tag -l 'release-v*' --sort=-v:refname)
+if [ -n "$BASE_REF" ]; then
+  PREV="$BASE_REF"
+else
+  while read -r t; do
+    [ -z "$t" ] && continue
+    [ "$t" = "$CUR" ] && continue
+    if git merge-base --is-ancestor "$t" HEAD 2>/dev/null; then PREV="$t"; break; fi
+  done < <(git tag -l 'release-v*' --sort=-v:refname)
+fi
 
 CHANGED=""
 add() { CHANGED="${CHANGED:+$CHANGED,}$1"; }
 if [ -n "$PREV" ]; then
   # 用命令替换判空，不要 `git diff | grep -q`（SIGPIPE + pipefail，踩过）
-  [ -n "$(git diff --name-only "$PREV"..HEAD -- server/drpy server/plugin-manifests/drpy.manifest.json)" ] && add drpy
-  [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/app/src/main/assets/node-payload-danmu.zip)" ] && add danmu
+  # ★ 判据含「打包脚本」：文件集/包含规则改了，即使源目录没动，zip 内容也变，
+  #   用户按版本号判断更新，不升版本就等于没发（1.5.11 的 drpy/pyrt 就是这样）。
+  [ -n "$(git diff --name-only "$PREV"..HEAD -- server/drpy server/plugin-manifests/drpy.manifest.json server/build-plugin-drpy.ps1)" ] && add drpy
+  [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/app/src/main/assets/node-payload-danmu.zip server/build-plugin-danmu.ps1)" ] && add danmu
   [ -n "$(git diff --name-only "$PREV"..HEAD -- server/build-plugin-ffmpeg.ps1)" ] && add ffmpeg
   [ -n "$(git diff --name-only "$PREV"..HEAD -- server/pyrt server/build-plugin-pyrt.ps1 server/plugin-manifests/pyrt.manifest.json)" ] && add pyrt
   [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/runtime-node client/apps/tv/app/src/main/assets/node-payload-danmu.zip)" ] && add tv-node

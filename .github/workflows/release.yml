@@ -182,7 +182,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          OUT="$(bash ./deploy/scripts/detect-changed-plugins.sh "$GITHUB_REF_NAME")"
+          # 基线 = 最近一个已发布、且带 packages.json 的 Release。
+          # 不能只用上一个 release-v* tag：tag 可能对应一次失败的 CI（1.5.10），
+          # 那样「1.5.9 → 现在」的插件内容变化会被整段跳过。
+          BASE_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" \
+            -q '[.[] | select(.draft == false and .prerelease == false
+                 and ([.assets[].name] | index("packages.json")))] | .[0].tag_name' 2>/dev/null || true)
+          OUT="$(bash ./deploy/scripts/detect-changed-plugins.sh "$GITHUB_REF_NAME" "${BASE_TAG:-}")"
           CHANGED="$(printf '%s\n' "$OUT" | sed -n 's/^changed=//p')"
           PREV="$(printf '%s\n' "$OUT" | sed -n 's/^prev=//p')"
           # PC 插件链（tv-node / tv-python 归 tv-plugins 链，不在这里构建）
@@ -238,16 +244,17 @@ jobs:
             fi
           done
 
-          # 守卫只看本次真的构建的插件（apiserver 版本跟壳走，守卫内会跳过）
-          # ★ release 全量时 ONLY 被置空（= 全部插件都构建），守卫源必须改用 PCS：
-          #   沿用 $ONLY 会循环 0 次 → drpy/danmu/ffmpeg/pyrt 的「改了源码没升版本」
-          #   全部漏检。1.5.6 实测：drpy 0.1.6 内容已换 Park 引擎、版本没升，CI 全绿
-          #   但客户端按版本号判定「已是最新」不下载。单链（tv-v* 等）仍看 ONLY
-          #   （PCS 里的插件这次不构建，不该拿它的版本号拦发布）。
+          # 守卫只看「真有内容改动」的插件（apiserver 版本跟壳走，守卫内会跳过）
+          # ★ 2026-12-13 修正：全量 release 不能拿 PCS 当守卫源。PCS 里混了
+          #   「上一版 Release 缺资产 → 本次强制重建」的单元，它们内容没变、
+          #   版本号当然也没变，会要求凭空升版本（1.5.11 实测：1.5.10 的
+          #   Release 从未生成，drpy/danmu/pyrt/ffmpeg 全被拉进来误报）。
+          #   真判据是 CHANGED（相对最近一个已发布 Release 的源码/打包脚本 diff）。
           GUARD=""
           GUARD_SRC="$ONLY"
-          [[ "$GITHUB_REF_NAME" == release-v* ]] && GUARD_SRC="$PCS"
+          [[ "$GITHUB_REF_NAME" == release-v* ]] && GUARD_SRC="$CHANGED"
           for id in $(echo "$GUARD_SRC" | tr ',' ' '); do
+            case "$id" in tv-node|tv-python) continue ;; esac
             [ "$id" = apiserver ] && continue
             g="$id"; [ "$id" = danmu ] && g="danmu-api"
             GUARD="${GUARD:+$GUARD,}$g"
@@ -627,37 +634,25 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          CUR="${GITHUB_REF_NAME}"
-          # 确保 tag 都在本地：checkout 的 fetch-depth:0 只保证历史，tag 不一定带过来；
-          # 拿不到 PREV 时守卫会跳过（不误拦，但等于没守）。
-          git fetch --tags --force --quiet origin 2>/dev/null || true
-          PREV=""
-          while read -r t; do
-            [ -z "$t" ] && continue
-            [ "$t" = "$CUR" ] && continue
-            if git merge-base --is-ancestor "$t" HEAD 2>/dev/null; then PREV="$t"; break; fi
-          done < <(git tag -l 'release-v*' --sort=-v:refname)
-
-          CHANGED=""
-          add() { CHANGED="${CHANGED:+$CHANGED,}$1"; }
-          if [ -n "$PREV" ]; then
-            # ★ 不要写 `git diff … | grep -q`：grep 提前退出会让 git 吃 SIGPIPE，
-            #   pipefail 下整步失败（本项目踩过多次）。用命令替换判空。
-            [ -n "$(git diff --name-only "$PREV"..HEAD -- server/drpy)" ] && add drpy
-            [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/app/src/main/assets/node-payload-danmu.zip)" ] && add danmu-api
-            [ -n "$(git diff --name-only "$PREV"..HEAD -- client/apps/tv/runtime-node client/apps/tv/app/src/main/assets/node-payload-danmu.zip)" ] && add tv-node
-            [ -n "$(git diff --name-only "$PREV"..HEAD -- server/build-plugin-ffmpeg.ps1)" ] && add ffmpeg
-          else
-            echo "::warning::找不到上一个 release tag，插件版本守卫跳过"
-          fi
-          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
-          echo "prev=$PREV" >> "$GITHUB_OUTPUT"
-          echo "自 ${PREV:-（无）} 起有源码改动的插件单元：${CHANGED:-无}"
-
-          # 基线：最近一个已发布、且带 packages.json 的 Release
+          # 基线：最近一个已发布、且带 packages.json 的 Release。
+          # ★ 与 plan 用同一口径（含打包脚本），避免两处算法漂移。
           BASE_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" \
             -q '[.[] | select(.draft == false and .prerelease == false
                  and ([.assets[].name] | index("packages.json")))] | .[0].tag_name' 2>/dev/null || true)
+          OUT="$(bash ./deploy/scripts/detect-changed-plugins.sh "${GITHUB_REF_NAME}" "${BASE_TAG:-}")"
+          CHANGED="$(printf '%s\n' "$OUT" | sed -n 's/^changed=//p')"
+          PREV="$(printf '%s\n' "$OUT" | sed -n 's/^prev=//p')"
+          # 构建 id → 守卫 id（danmu 命名不同）
+          GUARD=""
+          for id in $(echo "$CHANGED" | tr ',' ' '); do
+            case "$id" in tv-node|tv-python) continue ;; esac
+            g="$id"; [ "$id" = danmu ] && g="danmu-api"
+            GUARD="${GUARD:+$GUARD,}$g"
+          done
+          echo "changed=$GUARD" >> "$GITHUB_OUTPUT"
+          echo "prev=$PREV" >> "$GITHUB_OUTPUT"
+          echo "自 ${PREV:-（无）} 起有源码改动的插件单元：${GUARD:-无}"
+
           if [ -n "${BASE_TAG:-}" ]; then
             gh release download "$BASE_TAG" -p packages.json -O baseline-packages.json --clobber \
               && echo "基线：$BASE_TAG" || echo "::warning::基线下载失败，守卫将跳过"
