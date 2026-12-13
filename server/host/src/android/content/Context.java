@@ -9,13 +9,22 @@ public class Context {
       public int getInt(String k, int d) { Object v = prefs.get(k); return v == null ? d : (Integer) v; }
       public boolean getBoolean(String k, boolean d) { Object v = prefs.get(k); return v == null ? d : (Boolean) v; }
       public long getLong(String k, long d) { Object v = prefs.get(k); return v == null ? d : (Long) v; }
+      public float getFloat(String k, float d) { Object v = prefs.get(k); return v == null ? d : (Float) v; }
+      @SuppressWarnings("unchecked")
+      public java.util.Set<String> getStringSet(String k, java.util.Set<String> d) { Object v = prefs.get(k); return v instanceof java.util.Set ? (java.util.Set<String>) v : d; }
+      public java.util.Map<String, ?> getAll() { return new HashMap<>(prefs); }
+      public boolean contains(String k) { return prefs.containsKey(k); }
       public Editor edit() {
         return new Editor() {
           private final Map<String,Object> tmp = new HashMap<>();
           public Editor putString(String k, String v) { tmp.put(k, v); return this; }
+          public Editor putStringSet(String k, java.util.Set<String> v) { tmp.put(k, v); return this; }
           public Editor putInt(String k, int v) { tmp.put(k, v); return this; }
           public Editor putBoolean(String k, boolean v) { tmp.put(k, v); return this; }
           public Editor putLong(String k, long v) { tmp.put(k, v); return this; }
+          public Editor putFloat(String k, float v) { tmp.put(k, v); return this; }
+          public Editor remove(String k) { tmp.remove(k); return this; }
+          public Editor clear() { tmp.clear(); return this; }
           public boolean commit() { prefs.putAll(tmp); return true; }
           public void apply() { commit(); }
         };
@@ -43,6 +52,13 @@ public class Context {
   public java.io.File getFilesDir() { return stubDir("files"); }
 
   public java.io.File getCacheDir() { return stubDir("cache"); }
+
+  /** 载荷的本地缓存库会先取数据库路径；JVM 上落到临时目录即可。 */
+  public java.io.File getDatabasePath(String name) {
+    java.io.File f = new java.io.File(stubDir("databases"), name);
+    if (!f.exists()) f.getParentFile().mkdirs();
+    return f;
+  }
 
   public java.io.File getExternalFilesDir(String type) { return stubDir("files"); }
 

@@ -36,7 +36,7 @@ public class SQLiteDatabase extends SQLiteClosable {
     }
 
     public Cursor rawQuery(String sql, String[] selectionArgs, Object cancellationSignal) {
-        return null;
+        return EmptyCursor.INSTANCE;
     }
 
     public long insert(String table, String nullColumnHack, Object values) {

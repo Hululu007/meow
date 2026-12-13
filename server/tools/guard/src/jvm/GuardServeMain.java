@@ -25,6 +25,7 @@ public final class GuardServeMain {
 
     static URLClassLoader loader;
     static Object app;
+    static File payloadJar;
     static final Map<String, Object> SPIDERS = new ConcurrentHashMap<>();
     static int proxyPort;
 
@@ -34,11 +35,14 @@ public final class GuardServeMain {
             System.exit(2);
         }
         File payload = new File(args[0]);
+        payloadJar = payload;
         proxyPort = args.length > 1 ? Integer.parseInt(args[1].trim()) : 0;
+        String shellJar = args.length > 2 && !"selftest".equals(args[2]) ? args[2].trim() : "";
+        if (!shellJar.isEmpty()) System.setProperty("meow.guard.shell", shellJar);
         loader = new URLClassLoader(new URL[]{payload.toURI().toURL()}, GuardServeMain.class.getClassLoader());
         Thread.currentThread().setContextClassLoader(loader);
 
-        boolean selftest = args.length > 2 && "selftest".equals(args[2]);
+        boolean selftest = args.length > 3 && "selftest".equals(args[3]);
         ServerSocket server = null;
         if (!selftest) {
             server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
@@ -76,7 +80,17 @@ public final class GuardServeMain {
         try {
             Class<?> appCls = Class.forName("android.app.Application");
             app = appCls.getDeclaredConstructor().newInstance();
+            // dex2jar 会把部分 short[] 字符串表写空；必须在 InitOrigin/站点类初始化前修复。
+            PayloadFix.repairAll(loader, payloadJar);
             Class<?> io = Class.forName("com.github.catvod.spider.InitOrigin", true, loader);
+            // 壳载荷通过 InitOrigin.i 反射宿主解密方法；不设置时 SC.KJ 会 NPE。
+            try {
+                Class<?> host = Class.forName("jvm.GuardHost", true, GuardServeMain.class.getClassLoader());
+                io.getMethod("setClass", Class.class).invoke(null, host);
+                System.out.println("[serve] InitOrigin.i = " + host.getName());
+            } catch (Throwable t) {
+                System.out.println("[serve] InitOrigin.setClass failed: " + t);
+            }
             if (proxyPort > 0) {
                 try {
                     Class<?> po = Class.forName("com.github.catvod.spider.ProxyOrigin", true, loader);

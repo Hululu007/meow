@@ -41,6 +41,9 @@ public final class GuardShell {
             Collections.newSetFromMap(new WeakHashMap<>());
     private static final Map<ClassLoader, File> PAYLOAD_FILES =
             Collections.synchronizedMap(new WeakHashMap<>());
+    /** payload -> 原始壳 jar：companion 里的 native 解密服务需要它。 */
+    private static final Map<String, File> PAYLOAD_SHELLS =
+            Collections.synchronizedMap(new LinkedHashMap<>());
     private static final Set<ClassLoader> INITED =
             Collections.newSetFromMap(new WeakHashMap<>());
     private static final Map<String, Companion> COMPANIONS = new LinkedHashMap<>();
@@ -79,7 +82,10 @@ public final class GuardShell {
         String md5 = md5(shellJar);
         if (md5.isEmpty()) return null;
         File out = new File(dir, "payload-r" + REPAIR_VERSION + "-" + md5 + ".jar");
-        if (out.isFile() && out.length() > 0) return out;
+        if (out.isFile() && out.length() > 0) {
+            PAYLOAD_SHELLS.put(out.getAbsolutePath(), shellJar);
+            return out;
+        }
 
         File tmp = new File(dir, "payload-r" + REPAIR_VERSION + "-" + md5 + ".part-" + ProcessHandle.current().pid());
         File log = new File(dir, "decrypt-r" + REPAIR_VERSION + "-" + md5 + ".log");
@@ -112,6 +118,7 @@ public final class GuardShell {
                 Files.move(tmp.toPath(), out.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
             LogBuffer.info("guard", "解密完成 " + out.getName() + "（" + out.length() + "B）");
+            PAYLOAD_SHELLS.put(out.getAbsolutePath(), shellJar);
             return out;
         } catch (Throwable t) {
             LogBuffer.warn("guard", "解密异常：" + t);
@@ -195,7 +202,7 @@ public final class GuardShell {
             Companion c = COMPANIONS.get(payload.getAbsolutePath());
             if (c != null && c.alive()) return c;
             if (c != null) COMPANIONS.remove(payload.getAbsolutePath());
-            Companion n = Companion.start(payload);
+            Companion n = Companion.start(payload, PAYLOAD_SHELLS.get(payload.getAbsolutePath()));
             if (n != null) COMPANIONS.put(payload.getAbsolutePath(), n);
             return n;
         }
@@ -223,7 +230,7 @@ public final class GuardShell {
             }
         }
 
-        static Companion start(File payload) {
+        static Companion start(File payload, File shellJar) {
             File dir = guardDir();
             File helper = new File(guardLibs(), "guard-helper.jar");
             if (!helper.isFile()) {
@@ -240,8 +247,27 @@ public final class GuardShell {
                 int proxyPort = Integer.getInteger("meow.guard.proxyPort", core.Jars.proxyPort());
                 ProcessBuilder pb = new ProcessBuilder(java, "-Dfile.encoding=UTF-8",
                         "-cp", cp.toString(), "jvm.GuardServeMain",
-                        payload.getAbsolutePath(), String.valueOf(proxyPort));
+                        payload.getAbsolutePath(), String.valueOf(proxyPort),
+                        shellJar == null ? "" : shellJar.getAbsolutePath());
                 pb.redirectErrorStream(true);
+                // Windows 没有 chmod：壳里个别的 native 释放逻辑会 ProcessBuilder("chmod", ...)，
+                // 缺命令会抛 IOException 并让调用类初始化失败。放一个 no-op shim 到 PATH 最前面。
+                if (System.getProperty("os.name", "").toLowerCase().contains("win")) {
+                    try {
+                        File shimDir = new File(dir, "bin");
+                        if (shimDir.isDirectory() || shimDir.mkdirs()) {
+                            File shim = new File(shimDir, "chmod.cmd");
+                            if (!shim.isFile()) {
+                                Files.write(shim.toPath(),
+                                        "@echo off\r\nexit /b 0\r\n".getBytes(StandardCharsets.UTF_8));
+                            }
+                            String oldPath = pb.environment().get("PATH");
+                            pb.environment().put("PATH", shimDir.getAbsolutePath()
+                                    + (oldPath == null || oldPath.isEmpty() ? "" : ";" + oldPath));
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
                 if (log != null) LogBuffer.info("guard", "启动 companion：" + log);
                 Process p = pb.start();
                 BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
