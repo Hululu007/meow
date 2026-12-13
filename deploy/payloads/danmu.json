@@ -42,6 +42,9 @@
     "danmu-api-*.zip",
     "*_danmu_api_*.zip"
   ],
+  "compareExclude": [
+    "danmu_api/utils/server-listen-util.js"
+  ],
   "targets": [
     "win-plugin",
     "mac-plugin"
