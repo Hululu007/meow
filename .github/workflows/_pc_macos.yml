@@ -178,6 +178,8 @@ jobs:
               | sort -z | xargs -0 shasum -a 256
           } > "$NEW"
           echo "hash=$(shasum -a 256 "$NEW" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          # danmu/ffmpeg 上游滚动更新，插件缓存键随 ISO 周失效，避免旧 zip 对不上新上游源码。
+          echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
 
       # ---------------------------------------------------------------- 插件
       #
@@ -194,7 +196,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: server/build/plugins
-          key: pc-macos-plugins-${{ runner.os }}-arm64-${{ steps.dep.outputs.hash }}
+          key: pc-macos-plugins-${{ runner.os }}-arm64-${{ steps.dep.outputs.week }}-${{ steps.dep.outputs.hash }}
           restore-keys: |
             pc-macos-plugins-${{ runner.os }}-arm64-
 
@@ -285,14 +287,14 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: server/build/plugins
-          key: pc-macos-plugins-${{ runner.os }}-arm64-${{ steps.dep.outputs.hash }}
+          key: pc-macos-plugins-${{ runner.os }}-arm64-${{ steps.dep.outputs.week }}-${{ steps.dep.outputs.hash }}
 
       - name: 恢复插件产物缓存（x64）
         id: pcache-x64
         uses: actions/cache/restore@v4
         with:
           path: server/build/plugins
-          key: pc-macos-plugins-${{ runner.os }}-x64-${{ steps.dep.outputs.hash }}
+          key: pc-macos-plugins-${{ runner.os }}-x64-${{ steps.dep.outputs.week }}-${{ steps.dep.outputs.hash }}
           restore-keys: |
             pc-macos-plugins-${{ runner.os }}-x64-
 
@@ -360,7 +362,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: server/build/plugins
-          key: pc-macos-plugins-${{ runner.os }}-x64-${{ steps.dep.outputs.hash }}
+          key: pc-macos-plugins-${{ runner.os }}-x64-${{ steps.dep.outputs.week }}-${{ steps.dep.outputs.hash }}
 
       # ---------------------------------------------------------------- dmg
       #
@@ -505,3 +507,11 @@ jobs:
           name: pc-macos-x64
           path: ${{ runner.temp }}/macos-out/x64/*
           if-no-files-found: error
+
+      - name: 上传 dmg 构建失败日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-macos-build-logs
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: warn
