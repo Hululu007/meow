@@ -19,7 +19,7 @@
 # 猫窝 Meow
 
 > **⚠️ AI 全链路开发声明**
-> 本项目的代码、文档、测试与发版流程均有 AI 全链路参与，可能存在未经人工逐行复核的改动。版本升级请自行斟酌风险：先备份数据，在测试环境验证，再用于生产。
+> 本项目的代码、文档、测试与发版流程全程友 AI 驱动完成全，存在未经人工逐行复核的改动。版本升级请自行斟酌风险：如遇问题可提issue反馈或降低版本处理。
 
 跨端影视客户端：**手机、电脑、电视、NAS 同源同进度**，支持弹幕、直播与自家片库。
 
@@ -32,8 +32,6 @@ Web  ─┐
 PC   ─┼─→ 同一个 JVM 宿主 + 同一份 spider jar + 同一套配置语义
 TV   ─┘
 ```
-
-版本号见 [`client/package.json`](client/package.json)。
 
 ---
 
@@ -63,61 +61,6 @@ TV   ─┘
 ## 快速开始
 
 > 启动后需要在设置页导入你自己的源配置；本项目不自带任何源。
-
-### Web（Docker，四个容器）
-
-直接用发布镜像：
-
-```bash
-cd deploy/docker
-cp .env.example .env
-docker compose up -d
-# 浏览器打开 http://localhost:30010
-```
-
-不 clone 仓库也可以：
-
-```bash
-mkdir meow && cd meow
-curl -O https://upchr.github.io/meow/docker-compose.yml
-docker compose up -d
-```
-
-| 容器 | 内容 | 端口 |
-|---|---|---|
-| `web` | nginx + 静态文件 | 30010 |
-| `apiserver` | JVM + spider jar + ffmpeg | 30011（默认只绑本机） |
-| `drpy` | Node 运行时，跑 `.js`/drpy 源 | 30013 |
-| `danmu_api` | 弹幕聚合（可选） | 30012（默认只绑本机） |
-
-按需组合：
-
-```bash
-docker compose up -d                             # 四个都起
-docker compose up -d apiserver drpy danmu_api    # 只起后端
-docker compose up -d web                         # 只起前端
-```
-
-只起前端连别的后端：在 `.env` 里改 `MEOW_APISERVER=http://192.0.2.10:30011`，再 `up -d web`。
-
-### PC 与源码开发
-
-PC 需要 Rust + MinGW：
-
-```bash
-rustup toolchain install stable-x86_64-pc-windows-gnu
-winget install BrechtSanders.WinLibs.POSIX.UCRT
-cd client && pnpm install
-cd apps/desktop
-powershell -ExecutionPolicy Bypass -File ./build-gnu.ps1 --bundles nsis
-```
-
-本地开发：
-
-```bash
-cd server && powershell -ExecutionPolicy Bypass -File ./build-plugin.ps1
-cd client && pnpm install && pnpm dev
-```
 
 更完整的构建、源包和部署说明见[文档站](https://upchr.github.io/meow/)。
 
