@@ -111,7 +111,7 @@ if (-not $NoIndex) {
         $artifactDir = if ($OutDir) { $OutDir } else { Join-Path $root 'server/release' }
         & (Join-Path $root 'deploy/scripts/verify-payloads.ps1') `
             -ArtifactDir $artifactDir -Only $payloadIds
-        if ($LASTEXITCODE -ne 0) { throw '载荷产物对账失败（见上方缺失/不一致文件）' }
+        if (-not $?) { throw '载荷产物对账失败（见上方缺失/不一致文件）' }
     }
 }
 

@@ -96,14 +96,31 @@ function Get-ContractFiles($C) {
     }
 }
 
-function Get-ZipEntryHash($Entry) {
-    $stream = $Entry.Open()
+function Get-NormalizedHash([byte[]]$Bytes) {
+    # 跨平台 checkout 的换行可能被 Git 改成 CRLF；打包保留 staging 字节，
+    # 但契约要校验的是源码内容，不是 Windows 换行噪音。比较前统一 LF。
+    $bom = ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF)
+    $start = if ($bom) { 3 } else { 0 }
+    $text = [Text.Encoding]::UTF8.GetString($Bytes, $start, $Bytes.Length - $start)
+    $text = $text -replace "`r`n", "`n"
+    $text = $text -replace "`r", "`n"
+    $normalized = (New-Object System.Text.UTF8Encoding($false)).GetBytes($text)
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        $bytes = $sha.ComputeHash($stream)
-        return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+        $hash = $sha.ComputeHash($normalized)
+        return ([BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
     } finally {
         $sha.Dispose()
+    }
+}
+
+function Get-ZipEntryHash($Entry) {
+    $stream = $Entry.Open()
+    try {
+        $ms = New-Object System.IO.MemoryStream
+        $stream.CopyTo($ms)
+        return Get-NormalizedHash $ms.ToArray()
+    } finally {
         $stream.Dispose()
     }
 }
@@ -168,7 +185,8 @@ function Assert-ZipContract($C, [string]$ZipPath) {
                 continue
             }
             $srcPath = Join-Path (Join-Path $root $C.source) $rel
-            $srcHash = (Get-FileHash -LiteralPath $srcPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $srcBytes = [IO.File]::ReadAllBytes($srcPath)
+            $srcHash = Get-NormalizedHash $srcBytes
             $zipHash = Get-ZipEntryHash $entries[$rel]
             if ($srcHash -ne $zipHash) { $bad += "内容不一致 $rel" }
         }
