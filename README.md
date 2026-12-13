@@ -126,7 +126,7 @@ meow/
 
 ## 交流群
 
-使用问题、Bug 反馈可以扫码加入猫窝 MeowTV（QQ 群：93217947），也可以[点击链接加入群聊](https://qm.qq.com/q/jSIVeE6uAw)。（应用好用的话，期待你的小星星⭐️。感谢～）：
+使用问题、Bug 反馈可以扫码加入猫窝 MeowTV（QQ 群：93217947），也可以[点击链接加入群聊](https://qm.qq.com/q/jSIVeE6uAw)。（感觉好用的话，期待你的小星星⭐️。感谢～）：
 
 <p align="center">
   <img src="docs/qq-group.png" width="300" alt="猫窝 MeowTV QQ 群二维码（群号 93217947）" />
